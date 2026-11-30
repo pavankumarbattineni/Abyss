@@ -9,6 +9,7 @@ import { parseServerDate } from "@/lib/server-date";
 import { formatCost, formatDuration, formatTokens, spanDisplayName, spanTypeStyle } from "@/lib/trace-format";
 import { cn } from "@/lib/utils";
 import type { TraceMessage, TraceSpan } from "@/types";
+import { tokenDetail } from "@/utils/cache-rate";
 import { StatusDot } from "../tracing/trace-table";
 
 type Tab = "input" | "output" | "metadata";
@@ -58,7 +59,7 @@ export function SpanInspector({ span, offsetMs }: SpanInspectorProps) {
           <Metric
             label="Tokens"
             value={formatTokens(span.total_tokens)}
-            detail={`${formatTokens(span.prompt_tokens)} in · ${formatTokens(span.completion_tokens)} out`}
+            detail={tokenDetail(span)}
           />
         )}
         {span.total_cost != null && <Metric label="Cost" value={formatCost(span.total_cost)} />}

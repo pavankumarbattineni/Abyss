@@ -18,6 +18,9 @@ class TraceSummary(BaseModel):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
+    # Prompt tokens read from / written to the provider's cache (part of prompt_tokens).
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
     total_cost: Optional[float] = None
     span_count: int
     llm_calls: int
@@ -56,6 +59,9 @@ class TraceSpanOut(BaseModel):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
+    # Prompt tokens read from / written to the provider's cache (part of prompt_tokens).
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
     total_cost: Optional[float] = None
     model: Optional[str] = None
     inputs: Optional[Any] = None
@@ -78,6 +84,8 @@ class TraceDayStat(BaseModel):
     p50_latency_ms: Optional[int] = None
     total_tokens: int
     total_cost: float
+    prompt_tokens: int = 0
+    cache_read_tokens: int = 0
 
 
 class TraceModelStat(BaseModel):
@@ -85,6 +93,8 @@ class TraceModelStat(BaseModel):
     calls: int
     total_tokens: int
     total_cost: float
+    prompt_tokens: int = 0
+    cache_read_tokens: int = 0
     avg_latency_ms: Optional[int] = None
 
 
@@ -97,6 +107,10 @@ class TraceStats(BaseModel):
     p95_latency_ms: Optional[int] = None
     total_tokens: int
     total_cost: float
+    # The cache-hit rate is cache_read_tokens / prompt_tokens.
+    prompt_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
     by_day: list[TraceDayStat]
     by_model: list[TraceModelStat]
 

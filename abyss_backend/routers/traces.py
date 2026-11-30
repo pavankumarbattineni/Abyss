@@ -88,17 +88,21 @@ async def trace_stats(
     totals = (await session.execute(select(
         func.count(), func.count().filter(Trace.status == "error"), p50, p95,
         func.coalesce(func.sum(Trace.total_tokens), 0), func.coalesce(func.sum(Trace.total_cost), 0),
+        func.coalesce(func.sum(Trace.prompt_tokens), 0), func.coalesce(func.sum(Trace.cache_read_tokens), 0),
+        func.coalesce(func.sum(Trace.cache_write_tokens), 0),
     ).where(*where))).one()
 
     day = cast(Trace.start_time, Date)
     by_day = (await session.execute(select(
         day, func.count(), func.count().filter(Trace.status == "error"), p50,
         func.coalesce(func.sum(Trace.total_tokens), 0), func.coalesce(func.sum(Trace.total_cost), 0),
+        func.coalesce(func.sum(Trace.prompt_tokens), 0), func.coalesce(func.sum(Trace.cache_read_tokens), 0),
     ).where(*where).group_by(day).order_by(day))).all()
 
     by_model = (await session.execute(select(
         TraceSpan.model, func.count(), func.coalesce(func.sum(TraceSpan.total_tokens), 0),
         func.coalesce(func.sum(TraceSpan.total_cost), 0), func.avg(TraceSpan.latency_ms),
+        func.coalesce(func.sum(TraceSpan.prompt_tokens), 0), func.coalesce(func.sum(TraceSpan.cache_read_tokens), 0),
     ).join(Trace, Trace.id == TraceSpan.trace_id)
      .where(*where, TraceSpan.run_type == "llm", TraceSpan.model.is_not(None))
      .group_by(TraceSpan.model).order_by(func.count().desc()))).all()
@@ -110,13 +114,16 @@ async def trace_stats(
         p50_latency_ms=int(totals[2]) if totals[2] is not None else None,
         p95_latency_ms=int(totals[3]) if totals[3] is not None else None,
         total_tokens=int(totals[4]), total_cost=float(totals[5]),
+        prompt_tokens=int(totals[6]), cache_read_tokens=int(totals[7]), cache_write_tokens=int(totals[8]),
         by_day=[TraceDayStat(date=d.isoformat(), traces=c, errors=e,
                              p50_latency_ms=int(p) if p is not None else None,
-                             total_tokens=int(t), total_cost=float(cost))
-                for d, c, e, p, t, cost in by_day],
+                             total_tokens=int(t), total_cost=float(cost),
+                             prompt_tokens=int(pt), cache_read_tokens=int(cr))
+                for d, c, e, p, t, cost, pt, cr in by_day],
         by_model=[TraceModelStat(model=m, calls=c, total_tokens=int(t), total_cost=float(cost),
-                                 avg_latency_ms=int(lat) if lat is not None else None)
-                  for m, c, t, cost, lat in by_model],
+                                 avg_latency_ms=int(lat) if lat is not None else None,
+                                 prompt_tokens=int(pt), cache_read_tokens=int(cr))
+                  for m, c, t, cost, lat, pt, cr in by_model],
     )
 
 

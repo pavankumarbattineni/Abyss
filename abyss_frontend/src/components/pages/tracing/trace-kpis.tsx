@@ -2,6 +2,7 @@ import { Skeleton } from "@/components/ui";
 import { formatCost, formatDuration, formatPercent, formatTokens } from "@/lib/trace-format";
 import { cn } from "@/lib/utils";
 import type { TraceStats } from "@/types";
+import { cachedHint } from "@/utils/cache-rate";
 
 interface Kpi {
   label: string;
@@ -21,7 +22,12 @@ function kpisFor(stats: TraceStats): Kpi[] {
     },
     { label: "Latency p50", value: formatDuration(stats.p50_latency_ms) },
     { label: "Latency p95", value: formatDuration(stats.p95_latency_ms) },
-    { label: "Tokens", value: formatTokens(stats.total_tokens) },
+    {
+      label: "Tokens",
+      value: formatTokens(stats.total_tokens),
+      // Share of the input the providers read from their prompt cache.
+      hint: cachedHint(stats.cache_read_tokens, stats.prompt_tokens),
+    },
     { label: "Cost", value: formatCost(stats.total_cost) },
   ];
 }

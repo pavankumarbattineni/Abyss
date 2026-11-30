@@ -11,6 +11,7 @@ import { formatCost, formatDuration, formatTokens } from "@/lib/trace-format";
 import { cn } from "@/lib/utils";
 import { traceService } from "@/services";
 import type { TraceDetail } from "@/types";
+import { tokenDetail } from "@/utils/cache-rate";
 import { StatusDot } from "../tracing/trace-table";
 import { SpanInspector } from "./span-inspector";
 import { SpanWaterfall, useTimeline } from "./span-waterfall";
@@ -60,7 +61,7 @@ function TraceView({ trace }: { trace: TraceDetail }) {
 
   const metrics = [
     { label: "Duration", value: formatDuration(trace.latency_ms) },
-    { label: "Tokens", value: formatTokens(trace.total_tokens), detail: `${formatTokens(trace.prompt_tokens)} in · ${formatTokens(trace.completion_tokens)} out` },
+    { label: "Tokens", value: formatTokens(trace.total_tokens), detail: tokenDetail(trace) },
     { label: "Cost", value: formatCost(trace.total_cost) },
     { label: "LLM calls", value: String(trace.llm_calls) },
     { label: "Tool calls", value: String(trace.tool_calls) },

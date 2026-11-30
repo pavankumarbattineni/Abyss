@@ -25,7 +25,7 @@ Both keep memory in **kilobytes** — the real limit is prompt tokens, not stora
 - `abyss_agents/factory.py::build_agent` builds every parent agent and sub-agent per request (LangChain `create_agent` + middleware) — the single integration point.
 - `services/chat_service.py::_run_generation` (module-level) runs a turn: resolve model → `build_agent` → `astream_events` → `StreamProjector` → SSE. Tool-approval (HITL) pauses rebuild the agent on resume (also in `_load_pending_interrupts`).
 - Thread memory today: Postgres checkpointer + `TurnStartSummarization` + `PastTurnTrimMiddleware` (per thread only).
-- Prompt: `abyss_agents/prompts.py::build_parent_prompt` — stable sections first, current time last.
+- Prompt: `abyss_agents/prompts.py::build_parent_prompt` — stable sections only (the current time rides on the question, `abyss_agents/caching.py`).
 - Data: Alembic migrations `0001`–`0006`; users have `thinking_enabled`, settings via `PATCH /auth/setting` (note: singular, and `thinking_enabled` is currently a required field).
 - No embedding model; agents are BYOK (OpenAI/Anthropic/Gemini) plus platform Gemini Flash-Lite. Hosting: one FastAPI process (Render free, 512 MB) + Neon Postgres.
 

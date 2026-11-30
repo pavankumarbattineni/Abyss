@@ -145,3 +145,15 @@ def test_refresh_errors_say_what_went_wrong():
     assert "API key" in _sync_error(LangSmithError("403 Client Error: Forbidden"))
     assert "unreachable" in _sync_error(LangSmithConnectionError("timeout"))
     assert "unreachable" not in _sync_error(ValueError("bug"))
+
+
+def test_cache_tokens_are_kept_per_call_and_summed_per_trace():
+    root, runs = sample_trace()
+    llm = next(r for r in runs if r.run_type == "llm")
+    llm.prompt_token_details = {"cache_read": 80, "cache_creation": 0, "ephemeral_5m_input_tokens": 10}
+    spans = ts.build_spans(runs)
+    call = next(s for s in spans if s["run_type"] == "llm")
+    assert (call["cache_read_tokens"], call["cache_write_tokens"]) == (80, 10)
+    assert next(s for s in spans if s["run_type"] == "tool")["cache_read_tokens"] == 0
+    trace = ts.summarize(root, spans)
+    assert (trace["prompt_tokens"], trace["cache_read_tokens"], trace["cache_write_tokens"]) == (100, 80, 10)

@@ -30,17 +30,39 @@ def _lookup(provider: str, model: str) -> list[float | None] | None:
     return None
 
 
+# Claude bills writing to its 5-minute cache (the only cache length Abyss asks
+# for) at 1.25x the input price; reads at the table's cache-read price.
+# OpenAI and Gemini cache automatically and report no writes.
+CACHE_WRITE_PRICE_FACTOR = 1.25
+
+
+def cache_usage(usage: dict) -> tuple[int, int]:
+    """(tokens read from cache, tokens written to it) in a LangChain usage_metadata.
+
+    Both are part of its input_tokens. Writes come as `cache_creation`, or split
+    by cache length (LangChain then zeroes `cache_creation`)."""
+    details = usage.get("input_token_details") or {}
+    read = details.get("cache_read") or 0
+    written = sum(
+        details.get(key) or 0
+        for key in ("cache_creation", "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+    )
+    return read, written
+
+
 def compute_cost_usd(
     provider: str | None,
     model: str | None,
     input_tokens: int,
     cache_read_tokens: int,
     output_tokens: int,
+    cache_write_tokens: int = 0,
 ) -> float | None:
     """USD cost of a run, or None (never a misleading 0) when it can't be
     known: no provider/model resolved, no tokens, or a model the table
-    doesn't list. ``input_tokens`` includes ``cache_read_tokens`` (LangChain's
-    usage_metadata convention), which are billed at the cache-read price."""
+    doesn't list. ``input_tokens`` includes the cache reads and writes
+    (LangChain's usage_metadata convention): reads are billed at the
+    cache-read price, writes at CACHE_WRITE_PRICE_FACTOR x the input price."""
     if not provider or not model or (input_tokens == 0 and output_tokens == 0):
         return None
     price = _lookup(provider, model)
@@ -48,9 +70,29 @@ def compute_cost_usd(
         return None
     input_price, output_price, cache_price = price
     cached = max(0, min(cache_read_tokens, input_tokens))
+    written = max(0, min(cache_write_tokens, input_tokens - cached))
     cost = (
-        (input_tokens - cached) * input_price
+        (input_tokens - cached - written) * input_price
         + cached * (cache_price if cache_price is not None else input_price)
+        + written * input_price * CACHE_WRITE_PRICE_FACTOR
         + output_tokens * output_price
     )
     return round(cost, 6)
+
+
+def cache_savings_usd(
+    provider: str | None,
+    model: str | None,
+    input_tokens: int,
+    cache_read_tokens: int,
+    output_tokens: int,
+    cache_write_tokens: int = 0,
+) -> float | None:
+    """What caching saved: the cost with every input token at the full price,
+    minus the real cost (negative when writes cost more than reads saved).
+    None when the price isn't known."""
+    actual = compute_cost_usd(provider, model, input_tokens, cache_read_tokens, output_tokens, cache_write_tokens)
+    full = compute_cost_usd(provider, model, input_tokens, 0, output_tokens)
+    if actual is None or full is None:
+        return None
+    return round(full - actual, 6)

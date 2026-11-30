@@ -21,14 +21,12 @@ def test_section_only_with_something_set():
     assert "Call them" not in about_the_user(None, "Teacher")
 
 
-def test_section_sits_after_the_static_rules_and_before_the_time():
-    base = build_parent_prompt("You are helpful.", [], NOW)
-    personal = build_parent_prompt("You are helpful.", [], NOW, user_context=about_the_user("Pavan", None))
+def test_section_comes_last_after_the_static_rules():
+    base = build_parent_prompt("You are helpful.", [])
+    personal = build_parent_prompt("You are helpful.", [], user_context=about_the_user("Pavan", None))
     assert "About the user" not in base
-    static, time_section = base.split("## Current time")
-    # The cacheable prefix is unchanged, the section follows it, the time stays last.
-    assert personal.startswith(static.rstrip() + "\n\n## About the user")
-    assert personal.endswith("## Current time" + time_section)
+    # The static rules stay an unchanged (cacheable) prefix; the section follows them.
+    assert personal.startswith(base.rstrip() + "\n\n## About the user")
 
 
 def test_settings_tidy_limit_and_clear():

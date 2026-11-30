@@ -44,7 +44,7 @@ from database.models import (
 from schemas.stream import ActiveStreamResponse, StreamStartResponse, ToolApprovalDecision, ToolApprovalGroup, ToolApprovalRequest
 from services.trace_sync import KIND_AGENT_TURN, KIND_THREAD_TITLE, RUN_NAMES, sync_after_run
 from utils.platform_llm import build_platform_llm, configured_default
-from utils.pricing import compute_cost_usd
+from utils.pricing import cache_usage, compute_cost_usd
 from utils.encryption import decrypt_value
 from abyss_agents.factory import build_agent
 from abyss_agents.history import SUMMARY_EVENT
@@ -220,11 +220,11 @@ async def _load_pending_interrupts(
 
 def _compute_cost_usd(
     provider: str | None, model: str | None,
-    input_tokens: int, cache_read_tokens: int, output_tokens: int,
+    input_tokens: int, cache_read_tokens: int, output_tokens: int, cache_write_tokens: int = 0,
 ) -> float | None:
     """A run's cost from the bundled price table (utils/pricing.py); None when
     it can't be determined. Tokens are recorded either way."""
-    cost = compute_cost_usd(provider, model, input_tokens, cache_read_tokens, output_tokens)
+    cost = compute_cost_usd(provider, model, input_tokens, cache_read_tokens, output_tokens, cache_write_tokens)
     if cost is None and provider and model and (input_tokens or output_tokens):
         logger.warning("No price listed for %s/%s; cost left empty", provider, model)
     return cost
@@ -237,16 +237,21 @@ class TitleUsage:
     input_tokens: int = 0
     cache_read_tokens: int = 0
     output_tokens: int = 0
+    cache_write_tokens: int = 0
 
     def add(self, response) -> None:
         usage = getattr(response, "usage_metadata", None) or {}
         self.input_tokens += usage.get("input_tokens", 0) or 0
         self.output_tokens += usage.get("output_tokens", 0) or 0
-        self.cache_read_tokens += (usage.get("input_token_details") or {}).get("cache_read", 0) or 0
+        read, written = cache_usage(usage)
+        self.cache_read_tokens += read
+        self.cache_write_tokens += written
 
     def cost_usd(self) -> float | None:
         provider, model = configured_default()
-        return _compute_cost_usd(provider, model, self.input_tokens, self.cache_read_tokens, self.output_tokens)
+        return _compute_cost_usd(
+            provider, model, self.input_tokens, self.cache_read_tokens, self.output_tokens, self.cache_write_tokens,
+        )
 
 
 def _add_costs(*costs: float | None) -> float | None:
@@ -658,6 +663,7 @@ async def _run_generation(
             return dict(
                 input_tokens=projector.input_tokens + title_usage.input_tokens,
                 cache_read_tokens=projector.cache_read_tokens + title_usage.cache_read_tokens,
+                cache_write_tokens=projector.cache_write_tokens + title_usage.cache_write_tokens,
                 output_tokens=projector.output_tokens + title_usage.output_tokens,
                 llm_source=llm_source_value,
                 llm_provider=llm_provider_value,
@@ -669,6 +675,7 @@ async def _run_generation(
                 _compute_cost_usd(
                     llm_provider_value, llm_model_value,
                     projector.input_tokens, projector.cache_read_tokens, projector.output_tokens,
+                    projector.cache_write_tokens,
                 ),
                 title_usage.cost_usd() if title_usage.input_tokens or title_usage.output_tokens else None,
             )
@@ -698,10 +705,12 @@ async def _run_generation(
                     select(
                         StreamRecord.partial_content, StreamRecord.reasoning,
                         StreamRecord.input_tokens, StreamRecord.cache_read_tokens, StreamRecord.output_tokens,
+                        StreamRecord.cache_write_tokens,
                     )
                     .where(StreamRecord.id == stream_id)
                 )
-                prior_partial, prior_reasoning_json, prior_input, prior_cache_read, prior_output = prior_result.first()
+                (prior_partial, prior_reasoning_json, prior_input, prior_cache_read, prior_output,
+                 prior_cache_write) = prior_result.first()
                 if prior_partial:
                     projector.content_tokens.append(prior_partial)
                 if prior_reasoning_json:
@@ -713,6 +722,7 @@ async def _run_generation(
                 projector.input_tokens = prior_input or 0
                 projector.cache_read_tokens = prior_cache_read or 0
                 projector.output_tokens = prior_output or 0
+                projector.cache_write_tokens = prior_cache_write or 0
 
             agent_result = await session.execute(
                 select(Agent).where(Agent.id == agent_id, Agent.is_active == True)

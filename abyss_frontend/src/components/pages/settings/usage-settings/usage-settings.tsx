@@ -13,6 +13,7 @@ import { Card, DataTable } from "@/components/ui";
 import { useDebounce } from "@/hooks";
 import { usageService } from "@/services";
 import { downloadBlob } from "@/utils/download";
+import { cacheHitRate, formatRate, formatSaved } from "@/utils/cache-rate";
 import { formatCompactNumber } from "@/utils/format-number";
 import type { UsageRun, UsageRunsQuery, UsageSummary } from "@/types";
 import { DEFAULT_USAGE_FILTERS, UsageFilters, type UsageFiltersValue } from "./usage-filters";
@@ -83,12 +84,19 @@ const columns: ColumnDef<UsageRun>[] = [
   },
   {
     accessorKey: "cache_read_tokens",
-    header: "Cache read",
-    cell: ({ getValue }) => {
-      const value = getValue<number | null>();
+    header: "Cached",
+    // Input tokens read from the provider's cache, and the share of the input that was.
+    cell: ({ row }) => {
+      const { cache_read_tokens: read, input_tokens: input, cache_saved_usd: saved } = row.original;
+      if (read == null) return <span className="text-xs text-muted-foreground">—</span>;
+      const rate = cacheHitRate(read, input);
       return (
-        <span className="text-xs text-muted-foreground">
-          {value != null ? formatCompactNumber(value) : "—"}
+        <span
+          className="text-xs whitespace-nowrap text-muted-foreground"
+          title={saved != null ? `Saved by caching: ${formatSaved(saved)}` : undefined}
+        >
+          {formatCompactNumber(read)}
+          {rate != null && read > 0 && <span className="ml-1 text-foreground/70">({formatRate(rate)})</span>}
         </span>
       );
     },

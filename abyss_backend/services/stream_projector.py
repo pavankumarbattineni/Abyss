@@ -48,6 +48,7 @@ from abyss_agents.middleware import (
     seam_tail,
     unfinished_line,
 )
+from utils.pricing import cache_usage
 from utils.fake_tool_call import CallTextFilter
 from utils.tool_output import extract_tool_output
 
@@ -84,6 +85,7 @@ class StreamProjector:
         input_tokens: int = 0,
         cache_read_tokens: int = 0,
         output_tokens: int = 0,
+        cache_write_tokens: int = 0,
     ) -> None:
         self._emit_chunk = emit
         self.sub_agent_names = frozenset(sub_agent_names)
@@ -93,6 +95,7 @@ class StreamProjector:
         self.reasoning_steps: list[dict] = list(reasoning_steps or [])
         self.input_tokens = input_tokens
         self.cache_read_tokens = cache_read_tokens
+        self.cache_write_tokens = cache_write_tokens
         self.output_tokens = output_tokens
 
         # Non-final (sub-agent) text, only to count toward flush cadence.
@@ -441,7 +444,9 @@ class StreamProjector:
         if usage:
             self.input_tokens += usage.get("input_tokens") or 0
             self.output_tokens += usage.get("output_tokens") or 0
-            self.cache_read_tokens += (usage.get("input_token_details") or {}).get("cache_read") or 0
+            read, written = cache_usage(usage)
+            self.cache_read_tokens += read
+            self.cache_write_tokens += written
 
         run_id = event.get("run_id", "")
         if run_id in self._seam_filters:  # a one-line continuation: release what was held

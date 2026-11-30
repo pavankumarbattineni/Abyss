@@ -16,6 +16,9 @@ export interface TraceSummary {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  /** Prompt tokens read from / written to the provider's cache (part of prompt_tokens). */
+  cache_read_tokens: number;
+  cache_write_tokens: number;
   total_cost: number | null;
   span_count: number;
   llm_calls: number;
@@ -69,6 +72,9 @@ export interface TraceSpan {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  /** Prompt tokens read from / written to the provider's cache (part of prompt_tokens). */
+  cache_read_tokens: number;
+  cache_write_tokens: number;
   total_cost: number | null;
   model: string | null;
   /** LLM spans: { messages: TraceMessage[] }. Trimmed payloads: { _truncated: string }. */
@@ -90,6 +96,8 @@ export interface TraceDayStat {
   p50_latency_ms: number | null;
   total_tokens: number;
   total_cost: number;
+  prompt_tokens: number;
+  cache_read_tokens: number;
 }
 
 export interface TraceModelStat {
@@ -98,6 +106,8 @@ export interface TraceModelStat {
   total_tokens: number;
   total_cost: number;
   avg_latency_ms: number | null;
+  prompt_tokens: number;
+  cache_read_tokens: number;
 }
 
 export interface TraceStats {
@@ -109,6 +119,10 @@ export interface TraceStats {
   p95_latency_ms: number | null;
   total_tokens: number;
   total_cost: number;
+  /** The cache-hit rate is cache_read_tokens / prompt_tokens. */
+  prompt_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
   by_day: TraceDayStat[];
   by_model: TraceModelStat[];
 }

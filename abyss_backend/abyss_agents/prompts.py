@@ -12,7 +12,6 @@ requests -- so everything before it stays a stable prefix for provider-side
 prompt caching.
 """
 
-from datetime import UTC, datetime
 
 from abyss_agents.visual_specs import catalog as visual_catalog
 from constants import MAX_PARALLEL_TASKS
@@ -244,22 +243,6 @@ def _delegation_instruction(sub_agent_options: list[dict]) -> str:
     )
 
 
-def _current_time_instruction(now: datetime | None = None) -> str:
-    """Anchor for relative time ("last 24 hours") -- models don't know the time.
-
-    Rounded to the minute and placed LAST, so the rest of the prompt stays a
-    stable, cacheable prefix.
-    """
-    now = (now or datetime.now(UTC)).astimezone(UTC)
-    return (
-        "## Current time\n"
-        f"It is {now.strftime('%Y-%m-%dT%H:%MZ')} (UTC, {now.strftime('%A')}). "
-        "Resolve relative times ('today', 'last 24 hours') from this moment -- a "
-        "24-hour window ends now, not at midnight -- and state the exact range "
-        "you used."
-    )
-
-
 def _join(*sections: str) -> str:
     return "\n\n".join(s.strip() for s in sections if s and s.strip())
 
@@ -285,7 +268,6 @@ def about_the_user(preferred_name: str | None, about: str | None) -> str:
 def build_parent_prompt(
     system_prompt: str,
     sub_agent_options: list[dict],
-    now: datetime | None = None,
     has_skills: bool = False,
     user_context: str = "",
 ) -> str:
@@ -295,10 +277,10 @@ def build_parent_prompt(
         system_prompt: The agent's base system prompt from the DB.
         sub_agent_options: Dicts with 'tool_name' and 'tool_description' for each
             sub-agent exposed as a tool. Empty means no delegation section.
-        now: Override for the current time (tests); defaults to the real UTC time.
         has_skills: The user has skills, so the `load_skill` rules are added.
-        user_context: The user's Personalization (about_the_user); placed after
-            the static sections, before the time, so they stay cacheable.
+        user_context: The user's Personalization (about_the_user); placed last,
+            after the static sections, so they stay a cacheable prefix. The
+            current time isn't here: it rides on the question (caching.py).
     """
     return _join(
         system_prompt,
@@ -310,13 +292,11 @@ def build_parent_prompt(
         _ANSWER_FORMAT,
         _VISUALS,
         user_context,
-        _current_time_instruction(now),
     )
 
 
 def build_sub_agent_prompt(
     system_prompt: str,
-    now: datetime | None = None,
     has_skills: bool = False,
 ) -> str:
     """Compose the full system prompt for a sub-agent (intermediate results only)."""
@@ -326,5 +306,4 @@ def build_sub_agent_prompt(
         _SUB_AGENT_OUTPUT,
         _TOOL_RULES,
         SKILLS_RULE if has_skills else "",
-        _current_time_instruction(now),
     )
