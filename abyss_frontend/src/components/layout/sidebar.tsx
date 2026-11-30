@@ -11,11 +11,11 @@ import {
   Pencil,
   Plus,
   LogOut,
+  Search,
   Trash2,
   X,
 } from "lucide-react";
 
-import { matchesSearch } from "@/lib/search";
 import { cn } from "@/lib/utils";
 import {
   Button,
@@ -31,7 +31,6 @@ import {
 } from "@/components/ui";
 import { ActionMenu } from "@/components/shared/action-menu";
 import { DeleteAgentDialog } from "@/components/shared/delete-agent-dialog";
-import { SearchInput } from "@/components/shared/search-input";
 import { MOBILE_QUERY, useMediaQuery } from "@/hooks";
 import { useStableOrder } from "@/hooks";
 import { SETTINGS_PAGES, USAGE_PAGE, type AccountPage } from "@/components/pages/settings/settings-pages";
@@ -40,6 +39,7 @@ import { agentService, authService } from "@/services";
 import { useSidebarStore } from "@/store";
 import type { Agent } from "@/types";
 import { AbyssLogo, AbyssWordmark } from "./abyss-logo";
+import { AgentSearchDialog } from "./agent-search-dialog";
 
 /** Up to two initials of a name ("Pavan Kumar" -> "PK") or of an email's local part. */
 function getInitials(nameOrEmail?: string): string {
@@ -149,10 +149,9 @@ export function Sidebar() {
     queryFn: () => agentService.getAgents(),
   });
   // Recent-first, but never re-sorted under the pointer (see useStableOrder).
-  const { items: orderedAgents, bind: holdAgentOrder } = useStableOrder(agents, (agent) => agent.id);
-  // Finding one agent in a long list: the same name search as the Agents page.
-  const [agentSearch, setAgentSearch] = useState("");
-  const listedAgents = orderedAgents.filter((agent) => matchesSearch(agent.name, agentSearch));
+  const { items: listedAgents, bind: holdAgentOrder } = useStableOrder(agents, (agent) => agent.id);
+  // Finding one agent in a long list: a search panel over the page.
+  const [searchOpen, setSearchOpen] = useState(false);
   const { user, isUserLoading, refreshAuthState } = useAuth();
   // The account row shows the user's name (as set on Profile), the email if
   // there is none; the email itself heads the account menu.
@@ -276,7 +275,7 @@ export function Sidebar() {
             })}
           </nav>
 
-          <div className="flex items-center px-2 pb-1.5 pt-4">
+          <div className={cn("flex items-center px-2 pb-1.5 pt-4", collapsed && "flex-col gap-1")}>
             {/* The agents, latest used first: a list that folds away. In the icon-only
                 sidebar it always shows (there's no heading to unfold it from). */}
             {!collapsed && (
@@ -296,13 +295,26 @@ export function Sidebar() {
                 />
               </button>
             )}
-            {/* Icon-only in both sidebar widths, so it's always named on hover. */}
+            {/* Icon-only in both sidebar widths, so they're always named on hover. */}
+            <NavTooltip label="Search agents" show>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className={cn("text-muted-foreground hover:text-foreground", !collapsed && "ml-auto")}
+                aria-label="Search agents"
+                aria-haspopup="dialog"
+                onClick={() => setSearchOpen(true)}
+              >
+                <Search className="size-3.5" />
+              </Button>
+            </NavTooltip>
             <NavTooltip label="New Agent" show>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                className="ml-auto text-muted-foreground hover:text-foreground"
+                className="text-muted-foreground hover:text-foreground"
                 aria-label="New agent"
                 asChild
               >
@@ -312,15 +324,6 @@ export function Sidebar() {
               </Button>
             </NavTooltip>
           </div>
-          {showRecents && agents.length > 0 && (
-            <SearchInput
-              value={agentSearch}
-              onChange={setAgentSearch}
-              label="Search agents"
-              className="mb-1"
-              inputClassName="h-8"
-            />
-          )}
           {/* Only the agent list scrolls; the navigation above and the footer stay put. */}
           {/* Folded: hidden but kept (its scroll position too); the spacer keeps the footer down. */}
           {!showRecents && <div className="flex-1" />}
@@ -385,12 +388,8 @@ export function Sidebar() {
                     )}
                   </div>
                 ))}
-            {!isLoading && agentSearch.trim() && listedAgents.length === 0 && (
-              <p className="px-2.5 py-2 text-sm text-muted-foreground" role="status">
-                No agents match &ldquo;{agentSearch.trim()}&rdquo;.
-              </p>
-            )}
           </nav>
+          <AgentSearchDialog open={searchOpen} onOpenChange={setSearchOpen} agents={listedAgents} />
           {deletingAgent && (
             <DeleteAgentDialog
               agent={deletingAgent}
