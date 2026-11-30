@@ -1,5 +1,7 @@
 import { Card, Skeleton } from "@/components/ui";
 import type { UsageSummary } from "@/types";
+import { cacheHitRate, formatRate, formatSaved } from "@/utils/cache-rate";
+import { formatCompactNumber } from "@/utils/format-number";
 
 interface UsageSummaryCardsProps {
   summary?: UsageSummary;
@@ -7,31 +9,52 @@ interface UsageSummaryCardsProps {
 }
 
 const STATS: {
-  key: keyof UsageSummary;
+  key: string;
   label: string;
-  format: (value: number) => string;
+  value: (summary: UsageSummary) => string;
+  /** A short line under the value, when it needs context. */
+  detail?: (summary: UsageSummary) => string | null;
 }[] = [
-  { key: "total_spent_usd", label: "Total spend", format: (value) => `$${value.toFixed(4)}` },
-  { key: "total_runs", label: "Total runs", format: (value) => value.toLocaleString() },
-  { key: "total_threads", label: "Total threads", format: (value) => value.toLocaleString() },
-  { key: "total_agents", label: "Total agents", format: (value) => value.toLocaleString() },
+  { key: "spend", label: "Total spend", value: (s) => `$${s.total_spent_usd.toFixed(4)}` },
+  { key: "runs", label: "Total runs", value: (s) => s.total_runs.toLocaleString() },
+  { key: "threads", label: "Total threads", value: (s) => s.total_threads.toLocaleString() },
+  { key: "agents", label: "Total agents", value: (s) => s.total_agents.toLocaleString() },
+  {
+    key: "hit-rate",
+    label: "Cache hit rate",
+    value: (s) => formatRate(cacheHitRate(s.cache_read_tokens, s.input_tokens)),
+    detail: (s) =>
+      s.input_tokens
+        ? `${formatCompactNumber(s.cache_read_tokens)} of ${formatCompactNumber(s.input_tokens)} input tokens cached`
+        : null,
+  },
+  {
+    key: "saved",
+    label: "Saved by caching",
+    value: (s) => formatSaved(s.cache_saved_usd),
+    detail: () => "vs. every input token at full price",
+  },
 ];
 
 export function UsageSummaryCards({ summary, isLoading }: UsageSummaryCardsProps) {
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-      {STATS.map((stat) => (
-        <Card key={stat.key} className="p-4">
-          <p className="text-xs text-muted-foreground">{stat.label}</p>
-          {isLoading ? (
-            <Skeleton className="mt-1.5 h-6 w-16" />
-          ) : (
-            <p className="mt-1 text-xl font-semibold text-foreground">
-              {summary ? stat.format(summary[stat.key]) : "—"}
-            </p>
-          )}
-        </Card>
-      ))}
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+      {STATS.map((stat) => {
+        const detail = summary && stat.detail ? stat.detail(summary) : null;
+        return (
+          <Card key={stat.key} className="p-4">
+            <p className="text-xs text-muted-foreground">{stat.label}</p>
+            {isLoading ? (
+              <Skeleton className="mt-1.5 h-6 w-16" />
+            ) : (
+              <>
+                <p className="mt-1 text-xl font-semibold text-foreground">{summary ? stat.value(summary) : "—"}</p>
+                {detail && <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{detail}</p>}
+              </>
+            )}
+          </Card>
+        );
+      })}
     </div>
   );
 }

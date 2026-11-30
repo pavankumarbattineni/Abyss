@@ -7,8 +7,10 @@ from pydantic import BaseModel
 class UsageRunItem(BaseModel):
     """One agent run's token usage and cost — one row per StreamRecord.
 
-    total_tokens is input + output (cache_read_tokens is a subset of
-    input_tokens, not additive). cost_usd is None (never 0) whenever the
+    total_tokens is input + output (cache_read_tokens and cache_write_tokens
+    are subsets of input_tokens, not additive). cache_saved_usd is what the
+    provider's prompt cache saved on this run (negative when cache writes cost
+    more than reads saved; None when the price isn't known). cost_usd is None (never 0) whenever the
     model's pricing isn't known to LiteLLM, distinct from a genuinely free
     model. Token/cost fields are also None for a run that never reached a
     completed LLM call (e.g. failed before resolving an agent).
@@ -20,9 +22,11 @@ class UsageRunItem(BaseModel):
     status: str
     input_tokens: Optional[int] = None
     cache_read_tokens: Optional[int] = None
+    cache_write_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
     cost_usd: Optional[float] = None
+    cache_saved_usd: Optional[float] = None
     llm_source: Optional[Literal["default", "byok"]] = None
     provider: Optional[str] = None
     model: Optional[str] = None
@@ -50,3 +54,9 @@ class UsageSummaryResponse(BaseModel):
     total_threads: int
     total_runs: int
     total_agents: int
+    # Prompt caching across every run: the hit rate is cache_read_tokens /
+    # input_tokens; cache_saved_usd is what it saved (runs with known prices).
+    input_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_saved_usd: float = 0.0

@@ -5,6 +5,11 @@ export interface UsageSummary {
   total_threads: number;
   total_runs: number;
   total_agents: number;
+  /** Prompt caching across every run: hit rate = cache_read_tokens / input_tokens. */
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cache_saved_usd: number;
 }
 
 export interface UsageRun {
@@ -15,9 +20,13 @@ export interface UsageRun {
   status: UsageRunStatus;
   input_tokens: number | null;
   cache_read_tokens: number | null;
+  /** Tokens written to the provider's cache (Claude only); part of input_tokens. */
+  cache_write_tokens: number | null;
   output_tokens: number | null;
   total_tokens: number | null;
   cost_usd: number | null;
+  /** What caching saved on this run (negative when writes cost more than reads saved). */
+  cache_saved_usd: number | null;
   llm_source: string | null;
   provider: string | null;
   model: string | null;

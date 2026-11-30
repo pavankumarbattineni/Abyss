@@ -1,0 +1,119 @@
+"""Keeping each model call's prompt a cacheable prefix.
+
+Providers bill repeated input at a fraction of the price when a request starts
+with exactly what an earlier one did (OpenAI and Gemini automatically; Claude
+at the breakpoints the request marks). Two things here make that work turn
+after turn:
+
+- CurrentTimeMiddleware: the current time rides on the current question, in
+  what the model sees only (never saved), instead of ending the system prompt.
+  In the system prompt it changed every minute, and with it everything after
+  it -- the whole history -- had to be paid in full on the next turn.
+- ClaudeCacheMiddleware: Claude's breakpoints (Anthropic's prompt caching,
+  https://platform.claude.com/docs/en/build-with-claude/prompt-caching): the
+  tools, the system prompt and the end of the request (LangChain's
+  AnthropicPromptCachingMiddleware), plus the end of the earlier turns -- the
+  last block that stays the same into the next turn, since the current turn
+  is sent differently once it is past (tool calls left out, reasoning
+  stripped). Four breakpoints, Anthropic's limit.
+"""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Any
+
+from langchain.agents.middleware import AgentMiddleware
+from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
+from langchain_core.messages import AnyMessage
+
+from abyss_agents.history import _is_question
+
+CACHE_CONTROL = {"type": "ephemeral", "ttl": "5m"}
+
+
+def current_time_note(now: datetime | None = None) -> str:
+    """Anchor for relative time ("last 24 hours") -- models don't know the time."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    return (
+        "(Note from the app, not written by the user.) "
+        f"Current time: {now.strftime('%Y-%m-%dT%H:%MZ')} (UTC, {now.strftime('%A')}). "
+        "Resolve relative times ('today', 'last 24 hours') from this moment -- a "
+        "24-hour window ends now, not at midnight -- and state the exact range you used."
+    )
+
+
+def _last_question_index(messages: list[AnyMessage]) -> int | None:
+    return next((i for i in range(len(messages) - 1, -1, -1) if _is_question(messages[i])), None)
+
+
+def _with_text(message: AnyMessage, text: str) -> AnyMessage:
+    """The message with `text` added as a last text part (a copy)."""
+    content = message.content
+    if isinstance(content, str):
+        return message.model_copy(update={"content": f"{content}\n\n{text}" if content else text})
+    return message.model_copy(update={"content": [*content, {"type": "text", "text": text}]})
+
+
+def _with_breakpoint(message: AnyMessage) -> AnyMessage | None:
+    """The message with a cache breakpoint on its last text part, or None if it has none."""
+    content = message.content
+    if isinstance(content, str):
+        if not content.strip():
+            return None
+        return message.model_copy(update={"content": [{"type": "text", "text": content, "cache_control": CACHE_CONTROL}]})
+    parts = list(content)
+    for i in range(len(parts) - 1, -1, -1):
+        part = parts[i]
+        if isinstance(part, dict) and part.get("type") == "text" and str(part.get("text", "")).strip():
+            parts[i] = {**part, "cache_control": CACHE_CONTROL}
+            return message.model_copy(update={"content": parts})
+    return None
+
+
+class CurrentTimeMiddleware(AgentMiddleware):
+    """Adds the current time to the current question for every model call of the turn.
+
+    The time is fixed when the agent is built (once per request), so every call
+    of a turn sends the same question and the turn's calls share their prefix.
+    """
+
+    def __init__(self, now: datetime | None = None) -> None:
+        super().__init__()
+        self.note = current_time_note(now)
+
+    def _with_time(self, request: Any) -> Any:
+        messages = list(request.messages)
+        index = _last_question_index(messages)
+        if index is None:
+            return request
+        messages[index] = _with_text(messages[index], self.note)
+        return request.override(messages=messages)
+
+    def wrap_model_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
+        return handler(self._with_time(request))
+
+    async def awrap_model_call(self, request: Any, handler: Callable[[Any], Awaitable[Any]]) -> Any:
+        return await handler(self._with_time(request))
+
+
+class ClaudeCacheMiddleware(AnthropicPromptCachingMiddleware):
+    """Claude's cache breakpoints; other providers' requests pass unchanged.
+
+    Must run last (innermost), so it marks the request exactly as it is sent.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(ttl=CACHE_CONTROL["ttl"], unsupported_model_behavior="ignore")
+
+    def _apply_caching(self, request: Any) -> Any:
+        request = super()._apply_caching(request)
+        messages = list(request.messages)
+        index = _last_question_index(messages)
+        if not index:  # no earlier turns (or no question): the end-of-request breakpoint covers it
+            return request
+        marked = _with_breakpoint(messages[index - 1])
+        if marked is None:
+            return request
+        messages[index - 1] = marked
+        return request.override(messages=messages)

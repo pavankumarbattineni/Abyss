@@ -27,6 +27,7 @@ from sqlalchemy.dialects.postgresql import insert
 from database.models import Trace, TraceSpan, utcnow
 from database.session import async_session_maker
 from utils import langsmith_client as ls
+from utils.pricing import cache_usage
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +180,12 @@ def _cost(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float, Decimal)) else None
 
 
+def _cache_tokens(run: Any) -> dict:
+    """Prompt tokens a model call read from / wrote to the provider's cache."""
+    read, written = cache_usage({"input_token_details": getattr(run, "prompt_token_details", None) or {}})
+    return {"cache_read_tokens": read, "cache_write_tokens": written}
+
+
 def build_spans(runs: list[Any]) -> list[dict]:
     rows = []
     for position, run in enumerate(span_order(runs)):
@@ -204,6 +211,7 @@ def build_spans(runs: list[Any]) -> list[dict]:
             "prompt_tokens": run.prompt_tokens or 0,
             "completion_tokens": run.completion_tokens or 0,
             "total_tokens": run.total_tokens or 0,
+            **_cache_tokens(run),
             "total_cost": _cost(run.total_cost),
             "model": (_model(run) or None) if run.run_type == "llm" else None,
             "inputs": inputs,
@@ -266,6 +274,8 @@ def summarize(root: Any, spans: list[dict]) -> dict:
         "prompt_tokens": sum(s["prompt_tokens"] for s in llm),
         "completion_tokens": sum(s["completion_tokens"] for s in llm),
         "total_tokens": sum(s["total_tokens"] for s in llm),
+        "cache_read_tokens": sum(s["cache_read_tokens"] for s in llm),
+        "cache_write_tokens": sum(s["cache_write_tokens"] for s in llm),
         "total_cost": round(sum(costs), 6) if costs else _cost(root.total_cost),
         "span_count": len(spans),
         "llm_calls": len(llm),

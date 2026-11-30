@@ -14,10 +14,12 @@ stale — there is no cache to invalidate.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from dataclasses import dataclass, field
 
 from langchain.agents import create_agent
 import constants
+from abyss_agents.caching import ClaudeCacheMiddleware, CurrentTimeMiddleware
 from abyss_agents.history import ContextBudgetMiddleware, PastTurnTrimMiddleware, TurnStartSummarization
 from langchain.agents.middleware import (
     ModelCallLimitMiddleware,
@@ -140,6 +142,8 @@ async def build_agent(
         select(Agent).where(Agent.parent_id == agent_record.id, Agent.is_active == True)
     )
     sub_agents = result.scalars().all()
+    # One time for the whole request, so every model call of the turn sends the same question.
+    now = datetime.now(UTC)
     # The owner's Personalization, for the main agent only: specialists never
     # talk to the user (the main agent passes on what matters in its brief).
     personal = (
@@ -188,7 +192,9 @@ async def build_agent(
                 ContinueCutOffAnswer(constants.MAX_ANSWER_CONTINUATIONS),
                 RestartFailedReply(),
                 ModelCallLimitMiddleware(run_limit=_SUB_AGENT_MODEL_CALL_LIMIT),
+                CurrentTimeMiddleware(now),
                 ContextBudgetMiddleware(llm),
+                ClaudeCacheMiddleware(),
             ],
             name=tool_name,
         )
@@ -224,8 +230,12 @@ async def build_agent(
         middleware.append(PastTurnTrimMiddleware())
     # A message starting with /<format> gets that visual format's spec for the turn.
     middleware.append(VisualFormatMiddleware())
-    # Last: whatever the history and this turn hold, the call fits the model.
+    # The current time, on the question (kept out of the cacheable prompt).
+    middleware.append(CurrentTimeMiddleware(now))
+    # Whatever the history and this turn hold, the call fits the model.
     middleware.append(ContextBudgetMiddleware(llm))
+    # Last, so it marks the request exactly as sent: Claude's cache breakpoints.
+    middleware.append(ClaudeCacheMiddleware())
 
     graph = create_agent(
         llm,

@@ -11,6 +11,7 @@ from database.models import Agent, StreamRecord, Thread
 from services.thread_service import count_active_threads
 from schemas.usage import UsageRunItem, UsageRunListResponse, UsageSummaryResponse
 from utils.datetime_utils import to_storage_naive as _to_storage_naive
+from utils.pricing import cache_savings_usd
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +25,8 @@ MAX_EXPORT_ROWS = 50_000
 # the app. They're still present in the JSON list response for the UI.
 _CSV_COLUMNS = (
     "agent_name", "status",
-    "input_tokens", "cache_read_tokens", "output_tokens", "total_tokens",
-    "cost_usd", "llm_source", "provider", "model", "created_at", "completed_at",
+    "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "total_tokens",
+    "cost_usd", "cache_saved_usd", "llm_source", "provider", "model", "created_at", "completed_at",
 )
 
 
@@ -83,9 +84,18 @@ class UsageService:
             status=record.status,
             input_tokens=record.input_tokens,
             cache_read_tokens=record.cache_read_tokens,
+            cache_write_tokens=record.cache_write_tokens,
             output_tokens=record.output_tokens,
             total_tokens=total_tokens,
             cost_usd=float(record.cost_usd) if record.cost_usd is not None else None,
+            cache_saved_usd=(
+                cache_savings_usd(
+                    record.llm_provider, record.llm_model, record.input_tokens or 0,
+                    record.cache_read_tokens or 0, record.output_tokens or 0, record.cache_write_tokens or 0,
+                )
+                if record.cache_read_tokens or record.cache_write_tokens
+                else None
+            ),
             llm_source=record.llm_source,
             provider=record.llm_provider,
             model=record.llm_model,
@@ -131,11 +141,33 @@ class UsageService:
         )
         total_agents = agents_result.scalar_one()
 
+        # Prompt caching, per model (each has its own prices).
+        cache_rows = (await session.execute(
+            select(
+                StreamRecord.llm_provider, StreamRecord.llm_model,
+                func.coalesce(func.sum(StreamRecord.input_tokens), 0),
+                func.coalesce(func.sum(StreamRecord.cache_read_tokens), 0),
+                func.coalesce(func.sum(StreamRecord.cache_write_tokens), 0),
+            )
+            .join(Thread, Thread.id == StreamRecord.thread_id)
+            .where(Thread.user_id == user_id)
+            .group_by(StreamRecord.llm_provider, StreamRecord.llm_model)
+        )).all()
+        saved = 0.0
+        for provider, model, inp, read, written in cache_rows:
+            if read or written:
+                # Output tokens cost the same either way, so they're left out.
+                saved += cache_savings_usd(provider, model, int(inp), int(read), 0, int(written)) or 0.0
+
         return UsageSummaryResponse(
             total_spent_usd=float(total_spent),
             total_threads=total_threads,
             total_runs=total_runs,
             total_agents=total_agents,
+            input_tokens=sum(int(r[2]) for r in cache_rows),
+            cache_read_tokens=sum(int(r[3]) for r in cache_rows),
+            cache_write_tokens=sum(int(r[4]) for r in cache_rows),
+            cache_saved_usd=round(saved, 6),
         )
 
     async def list_runs(
@@ -230,8 +262,8 @@ class UsageService:
     def _row_values(self, item: UsageRunItem) -> list:
         return [
             item.agent_name, item.status,
-            item.input_tokens, item.cache_read_tokens, item.output_tokens, item.total_tokens,
-            item.cost_usd, item.llm_source, item.provider, item.model,
+            item.input_tokens, item.cache_read_tokens, item.cache_write_tokens, item.output_tokens, item.total_tokens,
+            item.cost_usd, item.cache_saved_usd, item.llm_source, item.provider, item.model,
             item.created_at.isoformat() if item.created_at else None,
             item.completed_at.isoformat() if item.completed_at else None,
         ]
