@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 
+import { matchesSearch } from "@/lib/search";
 import { cn } from "@/lib/utils";
 import {
   Button,
@@ -30,6 +31,7 @@ import {
 } from "@/components/ui";
 import { ActionMenu } from "@/components/shared/action-menu";
 import { DeleteAgentDialog } from "@/components/shared/delete-agent-dialog";
+import { SearchInput } from "@/components/shared/search-input";
 import { MOBILE_QUERY, useMediaQuery } from "@/hooks";
 import { useStableOrder } from "@/hooks";
 import { SETTINGS_PAGES, USAGE_PAGE, type AccountPage } from "@/components/pages/settings/settings-pages";
@@ -147,7 +149,10 @@ export function Sidebar() {
     queryFn: () => agentService.getAgents(),
   });
   // Recent-first, but never re-sorted under the pointer (see useStableOrder).
-  const { items: listedAgents, bind: holdAgentOrder } = useStableOrder(agents, (agent) => agent.id);
+  const { items: orderedAgents, bind: holdAgentOrder } = useStableOrder(agents, (agent) => agent.id);
+  // Finding one agent in a long list: the same name search as the Agents page.
+  const [agentSearch, setAgentSearch] = useState("");
+  const listedAgents = orderedAgents.filter((agent) => matchesSearch(agent.name, agentSearch));
   const { user, isUserLoading, refreshAuthState } = useAuth();
   // The account row shows the user's name (as set on Profile), the email if
   // there is none; the email itself heads the account menu.
@@ -307,6 +312,15 @@ export function Sidebar() {
               </Button>
             </NavTooltip>
           </div>
+          {showRecents && agents.length > 0 && (
+            <SearchInput
+              value={agentSearch}
+              onChange={setAgentSearch}
+              label="Search agents"
+              className="mb-1"
+              inputClassName="h-8"
+            />
+          )}
           {/* Only the agent list scrolls; the navigation above and the footer stay put. */}
           {/* Folded: hidden but kept (its scroll position too); the spacer keeps the footer down. */}
           {!showRecents && <div className="flex-1" />}
@@ -371,6 +385,11 @@ export function Sidebar() {
                     )}
                   </div>
                 ))}
+            {!isLoading && agentSearch.trim() && listedAgents.length === 0 && (
+              <p className="px-2.5 py-2 text-sm text-muted-foreground" role="status">
+                No agents match &ldquo;{agentSearch.trim()}&rdquo;.
+              </p>
+            )}
           </nav>
           {deletingAgent && (
             <DeleteAgentDialog
