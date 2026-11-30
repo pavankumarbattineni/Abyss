@@ -118,6 +118,7 @@ class StreamProjector:
         self._reasoning_start: dict[str, float] = {}
         self._reasoning_agent: dict[str, str] = {}
         self._native_open: set[str] = set()          # run_ids with an open native reasoning block
+        self._summary_part: dict[str, tuple] = {}    # run_id → (block index, summary part) last streamed
         self._reasoning_at: dict[str, int] = {}      # run_id → answer length when its thought began
         self._answer_started: set[str] = set()       # model calls that already wrote answer text
 
@@ -380,6 +381,7 @@ class StreamProjector:
         # models stream a string. Native `reasoning` blocks and tag-delimited
         # reasoning inside text blocks are routed to the same reasoning events.
         if isinstance(chunk.content, list):
+            self._separate_summary_parts(run_id, label, chunk.content)
             for block in chunk.content_blocks:
                 if block.get("type") == "reasoning":
                     self._on_native_reasoning(run_id, label, str(block.get("reasoning") or ""))
@@ -389,6 +391,25 @@ class StreamProjector:
             return
         self._close_native_reasoning(run_id, label)
         self._on_text(run_id, label, str(chunk.text))
+
+    def _separate_summary_parts(self, run_id: str, label: str, content: list) -> None:
+        """Start each part of a reasoning summary on its own paragraph.
+
+        OpenAI streams a summary as several parts (summary_index 0, 1, ...),
+        each opening with a bold heading. Their text deltas carry no break
+        between parts, so without one the next heading runs on from the last
+        sentence ("...available.**Clarifying the data**")."""
+        for block in content:
+            if not isinstance(block, dict) or block.get("type") != "reasoning":
+                continue
+            for part in block.get("summary") or []:
+                if not isinstance(part, dict) or part.get("index") is None:
+                    continue
+                key = (block.get("index"), part["index"])
+                previous = self._summary_part.get(run_id)
+                self._summary_part[run_id] = key
+                if previous is not None and previous != key and run_id in self._native_open and self._reasoning_buffers[run_id]:
+                    self._on_native_reasoning(run_id, label, "\n\n")
 
     def _on_native_reasoning(self, run_id: str, label: str, text: str) -> None:
         if run_id not in self._reasoning_start:

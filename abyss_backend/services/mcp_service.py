@@ -8,7 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from constants import MCP_CONNECTION_STATUS_CONNECTED, MCP_CONNECTION_STATUS_DISCONNECTED
 from database.models import Agent, AgentTool, MCPConnection, MCPTool
 from schemas.mcp import MCPConnectionCreate, MCPConnectionUpdate, MCPToolResponse
-from utils.encryption import decrypt_value, encrypt_value
+from utils.encryption import encrypt_value
+from utils.mcp_client import mcp_headers
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ class MCPService:
             name: {
                 "url": url,
                 "transport": transport,
-                "headers": {"x-api-key": raw_api_key},
+                "headers": mcp_headers(raw_api_key=raw_api_key),
             }
         })
         try:
@@ -50,7 +51,8 @@ class MCPService:
             if status_code in (401, 403):
                 raise ValueError(
                     f"Authentication failed for MCP server '{name}'. "
-                    "Verify the API key and try again."
+                    + ("Verify the API key and try again." if raw_api_key
+                       else "This server needs an API key: add one and try again.")
                 )
             raise ValueError(
                 f"Could not reach MCP server '{name}' at {url}. "
@@ -72,7 +74,7 @@ class MCPService:
             name: {
                 "url": url,
                 "transport": transport,
-                "headers": {"x-api-key": decrypt_value(api_key_encrypted)},
+                "headers": mcp_headers(api_key_encrypted),
             }
         })
         try:
@@ -215,7 +217,8 @@ class MCPService:
             user_id=user_id,
             name=data.name,
             url=str(data.url),
-            api_key=encrypt_value(data.api_key),
+            # No key (a public server) is stored as "": no x-api-key header is sent.
+            api_key=encrypt_value(data.api_key) if data.api_key else "",
             transport=data.transport,
         )
         db.add(conn)

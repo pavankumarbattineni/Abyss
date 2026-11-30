@@ -147,3 +147,27 @@ def test_a_tool_that_declares_itself_a_background_step_carries_its_status():
     by_type = [(e["event_type"], e["data"].get("background")) for e in events if e["event_type"] in ("tool_start", "tool_end")]
     assert by_type == [("tool_start", "Finding images…"), ("tool_end", "Finding images…"), ("tool_start", None), ("tool_end", None)]
     assert [s.get("background") for s in projector.reasoning_steps if s["step"] == "tool_call"] == ["Finding images…", None]
+
+
+def test_openai_summary_parts_become_separate_paragraphs():
+    # OpenAI streams a reasoning summary as parts, each opening with a bold
+    # heading and no break before it; the thought must keep them apart.
+    from langchain_core.messages import AIMessageChunk
+
+    def chunk(content):
+        return AIMessageChunk(content=content, response_metadata={"model_provider": "openai"})
+
+    def part(index, text):
+        return chunk([{"type": "reasoning", "index": 0, "summary": [{"index": index, "type": "summary_text", "text": text}]}])
+
+    events = []
+    projector = StreamProjector(events.append, sub_agent_names=set())
+    for c in (part(0, ""), part(0, "**Identifying issues**\n\nDates are missing."),
+              part(1, ""), part(1, "**Clarifying data**\n\nROE has no period."),
+              chunk([{"type": "text", "text": "Answer.", "index": 1}])):
+        projector.handle({"event": "on_chat_model_stream", "run_id": "m1", "metadata": _meta(),
+                          "data": {"chunk": c}})
+    _end(projector, "m1")
+    projector.finish()
+    thought = next(s for s in projector.reasoning_steps if s["step"] == "thought")
+    assert thought["content"] == "**Identifying issues**\n\nDates are missing.\n\n**Clarifying data**\n\nROE has no period."

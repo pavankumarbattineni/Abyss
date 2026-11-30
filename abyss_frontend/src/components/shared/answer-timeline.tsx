@@ -411,6 +411,9 @@ const THOUGHT_MARKDOWN: Components = {
 /** Trim each line and collapse runs of blank lines into one paragraph break. */
 function tidyThought(text: string): string {
   return text
+    // A summary heading glued to the previous sentence (thoughts saved before
+    // the parts were separated): "...available.**Clarifying data**" -> new paragraph.
+    .replace(/([.!?)])(\*\*[^*\n]+\*\*)(?=\n)/g, "$1\n\n$2")
     .split("\n")
     .map((line) => line.trimEnd())
     .join("\n")

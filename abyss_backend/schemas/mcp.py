@@ -1,6 +1,6 @@
 from typing import Literal, Optional
 
-from pydantic import AnyHttpUrl, BaseModel, Field
+from pydantic import AnyHttpUrl, BaseModel, Field, field_validator
 
 from constants import MCP_DEFAULT_TRANSPORT
 
@@ -8,8 +8,14 @@ from constants import MCP_DEFAULT_TRANSPORT
 class MCPConnectionCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     url: AnyHttpUrl
-    api_key: str = Field(min_length=1, max_length=512)
+    # Optional: public MCP servers need no key. Blank means none.
+    api_key: str = Field(default="", max_length=512)
     transport: Literal["streamable_http", "sse"] = MCP_DEFAULT_TRANSPORT
+
+    @field_validator("api_key", mode="before")
+    @classmethod
+    def _blank_is_no_key(cls, value):
+        return (value or "").strip()
 
 
 class MCPConnectionUpdate(BaseModel):
