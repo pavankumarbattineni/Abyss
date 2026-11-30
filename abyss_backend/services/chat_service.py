@@ -51,6 +51,7 @@ from abyss_agents.history import SUMMARY_EVENT
 from abyss_agents.middleware import MODEL_ACTIVITY, ModelActivity
 from services.stream_projector import StreamProjector
 from utils.llm_providers import PROVIDERS, classify_llm_error
+from utils.reasoning_effort import DEFAULT_EFFORT, to_provider_effort
 from utils.thread_title import TITLE_SYSTEM_PROMPT, clean_title, fallback_title, title_request
 from utils.errors import NotFoundError
 import utils.stream_manager as stream_manager
@@ -92,9 +93,7 @@ class LlmResolution:
     native_reasoning: bool = False
 
 
-async def resolve_llm_for_agent(
-    session: AsyncSession, agent_record: Agent, enable_thinking: bool = True
-) -> LlmResolution:
+async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> LlmResolution:
     """Build the LLM for the current turn: the model the agent's owner selected
     (users.llm_model_id), which every agent and chat of theirs uses.
 
@@ -109,15 +108,17 @@ async def resolve_llm_for_agent(
     have to re-run this exact resolution a second time.
 
     A model flagged reasoning_mode='native' gets the provider's own reasoning
-    output enabled when the user's thinking toggle is on; otherwise (and for
-    every 'prompt' model) it is built plain.
+    output enabled; a 'prompt' model shows its thinking through the <reasoning>
+    protocol instead. Either way a BYOK model that has effort levels runs at
+    the user's effort (users.reasoning_effort); the platform's own models run
+    at their fixed level.
     """
     choice = (
         await session.execute(
-            select(User.llm_model_id, User.llm_default_slot).where(User.id == agent_record.user_id)
+            select(User.llm_model_id, User.llm_default_slot, User.reasoning_effort).where(User.id == agent_record.user_id)
         )
     ).first()
-    llm_model_id, default_slot = choice if choice else (None, None)
+    llm_model_id, default_slot, user_effort = choice if choice else (None, None, DEFAULT_EFFORT)
     if llm_model_id is None:
         platform = (
             select(Provider.name, ProviderModel.model_name, ProviderModel.reasoning_mode)
@@ -130,8 +131,8 @@ async def resolve_llm_for_agent(
         if row is None:
             row = (await session.execute(platform.where(ProviderModel.is_platform_default == True))).first()
         provider, model, mode = row if row else (*configured_default(), REASONING_MODE_PROMPT)
-        native = enable_thinking and mode == REASONING_MODE_NATIVE
-        llm = build_platform_llm(provider, model, native)
+        native = mode == REASONING_MODE_NATIVE
+        llm = build_platform_llm(provider, model, native)  # fixed effort: users can't change it
         return LlmResolution(
             llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_DEFAULT, native_reasoning=native,
         )
@@ -145,7 +146,8 @@ async def resolve_llm_for_agent(
     if not row:
         raise ValueError("Your selected model is no longer available — choose another in the chat.")
     provider_id, provider, model, mode = row
-    native = enable_thinking and mode == REASONING_MODE_NATIVE
+    native = mode == REASONING_MODE_NATIVE
+    effort = to_provider_effort(provider, model, user_effort)
 
     cred_result = await session.execute(
         select(LlmCredential).where(
@@ -159,7 +161,7 @@ async def resolve_llm_for_agent(
         raise ValueError(f"No {provider} API key configured — add one in Settings.")
 
     api_key = decrypt_value(credential.encrypted_api_key, purpose="llm")
-    llm = PROVIDERS[provider].build(model, api_key, native)
+    llm = PROVIDERS[provider].build(model, api_key, native, effort)
     return LlmResolution(
         llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_BYOK, native_reasoning=native,
     )
@@ -595,7 +597,6 @@ async def _run_generation(
     thread_id: str,
     agent_id: str,
     user_message: str,
-    enable_thinking: bool = True,
     resume_map: dict[str, dict] | None = None,
     starting_chunk_index: int = 0,
 ) -> None:
@@ -739,7 +740,7 @@ async def _run_generation(
                         trace_meta, trace_ids, title_usage, emit_title,
                     )
 
-            llm_resolution = await resolve_llm_for_agent(session, agent_record, enable_thinking)
+            llm_resolution = await resolve_llm_for_agent(session, agent_record)
             # Unlike tokens/reasoning, provider/model/source don't need
             # resume-seeding — the selected model is resolved again here,
             # so every invocation (initial or resumed) re-derives the identical
@@ -750,7 +751,7 @@ async def _run_generation(
             checkpointer = get_checkpointer()
             built = await build_agent(
                 session, agent_record, llm_resolution.llm, checkpointer,
-                enable_thinking=enable_thinking, native_reasoning=llm_resolution.native_reasoning,
+                native_reasoning=llm_resolution.native_reasoning,
             )
             graph = built.graph
             projector.sub_agent_names = built.sub_agent_names
@@ -1084,13 +1085,6 @@ class ChatService:
                 "(it may be waiting on a tool approval decision)"
             )
 
-        user_result = await session.execute(
-            select(User.thinking_enabled).where(User.id == user_id, User.is_active == True)
-        )
-        enable_thinking = user_result.scalar_one_or_none()
-        if enable_thinking is None:
-            enable_thinking = True
-
         user_msg = Message(thread_id=thread_id, role="user", content=user_message)
         session.add(user_msg)
         # Sending a message is "using" the thread and its agent: both lists are
@@ -1114,7 +1108,6 @@ class ChatService:
                 thread_id=thread_id,
                 agent_id=thread.agent_id,
                 user_message=user_message,
-                enable_thinking=enable_thinking,
             )
         )
         stream_manager.register_task(stream_record.id, task)
@@ -1218,13 +1211,6 @@ class ChatService:
                     set_tool_permission_in_registry(tool_id, "allowed")
             else:
                 await session.commit()
-
-            thinking_result = await session.execute(
-                select(User.thinking_enabled).where(User.id == user_id, User.is_active == True)
-            )
-            enable_thinking = thinking_result.scalar_one_or_none()
-            if enable_thinking is None:
-                enable_thinking = True
         except Exception:
             # Nothing has resumed the graph yet at this point (that only
             # happens inside the _run_generation task created below) — safe
@@ -1246,7 +1232,6 @@ class ChatService:
                 thread_id=thread.id,
                 agent_id=thread.agent_id,
                 user_message="",
-                enable_thinking=enable_thinking,
                 resume_map=resume_map,
                 starting_chunk_index=stream_record.total_chunks,
             )

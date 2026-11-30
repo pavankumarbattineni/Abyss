@@ -1,9 +1,11 @@
 """Pydantic schemas used by authentication and session APIs."""
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
-from pydantic import BaseModel, EmailStr, Field, model_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+
+Effort = Literal["low", "medium", "high"]
 
 
 class FirebaseTokenRequest(BaseModel):
@@ -24,24 +26,38 @@ class UserResponse(BaseModel):
     id: str
     username: Optional[str] = None
     email: EmailStr
-    thinking_enabled: bool
+    # Reasoning effort for all of the user's agents and chats (BYOK models).
+    reasoning_effort: Effort = "medium"
     # The model used by all of the user's agents and chats; None = Default.
     llm_model_id: Optional[str] = None
+    # Personalization: how agents address the user, and what they do.
+    preferred_name: Optional[str] = None
+    about: Optional[str] = None
     created_at: datetime
 
 
 class UpdateSettingsRequest(BaseModel):
     """Partial update of the user's application settings: only fields sent change."""
 
-    thinking_enabled: Optional[bool] = None
+    # Reasoning effort: low (the model's lowest level), medium or high.
+    reasoning_effort: Optional[Effort] = None
     # The model for all of the user's agents and chats: a provider_models.id,
     # or "default" for the platform default.
     llm_model_id: Optional[str] = Field(default=None, min_length=1, max_length=36)
+    # Personalization; "" clears a field (left out: unchanged).
+    preferred_name: Optional[str] = Field(default=None, max_length=50)
+    about: Optional[str] = Field(default=None, max_length=400)
+
+    @field_validator("preferred_name", "about", mode="before")
+    @classmethod
+    def _tidy(cls, value):
+        # Collapse runs of spaces/newlines; the length limit applies to the tidy text.
+        return " ".join(value.split()) if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def _not_empty(self) -> "UpdateSettingsRequest":
-        if self.thinking_enabled is None and self.llm_model_id is None:
-            raise ValueError("Send thinking_enabled and/or llm_model_id")
+        if not self.model_fields_set & {"reasoning_effort", "llm_model_id", "preferred_name", "about"}:
+            raise ValueError("Send at least one setting to change")
         return self
 
 

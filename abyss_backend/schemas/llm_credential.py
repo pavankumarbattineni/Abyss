@@ -26,6 +26,10 @@ class CatalogModelEntry(BaseModel):
     id: str
     model_name: str
     display_name: str
+    # The user can choose a reasoning effort for this model (Low / Medium /
+    # High). False for models without effort levels and for the platform's
+    # own models, whose effort is fixed.
+    supports_effort: bool = False
 
 
 class ProviderCatalogEntry(BaseModel):

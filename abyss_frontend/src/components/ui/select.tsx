@@ -49,9 +49,13 @@ function SelectTrigger({
 function SelectContent({
   className,
   children,
+  footer,
   position = "popper",
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Content>) {
+}: React.ComponentProps<typeof SelectPrimitive.Content> & {
+  /** Pinned below the scrolling list (Radix lays the content out as a column). */
+  footer?: React.ReactNode
+}) {
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
@@ -76,6 +80,7 @@ function SelectContent({
           {children}
         </SelectPrimitive.Viewport>
         <SelectScrollDownButton />
+        {footer}
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   )

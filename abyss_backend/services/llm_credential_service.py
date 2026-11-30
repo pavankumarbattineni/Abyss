@@ -14,6 +14,7 @@ from schemas.llm_credential import (
 )
 from utils.encryption import decrypt_value, encrypt_value
 from utils.llm_providers import get_provider_spec
+from utils.reasoning_effort import supports_effort
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,10 @@ class LlmCredentialService:
                 )
                 models_by_provider[provider.id] = entry
             entry.models.append(
-                CatalogModelEntry(id=model.id, model_name=model.model_name, display_name=model.display_name)
+                CatalogModelEntry(
+                    id=model.id, model_name=model.model_name, display_name=model.display_name,
+                    supports_effort=supports_effort(provider.name, model.model_name),
+                )
             )
 
         # Synthetic leading entry — normalizes to the null "Default" sentinel

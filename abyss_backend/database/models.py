@@ -30,7 +30,16 @@ class User(BasicModel):
     username: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     password_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    thinking_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Reasoning effort for all of this user's agents and chats: "low" (the
+    # model's lowest level), "medium" or "high" -- see utils/reasoning_effort.py.
+    # The platform's own models ignore it (their level is fixed).
+    reasoning_effort: Mapped[str] = mapped_column(
+        String(16), default="medium", server_default="medium", nullable=False
+    )
+    # Personalization (Settings): how agents address the user, and what they
+    # do -- added to the main agent's prompt (abyss_agents/prompts.about_the_user).
+    preferred_name: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    about: Mapped[Optional[str]] = mapped_column(String(400), nullable=True)
     # The model all of this user's agents and chats use. NULL means "Default":
     # resolved per request to the provider_models row with is_platform_default,
     # on the platform's key, so the platform default can change without

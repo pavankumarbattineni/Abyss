@@ -1,10 +1,7 @@
-import type { Metadata } from "next";
-import { PreferencesSettingsPage } from "@/components/pages/settings";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = {
-  title: "Preferences",
-};
-
-const Page = () => <PreferencesSettingsPage />;
-
-export default Page;
+// Preferences held only the "Show agent thinking" toggle, replaced by the
+// reasoning effort under the chat's model picker; old links land in Settings.
+export default function Page() {
+  redirect("/settings");
+}

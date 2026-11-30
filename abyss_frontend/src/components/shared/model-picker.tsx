@@ -12,12 +12,24 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui";
-import { getApiErrorMessage } from "@/lib/utils";
+import { cn, getApiErrorMessage } from "@/lib/utils";
 import { useAuth } from "@/providers";
 import { authService, modelService } from "@/services";
-import type { LlmCredential, ModelCatalogProvider, User } from "@/types";
+import type { LlmCredential, ModelCatalogProvider, ReasoningEffort, UpdateSettingsRequest, User } from "@/types";
 
 const DEFAULT_MODEL_ID = "default";
+
+const EFFORTS: { value: ReasoningEffort; label: string; hint: string }[] = [
+  { value: "low", label: "Low", hint: "Low: the model's lowest effort. Fastest and cheapest" },
+  { value: "medium", label: "Medium", hint: "Medium: the default, for most tasks" },
+  { value: "high", label: "High", hint: "High: thinks longest. For complex tasks; slower and costlier" },
+];
+
+/** A settings change: what is sent, and what the chat shows meanwhile. */
+interface SettingChange {
+  request: UpdateSettingsRequest;
+  shown: Partial<User>;
+}
 
 interface PickerModel {
   id: string;
@@ -25,6 +37,8 @@ interface PickerModel {
   provider: string;
   /** The user has saved a key for this model's provider. */
   hasKey: boolean;
+  /** Low / Medium / High can be chosen for it; otherwise its effort is fixed. */
+  supportsEffort: boolean;
 }
 
 /**
@@ -61,6 +75,7 @@ export function ModelPicker() {
         name: model.display_name,
         provider: provider.display_name,
         hasKey: withKey.has(provider.provider_id),
+        supportsEffort: !!model.supports_effort,
       })),
     )
     // Models the user can use now come first, right after Default.
@@ -69,29 +84,98 @@ export function ModelPicker() {
   const selectedName =
     defaults.find((model) => model.id === value)?.display_name ?? byok.find((model) => model.id === value)?.name ?? "Default";
   const missingKeys = byok.some((model) => !model.hasKey);
+  // The platform's own models (Default...) have a fixed effort, like any
+  // model without effort levels.
+  const effortChoosable = byok.find((model) => model.id === value)?.supportsEffort ?? false;
+  const effort: ReasoningEffort = user?.reasoning_effort ?? "medium";
 
-  const { mutate: selectModel, isPending } = useMutation({
-    mutationFn: (modelId: string) => authService.updateSettings({ llm_model_id: modelId }),
-    // Show the new model at once in every chat; roll back if saving fails.
-    onMutate: (modelId) => {
+  // One mutation for both choices: shown at once in every chat (the shared
+  // ["me"] user), rolled back if saving fails.
+  const { mutate: save, isPending, variables } = useMutation({
+    mutationFn: (change: SettingChange) => authService.updateSettings(change.request),
+    onMutate: ({ shown }) => {
       const previous = queryClient.getQueryData<User>(["me"]);
-      queryClient.setQueryData<User>(["me"], (prev) =>
-        prev ? { ...prev, llm_model_id: modelId === DEFAULT_MODEL_ID ? null : modelId } : prev,
-      );
+      queryClient.setQueryData<User>(["me"], (prev) => (prev ? { ...prev, ...shown } : prev));
       return { previous };
     },
     onSuccess: (updated) => queryClient.setQueryData(["me"], updated),
-    onError: (error, _modelId, context) => {
+    onError: (error, change, context) => {
       if (context?.previous) queryClient.setQueryData(["me"], context.previous);
-      toast.error(getApiErrorMessage(error, "Couldn't change the model. Please try again."));
+      const what = change.request.llm_model_id ? "model" : "effort";
+      toast.error(getApiErrorMessage(error, `Couldn't change the ${what}. Please try again.`));
     },
   });
+  // Only a model change locks the picker: an effort change happens in the open menu.
+  const isModelPending = isPending && !!variables?.request.llm_model_id;
+  const selectModel = (modelId: string) =>
+    save({ request: { llm_model_id: modelId }, shown: { llm_model_id: modelId === DEFAULT_MODEL_ID ? null : modelId } });
+  const changeEffort = (next: ReasoningEffort) => {
+    if (effortChoosable && next !== effort) save({ request: { reasoning_effort: next }, shown: { reasoning_effort: next } });
+  };
+  // In the open menu, Left / Right move the effort (Up / Down stay on the models).
+  const onMenuKeyDown = (event: React.KeyboardEvent) => {
+    if (!effortChoosable || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+    event.preventDefault();
+    const at = EFFORTS.findIndex((e) => e.value === effort) + (event.key === "ArrowRight" ? 1 : -1);
+    if (at >= 0 && at < EFFORTS.length) changeEffort(EFFORTS[at].value);
+  };
+  const effortLabel = effortChoosable ? EFFORTS.find((e) => e.value === effort)?.label : "Fixed";
+
+  const effortRow = (
+    <div
+      className="flex items-center justify-between gap-3 border-t border-border-soft px-3 py-2 text-xs"
+      title={effortChoosable ? "Use ← and → to change" : "This model's effort is set by the platform"}
+    >
+      <span className="text-foreground">
+        Effort <span className="text-muted-foreground">({effortLabel})</span>
+      </span>
+      <span
+        role="radiogroup"
+        aria-label="Reasoning effort"
+        aria-disabled={!effortChoosable || undefined}
+        className="flex items-center rounded-full bg-muted px-1"
+      >
+        {EFFORTS.map((option) => {
+          const checked = effortChoosable && option.value === effort;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              aria-label={option.hint}
+              title={effortChoosable ? option.hint : undefined}
+              disabled={!effortChoosable}
+              // Pointer only: Radix keeps keyboard focus on the model list
+              // (Left / Right change the effort instead).
+              tabIndex={-1}
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={() => changeEffort(option.value)}
+              className="grid size-5 place-items-center rounded-full disabled:cursor-not-allowed"
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "rounded-full transition-all",
+                  checked ? "size-3 bg-foreground" : "size-1 bg-muted-foreground/60",
+                  !effortChoosable && "opacity-50",
+                )}
+              />
+            </button>
+          );
+        })}
+      </span>
+      <span className="sr-only" aria-live="polite">
+        {effortChoosable ? `Effort ${effortLabel}` : ""}
+      </span>
+    </div>
+  );
 
   return (
     <Select
       value={value}
       onValueChange={(next) => next !== value && selectModel(next)}
-      disabled={!user || isCatalogLoading || isPending}
+      disabled={!user || isCatalogLoading || isModelPending}
     >
       <SelectTrigger
         aria-label="Model"
@@ -99,7 +183,7 @@ export function ModelPicker() {
       >
         <SelectValue>{selectedName}</SelectValue>
       </SelectTrigger>
-      <SelectContent align="start" className="max-h-80 w-64">
+      <SelectContent align="start" className="max-h-80 w-64" footer={effortRow} onKeyDown={onMenuKeyDown}>
         {defaults.map((model) => (
           <SelectItem key={model.id} value={model.id}>
             {model.display_name}

@@ -83,7 +83,7 @@ async def update_setting(
     ("default", or a model whose provider key the user has saved).
 
     Args:
-        request: thinking_enabled and/or llm_model_id; fields left out are unchanged.
+        request: reasoning_effort, llm_model_id, preferred_name and/or about; fields left out are unchanged.
         user_id: User ID extracted from the Abyss access token.
         session: Database session used to update the user.
 

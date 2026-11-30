@@ -2,7 +2,7 @@
 
 Pure string builders -- no LangChain imports. `build_parent_prompt` and
 `build_sub_agent_prompt` compose the full system prompt once per agent build
-(the graph is built per request, so the per-user thinking toggle simply
+(the graph is built per request, so whether the model reasons natively simply
 decides whether the reasoning block is appended).
 
 Layout, in order: the agent's own system prompt, then the static framework
@@ -289,12 +289,31 @@ def _join(*sections: str) -> str:
     return "\n\n".join(s.strip() for s in sections if s and s.strip())
 
 
+def about_the_user(preferred_name: str | None, about: str | None) -> str:
+    """The user's Personalization (Settings): how to address them and what they
+    do -- context for tone and depth, never a topic to steer toward. Empty when
+    they set neither. The user's own words, quoted as data."""
+    lines = [
+        f"- Call them: {preferred_name.strip()}" if preferred_name and preferred_name.strip() else "",
+        f"- What they do (in their words): {about.strip()}" if about and about.strip() else "",
+    ]
+    lines = [line for line in lines if line]
+    if not lines:
+        return ""
+    return (
+        "## About the user\n" + "\n".join(lines) + "\n"
+        "Use this to address them and to pitch depth and examples. Never steer an "
+        "answer toward their work, and mention these details only when relevant."
+    )
+
+
 def build_parent_prompt(
     system_prompt: str,
     sub_agent_options: list[dict],
     include_reasoning: bool = True,
     now: datetime | None = None,
     has_skills: bool = False,
+    user_context: str = "",
 ) -> str:
     """Compose the full system prompt for the parent agent.
 
@@ -305,6 +324,8 @@ def build_parent_prompt(
         include_reasoning: Whether to append REASONING_INSTRUCTION.
         now: Override for the current time (tests); defaults to the real UTC time.
         has_skills: The user has skills, so the `load_skill` rules are added.
+        user_context: The user's Personalization (about_the_user); placed after
+            the static sections, before the time, so they stay cacheable.
     """
     return _join(
         system_prompt,
@@ -316,6 +337,7 @@ def build_parent_prompt(
         _ANSWER_FORMAT,
         _VISUALS,
         REASONING_INSTRUCTION if include_reasoning else "",
+        user_context,
         _current_time_instruction(now),
     )
 

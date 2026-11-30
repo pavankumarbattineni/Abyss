@@ -8,8 +8,9 @@ from services.oauth_service import _user_response
 
 
 def user(model=None, slot=None):
-    return SimpleNamespace(id="u", username=None, email="a@b.co", thinking_enabled=True,
-                           llm_model_id=model, llm_default_slot=slot, created_at=datetime.now(UTC))
+    return SimpleNamespace(id="u", username=None, email="a@b.co", reasoning_effort="medium",
+                           llm_model_id=model, llm_default_slot=slot, preferred_name=None, about=None,
+                           created_at=datetime.now(UTC))
 
 
 def test_the_picker_value_names_the_users_choice():

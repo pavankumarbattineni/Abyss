@@ -39,6 +39,7 @@ import { FixRequestContext } from "./fix-request";
 import { MarkdownContent } from "./markdown-content";
 import { RelativeTime } from "./relative-time";
 import { AnswerTimeline } from "./answer-timeline";
+import { ChatGreeting } from "./chat-greeting";
 import { COMPOSE_EVENT } from "./code-preview";
 import { useFormatMenu } from "./format-menu";
 import { readDraft, writeDraft } from "@/lib/drafts";
@@ -297,14 +298,7 @@ export function ChatPanel({
 
   const emptyHero = (
     <div className="flex w-full flex-col items-center gap-4">
-      <div className="flex flex-col gap-1">
-        <Heading as="h2" size="lg">
-          Start a chat with {agent?.name ?? "this agent"}
-        </Heading>
-        <p className="text-sm text-muted-foreground">
-          Ask a question or give it a task to get started.
-        </p>
-      </div>
+      <ChatGreeting agentId={agent?.id} agentName={agent?.name} />
       {renderComposer(false)}
       {sampleQuestions.length > 0 && (
         <div className={cn("w-full text-left", CHAT_COLUMN)}>

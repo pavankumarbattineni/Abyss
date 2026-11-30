@@ -63,7 +63,7 @@ class OAuthService:
     async def update_settings(
         self, session: AsyncSession, user_id: str, request: UpdateSettingsRequest
     ) -> UserResponse:
-        """Update the user's settings (thinking toggle and/or selected model).
+        """Update the user's settings (reasoning effort, selected model, personalization).
 
         Args:
             session: Database session used for the update.
@@ -77,8 +77,12 @@ class OAuthService:
             ValueError: an unknown/inactive model, or no saved key for its provider.
         """
         user = await self._get_active_user(session, user_id)
-        if request.thinking_enabled is not None:
-            user.thinking_enabled = request.thinking_enabled
+        if request.reasoning_effort is not None:
+            user.reasoning_effort = request.reasoning_effort
+        # Personalization: a field sent empty is cleared.
+        for field in ("preferred_name", "about"):
+            if field in request.model_fields_set:
+                setattr(user, field, getattr(request, field) or None)
         if request.llm_model_id is not None:
             # "default" / "default-1" / "default-2" are the platform's models;
             # any other model must be active and its provider's key saved.
@@ -118,8 +122,10 @@ def _user_response(user: User) -> UserResponse:
         id=user.id,
         username=user.username,
         email=user.email,
-        thinking_enabled=user.thinking_enabled,
+        reasoning_effort=user.reasoning_effort,
         # The picker's value: a model id, "default-1"/"default-2", or None (Default).
         llm_model_id=user.llm_model_id or (f"default-{user.llm_default_slot}" if user.llm_default_slot else None),
+        preferred_name=user.preferred_name,
+        about=user.about,
         created_at=user.created_at,
     )

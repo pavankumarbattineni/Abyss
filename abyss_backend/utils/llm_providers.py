@@ -19,15 +19,18 @@ from langchain_core.language_models import BaseChatModel
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from constants import GEMINI_MIN_THINKING_LEVEL, GEMINI_THINKING_BUDGET, MODEL_REQUEST_TIMEOUT_SECONDS
+from utils.reasoning_effort import model_effort_levels
 from langchain_openai import ChatOpenAI
 
 
 @dataclass(frozen=True)
 class ProviderSpec:
     display_name: str
-    # build(model, api_key, native_reasoning): native_reasoning=True configures the
-    # provider's own reasoning/thinking output so it arrives as `reasoning` content blocks.
-    build: Callable[[str, str, bool], BaseChatModel]
+    # build(model, api_key, native_reasoning, effort): native_reasoning=True configures
+    # the provider's own reasoning/thinking output so it arrives as `reasoning`
+    # content blocks; effort is the model's own level for the user's effort
+    # (utils/reasoning_effort.py), or None for the model's/platform's default.
+    build: Callable[..., BaseChatModel]
     validate: Callable[[str], None]
 
 
@@ -75,30 +78,42 @@ _ANTHROPIC_THINKING_BUDGET = 4000
 _ANTHROPIC_MIN_MAX_TOKENS = 16000
 
 
-def _build_openai(model: str, api_key: str, native_reasoning: bool) -> BaseChatModel:
+def _build_openai(model: str, api_key: str, native_reasoning: bool, effort: str | None = None) -> BaseChatModel:
     # Always the Responses API: GPT-6 models can't call tools through Chat
     # Completions ("Tool calling requires the Responses API"), and Abyss's
     # agents need tools. Every GPT-5.x model supports it too, and it is the
     # only way to get reasoning summaries.
     # "detailed", not "auto": with "auto" some models (GPT-6 Sol) reasoned but
     # returned no summary, and the summary is all the chat can show of it.
-    reasoning = {"reasoning": {"effort": "medium", "summary": "detailed"}} if native_reasoning else {}
+    settings: dict = {}
+    if native_reasoning or effort:
+        settings["effort"] = effort or "medium"
+    if native_reasoning:
+        settings["summary"] = "detailed"
+    reasoning = {"reasoning": settings} if settings else {}
     return ChatOpenAI(
         model=model, api_key=api_key, use_responses_api=True, timeout=MODEL_REQUEST_TIMEOUT_SECONDS, **reasoning,
     )
 
 
-def _build_anthropic(model: str, api_key: str, native_reasoning: bool) -> BaseChatModel:
+def _build_anthropic(model: str, api_key: str, native_reasoning: bool, effort: str | None = None) -> BaseChatModel:
     # Room for long answers: the model's full output limit, not a small default.
     max_tokens = max(ChatAnthropic(model=model, api_key=api_key).max_tokens or 0, _ANTHROPIC_MIN_MAX_TOKENS)
+    base = dict(model=model, api_key=api_key, max_tokens=max_tokens, default_request_timeout=MODEL_REQUEST_TIMEOUT_SECONDS)
     if not native_reasoning:
+        return ChatAnthropic(**base)
+    if model_effort_levels("anthropic", model):
+        # Current Claude models: adaptive thinking (Claude decides how much to
+        # think, within the effort), depth set by effort. "summarized": the
+        # thinking text is otherwise omitted (empty) on most of these models.
+        # A thinking budget (below) is rejected with a 400 on them.
         return ChatAnthropic(
-            model=model, api_key=api_key, max_tokens=max_tokens, default_request_timeout=MODEL_REQUEST_TIMEOUT_SECONDS,
+            **base,
+            thinking={"type": "adaptive", "display": "summarized"},
+            output_config={"effort": effort or "medium"},
         )
-    return ChatAnthropic(
-        model=model, api_key=api_key, max_tokens=max_tokens, default_request_timeout=MODEL_REQUEST_TIMEOUT_SECONDS,
-        thinking={"type": "enabled", "budget_tokens": _ANTHROPIC_THINKING_BUDGET},
-    )
+    # Claude Haiku 4.5: no effort control; thinking takes a token budget.
+    return ChatAnthropic(**base, thinking={"type": "enabled", "budget_tokens": _ANTHROPIC_THINKING_BUDGET})
 
 
 def _gemini_thinking(llm: ChatGoogleGenerativeAI) -> dict:
@@ -122,12 +137,18 @@ def _gemini_thinking(llm: ChatGoogleGenerativeAI) -> dict:
     return {"include_thoughts": True, "thinking_level": level}
 
 
-def _build_google(model: str, api_key: str, native_reasoning: bool) -> BaseChatModel:
+def _build_google(model: str, api_key: str, native_reasoning: bool, effort: str | None = None) -> BaseChatModel:
     plain = ChatGoogleGenerativeAI(model=model, google_api_key=api_key, timeout=MODEL_REQUEST_TIMEOUT_SECONDS)
-    if not native_reasoning:
+    if native_reasoning:
+        # The user's effort as the thinking level; without one (the platform's
+        # own models) the level fixed by the model's profile.
+        thinking = {"include_thoughts": True, "thinking_level": effort} if effort else _gemini_thinking(plain)
+    elif effort:
+        thinking = {"thinking_level": effort}  # thinks at that level; thoughts not returned
+    else:
         return plain
     return ChatGoogleGenerativeAI(
-        model=model, google_api_key=api_key, timeout=MODEL_REQUEST_TIMEOUT_SECONDS, **_gemini_thinking(plain),
+        model=model, google_api_key=api_key, timeout=MODEL_REQUEST_TIMEOUT_SECONDS, **thinking,
     )
 
 

@@ -96,11 +96,19 @@ CATALOG: dict[str, tuple[str, list[tuple[str, str]]]] = {
 # prompt protocol, Gemini 3.5 Flash-Lite sometimes wrote tool calls as text or
 # stopped after its reasoning, so specialists were skipped (migration 0006).
 # All three platform models (Default, Default - 1, Default - 2) use it.
-# OpenAI: each model was called with reasoning on (migration 0013); these 12
-# return reasoning summaries. GPT-6.2 Astra / Sol reason but return no summary,
-# so they stay on the prompt protocol (native would show no thinking at all).
+# OpenAI: each model was called with reasoning on (migration 0013); 12 return
+# reasoning summaries. GPT-6.2 Astra / Sol reason but return no summary: native
+# anyway (migration 0014) -- they show no thinking rather than think twice.
+# Gemini 3.1 and Gemini 4: thinking levels from their LangChain profiles; all
+# Claude models tested with thinking on (both migration 0014).
 NATIVE_REASONING_MODELS = {
+    "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1",
+    "claude-fable-5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-8", "claude-opus-4-7",
+    "claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5-20251001",
     "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3-flash-preview",
+    "gemini-3.1-pro-preview", "gemini-3.1-flash-lite",
+    "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen",
+    "gpt-6.2-astra", "gpt-6.2-sol",
     "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra",
     "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.2",
 }

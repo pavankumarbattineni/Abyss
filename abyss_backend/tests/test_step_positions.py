@@ -171,3 +171,21 @@ def test_openai_summary_parts_become_separate_paragraphs():
     projector.finish()
     thought = next(s for s in projector.reasoning_steps if s["step"] == "thought")
     assert thought["content"] == "**Identifying issues**\n\nDates are missing.\n\n**Clarifying data**\n\nROE has no period."
+
+
+def test_reasoning_without_a_summary_leaves_no_empty_thought():
+    # GPT-6.2 reasons natively but returns no summary: only empty reasoning
+    # blocks arrive, and no "Thought" step may be recorded for them.
+    from langchain_core.messages import AIMessageChunk
+
+    events = []
+    projector = StreamProjector(events.append, sub_agent_names=set())
+    for content in ([{"type": "reasoning", "index": 0, "summary": []}],
+                    [{"type": "text", "text": "The answer.", "index": 1}]):
+        projector.handle({"event": "on_chat_model_stream", "run_id": "m1", "metadata": _meta(),
+                          "data": {"chunk": AIMessageChunk(content=content, response_metadata={"model_provider": "openai"})}})
+    _end(projector, "m1")
+    projector.finish()
+    assert not [s for s in projector.reasoning_steps if s["step"] == "thought"]
+    assert not [e for e in events if e["event_type"] == "reasoning_start"]
+    assert "".join(projector.content_tokens) == "The answer."

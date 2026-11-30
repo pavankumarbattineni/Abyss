@@ -1,4 +1,4 @@
-import { BookUser, CodeXml, Gauge, KeyRound, Palette, SlidersHorizontal, UserRound, type LucideIcon } from "lucide-react";
+import { CodeXml, Gauge, KeyRound, Palette, UserRound, UserRoundPen, type LucideIcon } from "lucide-react";
 
 /**
  * The account's pages, in one place: the Settings tabs (settings-nav) and the
@@ -17,8 +17,7 @@ export interface AccountPage {
 export const SETTINGS_PAGES: AccountPage[] = [
   { href: "/settings/profile", label: "Profile", icon: UserRound },
   { href: "/settings", label: "Appearance", icon: Palette },
-  { href: "/settings/preferences", label: "Preferences", icon: SlidersHorizontal },
-  { href: "/settings/memory", label: "Memory", icon: BookUser, soon: true },
+  { href: "/settings/personalization", label: "Personalization", icon: UserRoundPen },
   { href: "/settings/provider-secrets", label: "Provider Keys", icon: KeyRound },
   { href: "/settings/api-keys", label: "API Keys", icon: CodeXml },
 ];
