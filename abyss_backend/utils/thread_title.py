@@ -8,8 +8,17 @@ from the message's own key words. A reply is never saved as a title.
 
 import re
 
+from pydantic import BaseModel, Field
+
 MAX_TITLE_WORDS = 6
 MAX_TITLE_CHARS = 60
+
+
+class ThreadTitle(BaseModel):
+    """The title model's reply, as a schema (utils/structured_output.py): no
+    quotes, markdown or "Title:" to strip. clean_title still checks it."""
+
+    title: str = Field(description="The conversation's title: 2 to 6 words, title case.")
 
 TITLE_SYSTEM_PROMPT = (
     "You label chat conversations. Given the user's first message, write a "

@@ -12,7 +12,7 @@ from database.session import get_async_session
 from schemas.stream import StreamCancelResponse, StreamStartResponse, StreamStatusResponse, ToolApprovalRequest
 from services.chat_service import ChatService, stop_stream
 from utils.auth import get_current_user, get_current_user_flexible, get_current_user_sse
-from utils.reasoning_splitter import normalize_reasoning
+from utils.reasoning_steps import normalize_reasoning
 from utils.sse import get_verified_stream_record, sse_generator
 
 chat_service = ChatService()

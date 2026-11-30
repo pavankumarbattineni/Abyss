@@ -76,9 +76,9 @@ CONTEXT_BUDGET_FRACTION = 0.6
 # answers (a whole website, say) arrive complete (abyss_agents/middleware.py).
 MAX_ANSWER_CONTINUATIONS = 4
 
-# Reasoning source for a model (ProviderModel.reasoning_mode)
-
-REASONING_MODE_PROMPT = "prompt"
+# A model's reasoning (ProviderModel.reasoning_mode): "native" = the provider's
+# own thinking, shown in the chat; "none" = built plain, no thinking shown.
+REASONING_MODE_NONE = "none"
 REASONING_MODE_NATIVE = "native"
 # Native thinking for Gemini (utils/llm_providers.py _gemini_thinking):
 # - Models with thinking levels (Gemini 3+) think at their own default level,
@@ -139,12 +139,6 @@ TOKEN_FLUSH_INTERVAL = 50
 # ...and at least this often while anything new arrives (steps, tool results),
 # so a slow answer's progress is saved and its updated_at shows it is alive.
 PROGRESS_FLUSH_SECONDS = 10
-
-# Reasoning / Thinking Process
-
-REASONING_TAG_OPEN = "<reasoning>"
-REASONING_TAG_CLOSE = "</reasoning>"
-REASONING_FORCE_CLOSE_AFTER_TOKENS = 1200  # safety valve: force-end if close tag never arrives
 
 # Stream Status Values
 

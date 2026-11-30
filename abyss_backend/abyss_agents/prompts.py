@@ -2,8 +2,8 @@
 
 Pure string builders -- no LangChain imports. `build_parent_prompt` and
 `build_sub_agent_prompt` compose the full system prompt once per agent build
-(the graph is built per request, so whether the model reasons natively simply
-decides whether the reasoning block is appended).
+(the graph is built per request). Reasoning is the provider's own (native):
+nothing in the prompt asks for it.
 
 Layout, in order: the agent's own system prompt, then the static framework
 sections (each rule stated once; the tool rules are shared by both agent
@@ -16,31 +16,6 @@ from datetime import UTC, datetime
 
 from abyss_agents.visual_specs import catalog as visual_catalog
 from constants import MAX_PARALLEL_TASKS
-
-# The `<reasoning>` protocol is parsed downstream (utils/reasoning_splitter):
-# the tag names and "block first, then the action" order must not change.
-REASONING_INSTRUCTION = (
-    "## Think before acting\n"
-    "Before each tool call (or batch of parallel calls) and before your final "
-    "answer, write a brief `<reasoning>` block as text, then act:\n"
-    "1. It comes first -- never start with a tool call. Use the user's language.\n"
-    "2. 2-5 sentences, at most ~300 words: what is asked, what you have learned "
-    "so far (the real values, errors or missing fields -- not a generic "
-    "summary), the single next action and why. Don't restate the plan or "
-    "earlier blocks.\n"
-    "3. One block covers a batch of parallel calls; name the items. If an "
-    "identifier looks short or ambiguous, use its fuller form on the first try.\n"
-    "4. Before the final answer, also state what was found, what could not be "
-    "retrieved and why, and any contradictions.\n"
-    "5. If the same tool failed twice with the same kind of error, don't try a "
-    "third similar call: change approach or report the item as unavailable.\n"
-    "6. Close with `</reasoning>`, then act at once: write your answer -- or the "
-    "part of it you can already give -- and/or make the tool call(s) you "
-    "described. Never end a turn with only a reasoning block.\n"
-    "7. Make tool calls only through the function-calling interface. Never write "
-    "a call as text (no `<call>`, `default_api:` or call JSON in your reply) -- "
-    "a written call does nothing."
-)
 
 _TOOL_RULES = (
     "## Tool results\n"
@@ -310,7 +285,6 @@ def about_the_user(preferred_name: str | None, about: str | None) -> str:
 def build_parent_prompt(
     system_prompt: str,
     sub_agent_options: list[dict],
-    include_reasoning: bool = True,
     now: datetime | None = None,
     has_skills: bool = False,
     user_context: str = "",
@@ -321,7 +295,6 @@ def build_parent_prompt(
         system_prompt: The agent's base system prompt from the DB.
         sub_agent_options: Dicts with 'tool_name' and 'tool_description' for each
             sub-agent exposed as a tool. Empty means no delegation section.
-        include_reasoning: Whether to append REASONING_INSTRUCTION.
         now: Override for the current time (tests); defaults to the real UTC time.
         has_skills: The user has skills, so the `load_skill` rules are added.
         user_context: The user's Personalization (about_the_user); placed after
@@ -336,7 +309,6 @@ def build_parent_prompt(
         SKILLS_RULE if has_skills else "",
         _ANSWER_FORMAT,
         _VISUALS,
-        REASONING_INSTRUCTION if include_reasoning else "",
         user_context,
         _current_time_instruction(now),
     )
@@ -344,7 +316,6 @@ def build_parent_prompt(
 
 def build_sub_agent_prompt(
     system_prompt: str,
-    include_reasoning: bool = True,
     now: datetime | None = None,
     has_skills: bool = False,
 ) -> str:
@@ -355,6 +326,5 @@ def build_sub_agent_prompt(
         _SUB_AGENT_OUTPUT,
         _TOOL_RULES,
         SKILLS_RULE if has_skills else "",
-        REASONING_INSTRUCTION if include_reasoning else "",
         _current_time_instruction(now),
     )

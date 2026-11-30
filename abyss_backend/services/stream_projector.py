@@ -49,7 +49,6 @@ from abyss_agents.middleware import (
     unfinished_line,
 )
 from utils.fake_tool_call import CallTextFilter
-from utils.reasoning_splitter import ReasoningSplitter
 from utils.tool_output import extract_tool_output
 
 logger = logging.getLogger(__name__)
@@ -100,7 +99,7 @@ class StreamProjector:
         self._side_tokens = 0
         self._reasoning_token_count = 0
 
-        self._splitters: dict[str, ReasoningSplitter] = {}
+        self._runs: set[str] = set()                 # model calls (run_ids) seen so far
         # Drops tool calls a model wrote as text from the visible answer (utils/fake_tool_call.py).
         self._call_filters: dict[str, CallTextFilter] = {}
         self._labels: dict[str, str] = {}
@@ -202,26 +201,15 @@ class StreamProjector:
         return steps
 
     def finish(self) -> None:
-        """Flush splitters after the event stream ended cleanly, emitting the held-back tail."""
-        for run_id in list(self._splitters):
+        """After the event stream ended cleanly, emit what each model call still holds back."""
+        for run_id in list(self._runs):
             self._flush_run(run_id)
 
     def _flush_run(self, run_id: str) -> None:
-        """Emit what a model call's splitter and call filter still hold back."""
-        splitter = self._splitters[run_id]
+        """Emit what a model call's seam and call filters still hold back."""
         label = self._labels.get(run_id, "unknown")
         if run_id in self._seam_filters:
             self._on_text(run_id, label, self._seam_filters.pop(run_id).flush(), filtered=True)
-        for sc in splitter.flush(generation_ended_cleanly=True):
-            if sc.channel == "reasoning":
-                if sc.text:
-                    self._reasoning_buffers.setdefault(run_id, []).append(sc.text)
-                    self._reasoning_token_count += 1
-                    self._emit("reasoning_token", {"content": sc.text, "agent": label})
-                if sc.event == "end":
-                    self._close_reasoning(run_id, label, sc.truncated)
-            elif sc.text and self._is_final.get(run_id, False):
-                self._emit_answer(run_id, sc.text)
         if self._is_final.get(run_id, False):
             self._emit_answer(run_id, "", flush=True)
 
@@ -305,22 +293,6 @@ class StreamProjector:
                 "truncated": True,
                 "at": self._reasoning_at.pop(run_id, self.answer_length()),
             })
-        for run_id, splitter in self._splitters.items():
-            label = self._labels.get(run_id, "unknown")
-            for sc in splitter.flush(generation_ended_cleanly=False):
-                if sc.channel == "reasoning":
-                    if sc.text:
-                        self._reasoning_buffers.setdefault(run_id, []).append(sc.text)
-                    if sc.event == "end":
-                        start = self._reasoning_start.pop(run_id, None)
-                        self.reasoning_steps.append({
-                            "agent": label,
-                            "step": "thought",
-                            "content": "".join(self._reasoning_buffers.get(run_id, [])),
-                            "duration_ms": int((time.monotonic() - start) * 1000) if start else 0,
-                            "truncated": True,
-                            "at": self._reasoning_at.pop(run_id, self.answer_length()),
-                        })
 
     # ── internals ────────────────────────────────────────────────────────
 
@@ -364,8 +336,8 @@ class StreamProjector:
             return
 
         self._last_run[label] = run_id
-        if run_id not in self._splitters:
-            self._splitters[run_id] = ReasoningSplitter()
+        if run_id not in self._runs:
+            self._runs.add(run_id)
             self._reasoning_buffers[run_id] = []
             self._labels[run_id] = label
             self._is_final[run_id] = label == PARENT_AGENT_NAME
@@ -377,9 +349,8 @@ class StreamProjector:
                 self._reply_at[label] = self.answer_length()
         label = self._labels[run_id]
 
-        # Providers with native reasoning stream a list of content blocks; plain
-        # models stream a string. Native `reasoning` blocks and tag-delimited
-        # reasoning inside text blocks are routed to the same reasoning events.
+        # Providers with native reasoning stream a list of content blocks
+        # (`reasoning` and `text`); a plain model streams a string (all answer).
         if isinstance(chunk.content, list):
             self._separate_summary_parts(run_id, label, chunk.content)
             for block in chunk.content_blocks:
@@ -439,24 +410,10 @@ class StreamProjector:
             token = self._seam_filters[run_id].feed(token)
         if not token:
             return
-        for sc in self._splitters[run_id].feed(token):
-            if sc.channel == "reasoning":
-                if sc.event == "start":
-                    self._reasoning_start[run_id] = time.monotonic()
-                    self._reasoning_agent[run_id] = label
-                    self._reasoning_at[run_id] = self._thought_at(run_id, label)
-                    self._emit("reasoning_start", {"agent": label, "at": self._reasoning_at[run_id]})
-                elif sc.event == "end":
-                    self._close_reasoning(run_id, label, sc.truncated)
-                elif sc.text:
-                    self._reasoning_buffers[run_id].append(sc.text)
-                    self._reasoning_token_count += 1
-                    self._emit("reasoning_token", {"content": sc.text, "agent": label})
-            elif sc.text:
-                if self._is_final[run_id]:
-                    self._emit_answer(run_id, sc.text)
-                else:
-                    self._side_tokens += 1
+        if self._is_final[run_id]:
+            self._emit_answer(run_id, token)
+        else:
+            self._side_tokens += 1
 
     def _emit_answer(self, run_id: str, text: str, flush: bool = False) -> None:
         """Stream answer text to the user, minus any tool call written as text."""
@@ -496,7 +453,7 @@ class StreamProjector:
         # where it was written: the chat shows the turn step by step. So the
         # call's held-back tail is released now, before its tool calls and the
         # next call's text -- not when the whole turn ends.
-        if run_id in self._splitters:
+        if run_id in self._runs:
             self._flush_run(run_id)
 
     def _on_tool_start(self, event: dict, label: str, ns: str) -> None:

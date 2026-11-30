@@ -70,12 +70,10 @@ class ProviderModel(BasicModel):
     model_name: Mapped[str] = mapped_column(String(100), nullable=False)
     display_name: Mapped[str] = mapped_column(String(150), nullable=False)
     is_platform_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    # 'prompt' = reasoning comes from the <reasoning> prompt protocol (works on any model);
-    # 'native' = the provider's own reasoning/thinking output (see utils/llm_providers.py).
-    # Existing databases need: ALTER TABLE provider_models ADD COLUMN reasoning_mode
-    # VARCHAR(10) NOT NULL DEFAULT 'prompt' (create_all never alters existing tables).
+    # 'native' = the provider's own reasoning/thinking output, shown in the chat
+    # (utils/llm_providers.py); 'none' = the model is built plain, no thinking shown.
     reasoning_mode: Mapped[str] = mapped_column(
-        String(10), default="prompt", server_default="prompt", nullable=False
+        String(10), default="none", server_default="none", nullable=False
     )
     # Extra platform models offered as "Default - 1" / "Default - 2": they run
     # on the platform's key like the default (users.llm_default_slot picks

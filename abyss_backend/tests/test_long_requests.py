@@ -53,7 +53,6 @@ def test_the_unfinished_last_line_is_rewritten_unless_unsafe():
     assert unfinished_line(_cut("one\n\n")) == "\n"  # a blank line
     assert unfinished_line(_cut("if (a) {\n    ")) == "    "  # only indentation so far
     assert unfinished_line(_cut("a\n" + "x" * 5_000)) == ""  # minified code: continue as is
-    assert unfinished_line(_cut("<reasoning>thinking about\nthe pla")) == ""  # inside reasoning
     blocks = _cut("")
     blocks.content = [{"type": "thinking", "thinking": "t"}, {"type": "text", "text": "a\nb = (1"}]
     assert unfinished_line(blocks) == "b = (1"
@@ -255,6 +254,16 @@ def _stream(projector, run_id, text):
         "event": "on_chat_model_stream", "run_id": run_id,
         "metadata": {"langgraph_node": "model", "lc_agent_name": PARENT_AGENT_NAME},
         "data": {"chunk": SimpleNamespace(content=text, text=text)},
+    })
+
+
+def _stream_thought(projector, run_id, thought):
+    """A native reasoning chunk, as LangChain streams it."""
+    content = [{"type": "reasoning", "reasoning": thought}]
+    projector.handle({
+        "event": "on_chat_model_stream", "run_id": run_id,
+        "metadata": {"langgraph_node": "model", "lc_agent_name": PARENT_AGENT_NAME},
+        "data": {"chunk": SimpleNamespace(content=content, content_blocks=content, text="")},
     })
 
 
@@ -471,7 +480,8 @@ def test_the_chat_shows_the_skipped_line_too_and_keeps_the_thought_out_of_the_co
                  "tail": '    {"from": "A", "to": "B", "label": "powered by"},\n'},
     })
     # The continuation thinks first (as Gemini does), then skips the removed line.
-    _stream(projector, "run-2", "<reasoning>Completing the visual.</reasoning>" + _SKIPPING_CONTINUATION)
+    _stream_thought(projector, "run-2", "Completing the visual.")
+    _stream(projector, "run-2", _SKIPPING_CONTINUATION)
     projector.finish()
     assert "".join(projector.content_tokens) == "Intro.\n\n" + _EXPECTED
     # Shown live exactly as saved.

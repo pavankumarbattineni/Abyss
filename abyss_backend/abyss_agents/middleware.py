@@ -28,7 +28,6 @@ from langgraph.types import Command
 from constants import MODEL_SILENCE_SECONDS
 from utils.fake_tool_call import has_written_call, strip_written_calls
 from utils.llm_providers import ModelStalled
-from utils.reasoning_splitter import sanitize_for_reasoning_tags
 from utils.tool_output import extract_tool_output
 
 logger = logging.getLogger(__name__)
@@ -74,7 +73,7 @@ class ToolResultMiddleware(AgentMiddleware):
 
     def _error(self, request: ToolCallRequest, text: str) -> ToolMessage:
         return ToolMessage(
-            content=sanitize_for_reasoning_tags(text),
+            content=text,
             tool_call_id=request.tool_call["id"],
             name=request.tool_call["name"],
             status="error",
@@ -106,7 +105,7 @@ class ToolResultMiddleware(AgentMiddleware):
             logger.warning("Tool %s raised: %r", name, exc)
             return self._error(request, f"Tool error: {exc}")
         if isinstance(result, ToolMessage):
-            result.content = sanitize_for_reasoning_tags(extract_tool_output(result) or "")
+            result.content = extract_tool_output(result) or ""
         return result
 
 
@@ -170,7 +169,6 @@ class ToolApprovalMiddleware(HumanInTheLoopMiddleware):
         return action_request, review_config
 
 
-_REASONING_BLOCKS = re.compile(r"<reasoning>.*?(?:</reasoning>|$)", re.DOTALL)
 ACT_OR_ANSWER_NUDGE = (
     "[Note from the system, not the user] Your last reply ended without acting: it "
     "either stopped after the reasoning or wrote a tool call as text, so nothing ran. "
@@ -180,20 +178,21 @@ ACT_OR_ANSWER_NUDGE = (
 
 
 def _needs_another_try(message: AIMessage) -> bool:
-    """A reply that did nothing: no real tool call, and either only reasoning
-    (no answer) or a tool call written out as text."""
+    """A reply that did nothing: no real tool call, and either no answer text
+    (only its native reasoning, which isn't part of .text) or a tool call
+    written out as text."""
     if message.tool_calls:
         return False
     text = message.text if isinstance(message.text, str) else str(message.text)
     if has_written_call(text):
         return True
-    return not strip_written_calls(_REASONING_BLOCKS.sub("", text)).strip()
+    return not strip_written_calls(text).strip()
 
 
 class ActOrAnswerGuard(AgentMiddleware):
     """Asks the model once more when a reply neither acts nor answers.
 
-    Some models occasionally end a turn with only their `<reasoning>` block, or
+    Some models occasionally end a turn after only reasoning, or
     write a tool call as text instead of making it, so nothing runs (and the
     main agent's turn ends with no answer). One retry, with a short note that
     names the mistake; a second miss is returned as is.
@@ -281,13 +280,13 @@ def unfinished_line(message: AIMessage) -> str:
     (a model resuming "Math.sin(" may skip the bracket), and rewriting the
     last line even when the cut fell right after its line break stops the
     model skipping or repeating a line. Not used when the cut is inside a
-    reasoning block or a written tool call, or the line is very long.
+    written tool call, or the line is very long.
     """
     text = message.text if isinstance(message.text, str) else str(message.text)
     line = text[text.rfind("\n", 0, max(len(text) - 1, 0)) + 1:]
     if not line or len(line) > _MAX_REWRITTEN_LINE:
         return ""
-    if text.count("<reasoning>") > text.count("</reasoning>") or text.count("<call>") > text.count("</call>"):
+    if text.count("<call>") > text.count("</call>"):
         return ""
     content = message.content
     if isinstance(content, str):
@@ -665,48 +664,3 @@ class RestartFailedReply(AgentMiddleware):
                 )
             return response
         raise AssertionError("unreachable")
-
-
-REASONING_REMINDER = (
-    "\n\n[Note from the system, not the user] Start your reply with your brief "
-    "<reasoning> block, even if the message above asks for a specific format, "
-    "then act or answer."
-)
-
-
-def _is_user_question(message: Any) -> bool:
-    """A message the user wrote -- not a conversation summary or a system nudge."""
-    return isinstance(message, HumanMessage) and not message.additional_kwargs.get("lc_source")
-
-
-def with_reasoning_reminder(messages: list) -> list:
-    """The messages with REASONING_REMINDER after the latest user question."""
-    index = next((i for i in range(len(messages) - 1, -1, -1) if _is_user_question(messages[i])), None)
-    if index is None:
-        return messages
-    question = messages[index]
-    content = question.content
-    if isinstance(content, str):
-        new_content: Any = content + REASONING_REMINDER
-    else:
-        new_content = [*content, {"type": "text", "text": REASONING_REMINDER}]
-    return [*messages[:index], question.model_copy(update={"content": new_content}), *messages[index + 1:]]
-
-
-class ReasoningReminderMiddleware(AgentMiddleware):
-    """Repeats the prompt-protocol reasoning instruction right after the question.
-
-    With prompt-based reasoning (REASONING_INSTRUCTION in the system prompt),
-    a model can skip the <reasoning> block when the user's message dictates a
-    format of its own (e.g. "answer in sections A-E") -- the thinking panel
-    then stays empty although thinking is on. The instruction placed after the
-    latest question is what the model reads last. View only: the saved
-    conversation, summaries and the user's message are unchanged. Used only
-    when the prompt protocol is active (thinking on, no native reasoning).
-    """
-
-    def wrap_model_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
-        return handler(request.override(messages=with_reasoning_reminder(request.messages)))
-
-    async def awrap_model_call(self, request: Any, handler: Callable[[Any], Awaitable[Any]]) -> Any:
-        return await handler(request.override(messages=with_reasoning_reminder(request.messages)))

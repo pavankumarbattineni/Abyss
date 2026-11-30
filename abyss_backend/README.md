@@ -54,9 +54,9 @@ Each user picks one model, in the chat box, for all of their agents (`users.llm_
 from `ABYSS_CONFIG.LLM.api_keys` (`utils/platform_llm.py`); thread titles use the default
 model. Any other model runs on the user's own key.
 
-Reasoning comes from a `<reasoning>…</reasoning>` block the prompt asks for
-(`utils/reasoning_splitter.py` separates it from the answer), or from the provider's own
-reasoning output for models whose catalog row says `reasoning_mode = 'native'`.
+Reasoning is the provider's own (native) output, shown in the chat for models whose catalog
+row says `reasoning_mode = 'native'` (every current model). Its depth follows the user's
+effort (`utils/reasoning_effort.py`); a model marked `'none'` runs plain, with no thinking shown.
 
 ## Authentication
 

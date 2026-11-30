@@ -27,7 +27,6 @@ Two middlewares, both on the main agent only (specialists have no history):
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -52,7 +51,6 @@ logger = logging.getLogger(__name__)
 SUMMARY_EVENT = "abyss_summary"
 SUMMARY_PREFIX = "Here is a summary of the conversation to date:\n\n"
 
-_REASONING_BLOCK = re.compile(r"<reasoning>.*?(?:</reasoning>|$)", re.DOTALL)
 # Native thinking/reasoning content blocks (Anthropic, Gemini, OpenAI).
 _THINKING_BLOCK_TYPES = {"thinking", "redacted_thinking", "reasoning"}
 
@@ -94,10 +92,10 @@ def _is_question(message: AnyMessage) -> bool:
 
 
 def strip_reasoning(message: AIMessage) -> AIMessage | None:
-    """The answer without any reasoning; None if nothing else is left."""
+    """The answer without its native reasoning blocks; None if nothing else is left."""
     content = message.content
     if isinstance(content, str):
-        cleaned: Any = _REASONING_BLOCK.sub("", content).strip()
+        cleaned: Any = content.strip()
         empty = not cleaned
     else:
         cleaned = []
@@ -106,7 +104,7 @@ def strip_reasoning(message: AIMessage) -> AIMessage | None:
                 if block.get("type") in _THINKING_BLOCK_TYPES:
                     continue
                 if block.get("type") == "text":
-                    text = _REASONING_BLOCK.sub("", block.get("text", "")).strip()
+                    text = block.get("text", "").strip()
                     if not text:
                         continue
                     # Drop the provider's item id too: OpenAI's Responses API
@@ -115,7 +113,7 @@ def strip_reasoning(message: AIMessage) -> AIMessage | None:
                     # stripped. Without an id the answer is sent as plain text.
                     block = {k: v for k, v in block.items() if k != "id"} | {"text": text}
             elif isinstance(block, str):
-                block = _REASONING_BLOCK.sub("", block).strip()
+                block = block.strip()
                 if not block:
                     continue
             cleaned.append(block)
