@@ -88,6 +88,24 @@ for (const [spec, field] of rejects) {
   assert.ok(!parsed.ok && parsed.errors.some((e) => e.startsWith(field)), `should reject ${JSON.stringify(spec)}: ${JSON.stringify(parsed)}`);
 }
 
+// Not drawable as written: adapted to a format that fits, with nothing lost.
+const ev = [{ date: "1969", title: "ARPANET" }, { date: "1991", title: "WWW" }];
+// The list under another name ("items" for a timeline's "events").
+const renamed = m.parseVisual(JSON.stringify({ format: "timeline", items: ev }));
+assert.ok(renamed.ok && renamed.format === "timeline" && renamed.data.events.length === 2, JSON.stringify(renamed));
+// A format that doesn't exist: the one the data fits.
+const unknown = m.parseVisual(JSON.stringify({ format: "chronology", events: ev }));
+assert.ok(unknown.ok && unknown.format === "timeline" && unknown.adaptedFrom === "chronology", JSON.stringify(unknown));
+// One broken entry among good ones is left out, the rest drawn.
+const oneBad = m.parseVisual(JSON.stringify({ format: "timeline", events: [...ev, { date: "2004", title: "Web 2.0" }, "stray"] }));
+assert.ok(oneBad.ok && oneBad.data.events.length === 3, JSON.stringify(oneBad));
+// JSON slips beyond quotes and commas (unquoted keys, a missing comma) are repaired.
+const slips = m.parseVisual('{format: "timeline", events: [{date: "1969", title: "ARPANET"} {date: "1991", title: "WWW"}]}');
+assert.ok(slips.ok && slips.data.events.length === 2, JSON.stringify(slips));
+// What fits nowhere keeps its data for the fallback view; plain text is never an error card.
+const nowhere = m.parseVisual(JSON.stringify({ format: "map", places: [{ name: "Paris", lat: 48.8, lon: 2.3 }] }));
+assert.ok(!nowhere.ok && nowhere.value?.places?.length === 1, JSON.stringify(nowhere));
+
 // JSON written on the fence line is moved onto its own line.
 assert.equal(m.splitInlineFenceJson('x\n```visual {"format":"plot"}```\ny'), 'x\n```visual\n{"format":"plot"}\n```\ny');
 assert.equal(m.splitInlineFenceJson('```visual {"a":1}\n```'), '```visual\n{"a":1}\n```');
