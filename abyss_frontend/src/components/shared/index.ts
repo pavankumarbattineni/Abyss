@@ -6,3 +6,4 @@ export * from "./markdown-content";
 export * from "./page-header";
 export * from "./answer-timeline";
 export * from "./tool-approval-panel";
+export * from "./search-input";

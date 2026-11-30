@@ -3,9 +3,11 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { Plus, Search } from "lucide-react";
+import { Plus } from "lucide-react";
 
-import { Button, Input } from "@/components/ui";
+import { SearchInput } from "@/components/shared/search-input";
+import { Button } from "@/components/ui";
+import { matchesSearch } from "@/lib/search";
 import { agentService } from "@/services";
 import type { Agent } from "@/types";
 import { AgentCard, AgentCardSkeleton } from "./agent-card";
@@ -20,24 +22,13 @@ export const AgentsPage = () => {
     queryKey: ["agents"],
     queryFn: () => agentService.getAgents(),
   });
-  const filtered = agents.filter((agent) =>
-    agent.name.toLowerCase().includes(search.toLowerCase()),
-  );
+  const filtered = agents.filter((agent) => matchesSearch(agent.name, search));
 
   return (
     <div className="flex flex-col gap-5 p-4 sm:p-6">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="mr-auto text-xl font-semibold tracking-tight text-foreground">Agents</h1>
-        <div className="relative w-full sm:w-64">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search agents"
-            aria-label="Search agents"
-            className="pl-9"
-          />
-        </div>
+        <SearchInput value={search} onChange={setSearch} label="Search agents" className="w-full sm:w-64" />
         <Button size="sm" asChild>
           <Link href="/agents/create">
             <Plus className="size-4" />
@@ -77,7 +68,7 @@ export const AgentsPage = () => {
         </div>
       ) : (
         <div className="py-16 text-center text-sm text-muted-foreground">
-          No agents match &ldquo;{search}&rdquo;.
+          No agents match &ldquo;{search.trim()}&rdquo;.
         </div>
       )}
     </div>
