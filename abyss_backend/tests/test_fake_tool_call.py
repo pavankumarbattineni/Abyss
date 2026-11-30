@@ -39,18 +39,24 @@ def test_written_call_detection():
     assert strip_written_calls("a " + FAKE + " b") == "a  b"
 
 
+def THOUGHT(text):
+    """A native reasoning block, as LangChain gives it (not part of message.text)."""
+    return {"type": "reasoning", "reasoning": text}
+
+
 def test_which_replies_get_another_try():
     real_call = AIMessage("", tool_calls=[{"name": "t", "args": {}, "id": "1"}])
     assert not _needs_another_try(real_call)
-    assert not _needs_another_try(AIMessage("<reasoning>ok</reasoning>Here is your answer."))
-    assert _needs_another_try(AIMessage("<reasoning>I will delegate to the specialist.</reasoning>"))
-    assert _needs_another_try(AIMessage("<reasoning>x</reasoning>" + FAKE + "<reasoning>done</reasoning>Answer."))
+    assert not _needs_another_try(AIMessage([THOUGHT("ok"), {"type": "text", "text": "Here is your answer."}]))
+    # Native reasoning and nothing else: no answer, no call.
+    assert _needs_another_try(AIMessage([THOUGHT("I will delegate to the specialist.")]))
+    assert _needs_another_try(AIMessage([THOUGHT("x"), {"type": "text", "text": FAKE + " Answer."}]))
     assert _needs_another_try(AIMessage(""))
 
 
 async def test_guard_asks_once_more_with_a_note_then_returns():
     seen = []
-    replies = [AIMessage("<reasoning>I will call the tool.</reasoning>"), AIMessage("Final answer.")]
+    replies = [AIMessage([THOUGHT("I will call the tool.")]), AIMessage("Final answer.")]
 
     async def handler(request):
         seen.append(request.messages)

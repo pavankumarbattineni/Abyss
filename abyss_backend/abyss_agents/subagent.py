@@ -10,7 +10,6 @@ from pydantic import BaseModel, Field
 
 from abyss_agents.middleware import TRANSIENT_LLM_EXCEPTIONS
 from constants import SUB_AGENT_RECURSION_LIMIT, SUB_AGENT_TIMEOUT_SECONDS
-from utils.reasoning_splitter import sanitize_for_reasoning_tags, strip_reasoning_block
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +25,9 @@ def build_sub_agent_tool(name: str, description: str, sub_agent) -> StructuredTo
     The sub-agent is stateless per call (a fresh message list per task). It
     inherits the parent's checkpointer and run config from the ambient
     context, so an approval interrupt raised inside it surfaces on the parent
-    thread and resumes in place. Only the sub-agent's final message is
-    returned to the parent — with any `<reasoning>` block stripped — which is
-    why the sub-agent prompt asks for results in the final message.
+    thread and resumes in place. Only the sub-agent's final message's text
+    (its native reasoning is not part of it) is returned to the parent, which
+    is why the sub-agent prompt asks for results in the final message.
 
     Args:
         name: Tool name; also the sub-agent's `lc_agent_name` label.
@@ -47,7 +46,7 @@ def build_sub_agent_tool(name: str, description: str, sub_agent) -> StructuredTo
                 timeout=SUB_AGENT_TIMEOUT_SECONDS,
             )
             messages = result.get("messages", [])
-            final = strip_reasoning_block(str(messages[-1].text)) if messages else ""
+            final = str(messages[-1].text) if messages else ""
         except TRANSIENT_LLM_EXCEPTIONS as exc:
             # Deliberately NOT retried: the sub-agent's loop may already have
             # executed non-idempotent MCP tools before this failure. Report it
@@ -58,14 +57,14 @@ def build_sub_agent_tool(name: str, description: str, sub_agent) -> StructuredTo
                 "complete this task. Retry it if the result is still needed.]"
             )
         if not final.strip():
-            # e.g. the sub-agent ended its turn with only a reasoning block. Say so
+            # e.g. the sub-agent ended its turn without writing anything. Say so
             # explicitly — a blank tool result gives the parent nothing to act on.
             logger.warning("Sub-agent %s returned an empty result", name)
             final = (
                 f"[{name} finished without returning a result. Treat this task as not done: "
                 "retry it with a narrower, more specific task, or tell the user what could not be determined.]"
             )
-        return sanitize_for_reasoning_tags(final)
+        return final
 
     return StructuredTool.from_function(
         coroutine=run,

@@ -21,7 +21,7 @@ from constants import (
     MAX_AGENT_ITERATIONS,
     ORPHANED_STREAM_SECONDS,
     REASONING_MODE_NATIVE,
-    REASONING_MODE_PROMPT,
+    REASONING_MODE_NONE,
     STREAM_CLEANUP_DELAY_SECONDS,
     STREAM_STATUS_AWAITING_APPROVAL,
     STREAM_STATUS_CANCELLED,
@@ -52,7 +52,8 @@ from abyss_agents.middleware import MODEL_ACTIVITY, ModelActivity
 from services.stream_projector import StreamProjector
 from utils.llm_providers import PROVIDERS, classify_llm_error
 from utils.reasoning_effort import DEFAULT_EFFORT, to_provider_effort
-from utils.thread_title import TITLE_SYSTEM_PROMPT, clean_title, fallback_title, title_request
+from utils.structured_output import ask_structured
+from utils.thread_title import TITLE_SYSTEM_PROMPT, ThreadTitle, clean_title, fallback_title, title_request
 from utils.errors import NotFoundError
 import utils.stream_manager as stream_manager
 
@@ -88,9 +89,6 @@ class LlmResolution:
     provider: str
     model: str
     llm_source: str  # LLM_SOURCE_DEFAULT | LLM_SOURCE_BYOK — see constants.py
-    # True when the provider's own reasoning output is enabled (the prompt-based
-    # <reasoning> protocol is then not used for this run).
-    native_reasoning: bool = False
 
 
 async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> LlmResolution:
@@ -108,8 +106,8 @@ async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> L
     have to re-run this exact resolution a second time.
 
     A model flagged reasoning_mode='native' gets the provider's own reasoning
-    output enabled; a 'prompt' model shows its thinking through the <reasoning>
-    protocol instead. Either way a BYOK model that has effort levels runs at
+    output enabled; any other model is built plain (no thinking shown). Either
+    way a BYOK model that has effort levels runs at
     the user's effort (users.reasoning_effort); the platform's own models run
     at their fixed level.
     """
@@ -130,11 +128,11 @@ async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> L
             row = (await session.execute(platform.where(ProviderModel.platform_slot == default_slot))).first()
         if row is None:
             row = (await session.execute(platform.where(ProviderModel.is_platform_default == True))).first()
-        provider, model, mode = row if row else (*configured_default(), REASONING_MODE_PROMPT)
+        provider, model, mode = row if row else (*configured_default(), REASONING_MODE_NONE)
         native = mode == REASONING_MODE_NATIVE
         llm = build_platform_llm(provider, model, native)  # fixed effort: users can't change it
         return LlmResolution(
-            llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_DEFAULT, native_reasoning=native,
+            llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_DEFAULT,
         )
 
     result = await session.execute(
@@ -163,7 +161,7 @@ async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> L
     api_key = decrypt_value(credential.encrypted_api_key, purpose="llm")
     llm = PROVIDERS[provider].build(model, api_key, native, effort)
     return LlmResolution(
-        llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_BYOK, native_reasoning=native,
+        llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_BYOK,
     )
 
 
@@ -265,29 +263,34 @@ async def _generate_thread_title(
 ) -> str | None:
     """A short, specific thread title for the opening message.
 
-    The candidate is validated (see utils.thread_title): a reply or refusal is
-    retried once, then replaced by a title from the message's key words. Only
-    an LLM failure returns None, so the caller continues without a title.
+    The model replies in a schema (ThreadTitle; free text if structured output
+    fails). The candidate is validated (see utils.thread_title): a reply or
+    refusal is retried once, then replaced by a title from the message's key
+    words. Only an LLM failure returns None, so the caller continues without a title.
     Tokens of every call are added to ``usage`` (they are real spend: Tracing
     shows this call as its own trace, and Usage counts it on the run).
     """
     try:
-        for retry in (False, True):
+        def traced() -> dict:
             run_id = uuid4()
             if trace_ids is not None:
                 trace_ids.append(str(run_id))
-            response = await _get_llm().ainvoke([
+            return _trace_config(run_id, KIND_THREAD_TITLE, trace_meta)
+
+        for retry in (False, True):
+            messages = [
                 {"role": "system", "content": TITLE_SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": title_request(
-                        user_message, retry=retry, max_chars=THREAD_TITLE_INPUT_MAX_CHARS
-                    ),
-                },
-            ], config=_trace_config(run_id, KIND_THREAD_TITLE, trace_meta))
+                {"role": "user", "content": title_request(user_message, retry=retry, max_chars=THREAD_TITLE_INPUT_MAX_CHARS)},
+            ]
+            parsed, response = await ask_structured(_get_llm(), ThreadTitle, messages, traced())
+            if response is None:  # no structured output here: the same call as free text
+                response = await _get_llm().ainvoke(messages, config=traced())
+                candidate = getattr(response, "text", None) or str(response.content)
+            else:
+                candidate = parsed.title if parsed else ""
             if usage is not None:
                 usage.add(response)
-            title = clean_title(getattr(response, "text", None) or str(response.content))
+            title = clean_title(candidate)
             if title:
                 return title[:THREAD_TITLE_OUTPUT_MAX_CHARS]
         return fallback_title(user_message)[:THREAD_TITLE_OUTPUT_MAX_CHARS]
@@ -749,10 +752,7 @@ async def _run_generation(
             llm_model_value = llm_resolution.model
             llm_source_value = llm_resolution.llm_source
             checkpointer = get_checkpointer()
-            built = await build_agent(
-                session, agent_record, llm_resolution.llm, checkpointer,
-                native_reasoning=llm_resolution.native_reasoning,
-            )
+            built = await build_agent(session, agent_record, llm_resolution.llm, checkpointer)
             graph = built.graph
             projector.sub_agent_names = built.sub_agent_names
 
@@ -1390,7 +1390,7 @@ class ChatService:
         reasoning_map: dict[str, dict] = {}
         for msg_id, raw in stream_result:
             if msg_id:
-                from utils.reasoning_splitter import normalize_reasoning
+                from utils.reasoning_steps import normalize_reasoning
                 reasoning_map[msg_id] = normalize_reasoning(raw)
 
         result = []

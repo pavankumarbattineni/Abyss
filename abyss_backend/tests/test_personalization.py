@@ -22,8 +22,8 @@ def test_section_only_with_something_set():
 
 
 def test_section_sits_after_the_static_rules_and_before_the_time():
-    base = build_parent_prompt("You are helpful.", [], True, NOW)
-    personal = build_parent_prompt("You are helpful.", [], True, NOW, user_context=about_the_user("Pavan", None))
+    base = build_parent_prompt("You are helpful.", [], NOW)
+    personal = build_parent_prompt("You are helpful.", [], NOW, user_context=about_the_user("Pavan", None))
     assert "About the user" not in base
     static, time_section = base.split("## Current time")
     # The cacheable prefix is unchanged, the section follows it, the time stays last.

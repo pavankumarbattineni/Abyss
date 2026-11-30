@@ -30,7 +30,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from abyss_agents.middleware import (
     ActOrAnswerGuard,
     ContinueCutOffAnswer,
-    ReasoningReminderMiddleware,
     RestartFailedReply,
     TRANSIENT_LLM_EXCEPTIONS,
     SubAgentCallLimitMiddleware,
@@ -123,8 +122,6 @@ async def build_agent(
     agent_record: Agent,
     llm: BaseChatModel,
     checkpointer,
-    *,
-    native_reasoning: bool = False,
 ) -> BuiltAgent:
     """Build and compile the parent agent graph for `agent_record`.
 
@@ -135,14 +132,10 @@ async def build_agent(
         checkpointer: LangGraph checkpointer for conversation persistence. Sub-
             agents inherit it from the parent run, so an approval pause inside
             a sub-agent checkpoints and resumes on the same thread.
-        native_reasoning: The model already emits the provider's own reasoning
-            blocks, so the prompt-based `<reasoning>` protocol is not used.
-            Otherwise the agents always show their thinking through it.
 
     Returns:
         BuiltAgent with the compiled graph and the sub-agent tool names.
     """
-    prompt_reasoning = not native_reasoning
     result = await session.execute(
         select(Agent).where(Agent.parent_id == agent_record.id, Agent.is_active == True)
     )
@@ -186,9 +179,7 @@ async def build_agent(
         child_agent = create_agent(
             llm,
             [*child_tools, *child_skill_tools],
-            system_prompt=build_sub_agent_prompt(
-                sub.system_prompt, include_reasoning=prompt_reasoning, has_skills=bool(child_skill_tools)
-            ),
+            system_prompt=build_sub_agent_prompt(sub.system_prompt, has_skills=bool(child_skill_tools)),
             middleware=[
                 ToolResultMiddleware(),
                 *_tool_policy(tool_name, get_tool_permissions_for_agent(str(sub.id)), child_tools),
@@ -197,7 +188,6 @@ async def build_agent(
                 ContinueCutOffAnswer(constants.MAX_ANSWER_CONTINUATIONS),
                 RestartFailedReply(),
                 ModelCallLimitMiddleware(run_limit=_SUB_AGENT_MODEL_CALL_LIMIT),
-                *([ReasoningReminderMiddleware()] if prompt_reasoning else []),
                 ContextBudgetMiddleware(llm),
             ],
             name=tool_name,
@@ -234,9 +224,6 @@ async def build_agent(
         middleware.append(PastTurnTrimMiddleware())
     # A message starting with /<format> gets that visual format's spec for the turn.
     middleware.append(VisualFormatMiddleware())
-    # Prompt-protocol reasoning: repeat the instruction after the question (view only).
-    if prompt_reasoning:
-        middleware.append(ReasoningReminderMiddleware())
     # Last: whatever the history and this turn hold, the call fits the model.
     middleware.append(ContextBudgetMiddleware(llm))
 
@@ -247,8 +234,7 @@ async def build_agent(
         # the `image` visual.
         [*parent_tools, get_visual_format, search_images, *skill_tools, *sub_tools],
         system_prompt=build_parent_prompt(
-            agent_record.system_prompt, sub_options, include_reasoning=prompt_reasoning,
-            has_skills=bool(skill_tools), user_context=user_context,
+            agent_record.system_prompt, sub_options, has_skills=bool(skill_tools), user_context=user_context,
         ),
         middleware=middleware,
         checkpointer=checkpointer,

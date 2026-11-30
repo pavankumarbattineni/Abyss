@@ -17,6 +17,7 @@ import { WIKIMEDIA_IMAGE } from "@/lib/visuals/schemas";
 import { isVisualFormat, looksLikeVisualJson, VISUAL_LANGUAGE } from "@/lib/visuals/parse";
 import { normalizeMathDelimiters } from "@/lib/math-delimiters";
 import { splitInlineFenceJson } from "@/lib/visuals/fences";
+import { mergeImageRuns } from "@/lib/visuals/image-runs";
 import { cn } from "@/lib/utils";
 import { CodeBlock, CopyableTable } from "./code-block";
 import { CodePreview } from "./code-preview";
@@ -274,7 +275,8 @@ export const MarkdownContent = memo(function MarkdownContent({
   isStreaming = false,
   className,
 }: MarkdownContentProps) {
-  const source = normalizeMathDelimiters(splitInlineFenceJson(content));
+  // Images written one after another are shown as one gallery (lib/visuals/image-runs.ts).
+  const source = normalizeMathDelimiters(mergeImageRuns(splitInlineFenceJson(content)));
   const unfinishedFrom = !isStreaming && endsInOpenCodeBlock(source) ? source.trimEnd().length : null;
   return (
     // Agent response typography: Source Serif 4 at a reading

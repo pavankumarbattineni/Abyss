@@ -18,6 +18,11 @@ def summary(text="earlier stuff"):
     return HumanMessage(h.SUMMARY_PREFIX + text, additional_kwargs={"lc_source": "summarization"})
 
 
+def THOUGHT(text):
+    """A native reasoning block, as LangChain gives it."""
+    return {"type": "reasoning", "reasoning": text}
+
+
 def contents(messages):
     return [(type(m).__name__, m.content) for m in messages]
 
@@ -25,9 +30,9 @@ def contents(messages):
 def two_turns():
     return [
         HumanMessage("Create an arithmetic calculator."),
-        call("formula_specialist", "c1", "<reasoning>delegate</reasoning>"),
+        call("formula_specialist", "c1", [THOUGHT("delegate")]),
         ToolMessage("formulas: a+b, a-b", tool_call_id="c1"),
-        AIMessage("<reasoning>build it</reasoning>Here is your calculator."),
+        AIMessage([THOUGHT("build it"), {"type": "text", "text": "Here is your calculator."}]),
         HumanMessage("Create a BMI calculator."),
     ]
 
@@ -40,7 +45,7 @@ def test_first_turn_is_untouched():
 def test_earlier_turns_become_question_and_answer():
     assert contents(h.trim_past_turns(two_turns())) == [
         ("HumanMessage", "Create an arithmetic calculator."),
-        ("AIMessage", "Here is your calculator."),
+        ("AIMessage", [{"type": "text", "text": "Here is your calculator."}]),
         ("HumanMessage", "Create a BMI calculator."),
     ]
 
@@ -66,11 +71,14 @@ def test_text_beside_a_tool_call_and_several_reasoning_blocks_are_dropped():
         HumanMessage("q1"),
         call("x", "a", "Let me check."),
         ToolMessage("r", tool_call_id="a"),
-        AIMessage("<reasoning>one</reasoning><call>fake</call><reasoning>two</reasoning>Answer one."),
+        AIMessage([THOUGHT("one"), {"type": "text", "text": "<call>fake</call>"}, THOUGHT("two"),
+                   {"type": "text", "text": "Answer one."}]),
         HumanMessage("q2"),
     ]
     assert contents(h.trim_past_turns(messages)) == [
-        ("HumanMessage", "q1"), ("AIMessage", "<call>fake</call>Answer one."), ("HumanMessage", "q2"),
+        ("HumanMessage", "q1"),
+        ("AIMessage", [{"type": "text", "text": "<call>fake</call>"}, {"type": "text", "text": "Answer one."}]),
+        ("HumanMessage", "q2"),
     ]
 
 

@@ -11,16 +11,15 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from constants import REASONING_MODE_NATIVE, REASONING_MODE_PROMPT
+from constants import REASONING_MODE_NATIVE, REASONING_MODE_NONE
 from database.models import Provider, ProviderModel
 
 logger = logging.getLogger(__name__)
 
 # The default for agents without a model of their own, on a fresh database.
 # It runs on the platform's key for its provider (ABYSS_CONFIG.LLM.api_keys);
-# existing databases were switched by migration 0003. Every model uses the
-# <reasoning> prompt protocol, which works on any model; switch one to
-# "native" only after testing it.
+# existing databases were switched by migration 0003. A model shows its
+# thinking only once it is tested and listed in NATIVE_REASONING_MODELS.
 PLATFORM_DEFAULT = ("google", "gemini-3.5-flash-lite")
 # The platform's extra models, offered as "Default - 1" / "Default - 2" on its
 # key (provider_models.platform_slot; migrations 0010, 0011). Slot 1 moved
@@ -92,10 +91,9 @@ CATALOG: dict[str, tuple[str, list[tuple[str, str]]]] = {
 }
 
 
-# Models tested with the provider's own (native) reasoning. With the <reasoning>
-# prompt protocol, Gemini 3.5 Flash-Lite sometimes wrote tool calls as text or
-# stopped after its reasoning, so specialists were skipped (migration 0006).
-# All three platform models (Default, Default - 1, Default - 2) use it.
+# Models tested with the provider's own (native) reasoning; any other model
+# runs plain (reasoning_mode "none", no thinking shown). All three platform
+# models (Default, Default - 1, Default - 2) use it.
 # OpenAI: each model was called with reasoning on (migration 0013); 12 return
 # reasoning summaries. GPT-6.2 Astra / Sol reason but return no summary: native
 # anyway (migration 0014) -- they show no thinking rather than think twice.
@@ -174,7 +172,7 @@ async def seed_catalog(session: AsyncSession) -> int:
                     model_name=model_name,
                     display_name=display_name,
                     is_platform_default=is_default,
-                    reasoning_mode=REASONING_MODE_NATIVE if model_name in NATIVE_REASONING_MODELS else REASONING_MODE_PROMPT,
+                    reasoning_mode=REASONING_MODE_NATIVE if model_name in NATIVE_REASONING_MODELS else REASONING_MODE_NONE,
                 )
                 .on_conflict_do_nothing(constraint="uq_provider_models_provider_model")
             )

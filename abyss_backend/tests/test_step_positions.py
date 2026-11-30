@@ -24,6 +24,15 @@ def _say(projector, run_id, text, agent=PARENT_AGENT_NAME, ns=""):
     })
 
 
+def _think(projector, run_id, thought, agent=PARENT_AGENT_NAME):
+    """A native reasoning chunk, as LangChain streams it."""
+    content = [{"type": "reasoning", "reasoning": thought}]
+    projector.handle({
+        "event": "on_chat_model_stream", "run_id": run_id, "metadata": _meta(agent),
+        "data": {"chunk": SimpleNamespace(content=content, content_blocks=content, text="")},
+    })
+
+
 def _end(projector, run_id, message=None, agent=PARENT_AGENT_NAME):
     projector.handle({
         "event": "on_chat_model_end", "run_id": run_id, "metadata": _meta(agent),
@@ -41,13 +50,15 @@ def _tool(projector, run_id, name, output="result", agent=PARENT_AGENT_NAME, ns=
 
 def _two_part_turn(events):
     projector = StreamProjector(events.append, sub_agent_names={SPECIALIST})
-    _say(projector, "m1", "<reasoning>Research part one first.</reasoning>")
+    _think(projector, "m1", "Research part one first.")
     _end(projector, "m1")
     _tool(projector, "t1", "web_search")
-    _say(projector, "m2", "<reasoning>Got it.</reasoning>Part one answer.")
+    _think(projector, "m2", "Got it.")
+    _say(projector, "m2", "Part one answer.")
     _end(projector, "m2")
     _tool(projector, "t2", "web_search")
-    _say(projector, "m3", "<reasoning>Now part two.</reasoning>Part two answer.")
+    _think(projector, "m3", "Now part two.")
+    _say(projector, "m3", "Part two answer.")
     _end(projector, "m3")
     projector.finish()
     return projector
@@ -114,7 +125,8 @@ def test_paragraph_breaks_are_never_doubled():
 
 def test_steps_left_open_by_a_stop_still_get_a_position():
     projector = StreamProjector([].append)
-    _say(projector, "m1", "Answer so far. <reasoning>Still thinking about")
+    _say(projector, "m1", "Answer so far. ")
+    _think(projector, "m1", "Still thinking about")
     flushed = projector.steps_for_flush()
     assert flushed[-1]["partial"] and flushed[-1]["at"] == len("Answer so far. ")
     projector.abort()

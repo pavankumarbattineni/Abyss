@@ -1,7 +1,8 @@
 """Tool calls a model wrote as text instead of making them.
 
-Some models (seen with Gemini 3.5 Flash-Lite and the `<reasoning>` prompt
-protocol) occasionally write a call as text -- `<call>default_api:tool{...}</call>`
+Some models (seen with Gemini 3.5 Flash-Lite, when it reasoned through a
+since-removed prompt protocol) occasionally write a call as text --
+`<call>default_api:tool{...}</call>`
 -- or stop right after their reasoning without acting at all. Nothing runs in
 either case. `abyss_agents/middleware.py` (ActOrAnswerGuard) asks the model
 again; `CallTextFilter` keeps the written call out of the answer the user sees.

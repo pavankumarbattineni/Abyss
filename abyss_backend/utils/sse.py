@@ -18,7 +18,7 @@ from constants import (
 from database.models import Message, StreamRecord, Thread
 from database.session import async_session_maker
 import utils.stream_manager as stream_manager
-from utils.reasoning_splitter import normalize_reasoning
+from utils.reasoning_steps import normalize_reasoning
 
 logger = logging.getLogger(__name__)
 

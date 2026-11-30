@@ -33,13 +33,14 @@ import asyncio
 import json
 import logging
 import re
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal
 
 import httpx
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.callbacks.manager import adispatch_custom_event
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from pydantic import Field, create_model
 
 from abyss_agents import images
 from abyss_agents.middleware import in_open_code_block
@@ -59,6 +60,7 @@ from abyss_agents.visual_check import (
     unknown_format,
 )
 from abyss_agents.visual_specs import FORMATS, spec_for
+from utils.structured_output import ask_structured
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +78,11 @@ _SYSTEM = (
 _CHOOSE = (
     "A chat answer has a visual block in a format that doesn't exist. Pick the one "
     "format below that best shows the block's content. Reply with the format name only."
+)
+# The choice as a schema: only an existing format name fits it.
+FormatChoice = create_model(
+    "FormatChoice",
+    format=(Literal[tuple(FORMATS)], Field(description="The existing visual format that best shows the block.")),
 )
 _SRC = re.compile(r'"src"\s*:\s*"([^"]+)"')
 
@@ -202,7 +209,13 @@ class VisualRepairMiddleware(AgentMiddleware):
     async def _choose_format(self, block) -> str | None:
         """The existing format that fits a block written in one that doesn't exist."""
         menu = "\n".join(f"{name}: {fmt.summary}" for name, fmt in FORMATS.items())
-        reply = await self._ask(_CHOOSE, f"Formats:\n{menu}\n\nBlock:\n{block.source}", "visual_format_choice")
+        prompt = f"Formats:\n{menu}\n\nBlock:\n{block.source}"
+        config = {"tags": [INTERNAL_TAG], "run_name": "visual_format_choice"}
+        parsed, raw = await ask_structured(self.llm, FormatChoice, [SystemMessage(_CHOOSE), HumanMessage(prompt)], config)
+        if raw is not None:  # a structured reply: an existing format, or none
+            return parsed.format if parsed else None
+        # No structured output here: the same question as free text.
+        reply = await self._ask(_CHOOSE, prompt, "visual_format_choice")
         name = (reply or "").strip().strip("`\"'. ").lower()
         return name if name in FORMATS else None
 
