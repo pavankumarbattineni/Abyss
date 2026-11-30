@@ -2,6 +2,8 @@ export interface ModelCatalogModel {
   id: string;
   model_name: string;
   display_name: string;
+  /** The user can choose Low / Medium / High for it (false: its effort is fixed). */
+  supports_effort?: boolean;
 }
 
 export interface ModelCatalogProvider {

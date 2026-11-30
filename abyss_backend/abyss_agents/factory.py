@@ -38,7 +38,7 @@ from abyss_agents.middleware import (
     ToolResultMiddleware,
 )
 from abyss_agents.naming import to_tool_name
-from abyss_agents.prompts import build_parent_prompt, build_sub_agent_prompt
+from abyss_agents.prompts import about_the_user, build_parent_prompt, build_sub_agent_prompt
 from abyss_agents.images import search_images
 from abyss_agents.visual_repair import VisualRepairMiddleware
 from abyss_agents.visual_formats import VisualFormatMiddleware, get_visual_format
@@ -51,7 +51,7 @@ from constants import (
     MAX_PARALLEL_TASKS,
     SUB_AGENT_RECURSION_LIMIT,
 )
-from database.models import Agent
+from database.models import Agent, User
 from database.session import async_session_maker
 from utils.mcp_client import get_tool_permissions_for_agent, get_tools_for_agent
 
@@ -124,7 +124,6 @@ async def build_agent(
     llm: BaseChatModel,
     checkpointer,
     *,
-    enable_thinking: bool = True,
     native_reasoning: bool = False,
 ) -> BuiltAgent:
     """Build and compile the parent agent graph for `agent_record`.
@@ -136,18 +135,24 @@ async def build_agent(
         checkpointer: LangGraph checkpointer for conversation persistence. Sub-
             agents inherit it from the parent run, so an approval pause inside
             a sub-agent checkpoints and resumes on the same thread.
-        enable_thinking: The user's thinking toggle.
         native_reasoning: The model already emits the provider's own reasoning
             blocks, so the prompt-based `<reasoning>` protocol is not used.
+            Otherwise the agents always show their thinking through it.
 
     Returns:
         BuiltAgent with the compiled graph and the sub-agent tool names.
     """
-    prompt_reasoning = enable_thinking and not native_reasoning
+    prompt_reasoning = not native_reasoning
     result = await session.execute(
         select(Agent).where(Agent.parent_id == agent_record.id, Agent.is_active == True)
     )
     sub_agents = result.scalars().all()
+    # The owner's Personalization, for the main agent only: specialists never
+    # talk to the user (the main agent passes on what matters in its brief).
+    personal = (
+        await session.execute(select(User.preferred_name, User.about).where(User.id == agent_record.user_id))
+    ).first()
+    user_context = about_the_user(*personal) if personal else ""
 
     parent_tools = list(get_tools_for_agent(str(agent_record.id)))
     parent_permissions = get_tool_permissions_for_agent(str(agent_record.id))
@@ -243,7 +248,7 @@ async def build_agent(
         [*parent_tools, get_visual_format, search_images, *skill_tools, *sub_tools],
         system_prompt=build_parent_prompt(
             agent_record.system_prompt, sub_options, include_reasoning=prompt_reasoning,
-            has_skills=bool(skill_tools),
+            has_skills=bool(skill_tools), user_context=user_context,
         ),
         middleware=middleware,
         checkpointer=checkpointer,

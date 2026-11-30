@@ -412,6 +412,11 @@ class StreamProjector:
                     self._on_native_reasoning(run_id, label, "\n\n")
 
     def _on_native_reasoning(self, run_id: str, label: str, text: str) -> None:
+        # A thought starts with its first text: a model that reasons without
+        # returning a summary (GPT-6.2), or a summary part's empty opening
+        # block, must not leave an empty "Thought" row.
+        if not text:
+            return
         if run_id not in self._reasoning_start:
             self._reasoning_start[run_id] = time.monotonic()
             self._reasoning_agent[run_id] = label

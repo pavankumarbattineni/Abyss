@@ -1,10 +1,6 @@
-import type { Metadata } from "next";
-import { MemorySettingsPage } from "@/components/pages/settings";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = {
-  title: "Memory",
-};
-
-const Page = () => <MemorySettingsPage />;
-
-export default Page;
+// Memory (a static preview) became Personalization; old links land there.
+export default function Page() {
+  redirect("/settings/personalization");
+}
