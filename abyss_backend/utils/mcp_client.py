@@ -21,13 +21,20 @@ _agent_tool_permissions: dict[str, dict[str, bool]] = {}
 _active_mcp_clients: dict[str, object] = {}
 
 
+def mcp_headers(api_key_encrypted: str | None = None, *, raw_api_key: str | None = None) -> dict[str, str]:
+    """Request headers for an MCP server: its API key as x-api-key, or none at
+    all for a server that needs no key (public servers; stored as "")."""
+    key = raw_api_key if raw_api_key is not None else (decrypt_value(api_key_encrypted) if api_key_encrypted else "")
+    return {"x-api-key": key} if key else {}
+
+
 def _build_server_config(conns: list[MCPConnection]) -> dict:
     """Build a MultiServerMCPClient server config from a list of connections."""
     return {
         conn.name: {
             "url": conn.url,
             "transport": conn.transport,
-            "headers": {"x-api-key": decrypt_value(conn.api_key)},
+            "headers": mcp_headers(conn.api_key),
         }
         for conn in conns
     }

@@ -26,7 +26,8 @@ import { mcpService } from "@/services";
 const mcpConnectionSchema = z.object({
   name: z.string().min(1, "Name is required"),
   url: z.string().url("Enter a valid URL"),
-  api_key: z.string().min(1, "API key is required"),
+  // Optional: public MCP servers need no key.
+  api_key: z.string().trim(),
 });
 
 type McpConnectionFormValues = z.infer<typeof mcpConnectionSchema>;
@@ -99,13 +100,19 @@ export function AddServerDialog({ trigger }: AddServerDialogProps) {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="api_key">API key</Label>
+            <Label htmlFor="api_key">
+              API key <span className="font-normal text-muted-foreground">(optional)</span>
+            </Label>
             <Input
               id="api_key"
               type="password"
               placeholder="Paste your API key"
+              aria-describedby="api_key_hint"
               {...register("api_key")}
             />
+            <p id="api_key_hint" className="text-xs text-muted-foreground">
+              Leave empty for public servers that don&apos;t need a key.
+            </p>
             <FormError message={errors.api_key?.message} />
           </div>
 

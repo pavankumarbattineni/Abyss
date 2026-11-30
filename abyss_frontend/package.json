@@ -5,7 +5,7 @@
   "scripts": {
     "predev": "node scripts/build-preview-runtime.mjs && node scripts/check-preview-libraries.mjs",
     "dev": "next dev",
-    "prebuild": "node scripts/build-preview-runtime.mjs && node scripts/check-preview-libraries.mjs && node scripts/check-answer-parts.mjs && node scripts/check-math.mjs && node scripts/check-visuals.mjs && node scripts/check-labels.mjs && node scripts/check-gallery.mjs && node scripts/check-spreadsheet.mjs",
+    "prebuild": "node scripts/build-preview-runtime.mjs && node scripts/check-preview-libraries.mjs && node scripts/check-answer-parts.mjs && node scripts/check-math.mjs && node scripts/check-visuals.mjs && node scripts/check-labels.mjs && node scripts/check-gallery.mjs && node scripts/check-spreadsheet.mjs && node scripts/check-mermaid.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
@@ -16,7 +16,7 @@
     "check:visuals": "node scripts/check-visuals.mjs",
     "check:labels": "node scripts/check-labels.mjs",
     "check:gallery": "node scripts/check-gallery.mjs",
-    "check:spreadsheet": "node scripts/check-spreadsheet.mjs"
+    "check:spreadsheet": "node scripts/check-spreadsheet.mjs && node scripts/check-mermaid.mjs"
   },
   "dependencies": {
     "@dagrejs/dagre": "3.1.3",

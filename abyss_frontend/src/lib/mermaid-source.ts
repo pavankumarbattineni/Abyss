@@ -12,6 +12,8 @@
  * - Drops `%%` comments that trail a statement (only whole-line comments
  *   are allowed).
  * - Quotes subgraph titles that contain such characters (quoteSubgraphTitle).
+ * - Escapes `;` inside sequence-diagram messages and notes, where it would
+ *   end the statement (escapeSequenceSemicolons).
  * - Drops styling (`classDef`, `class`, `style`, `linkStyle`, `:::name`)
  *   so diagrams follow the app's light/dark theme instead of hard-coded
  *   colors chosen by the model.
@@ -52,9 +54,23 @@ function quoteSubgraphTitle(line: string, nextId: () => string): string {
   return `${head}${nextId()} [${quote(rest)}]`;
 }
 
+/**
+ * In a sequence diagram, `;` ends a statement -- also inside a message or
+ * note: `P->>DB: check key; write intent` fails on "write intent". Inside the
+ * text it becomes Mermaid's entity (#59;, still shown as ";"); a `;` that only
+ * ends the line is dropped.
+ */
+function escapeSequenceSemicolons(line: string): string {
+  const colon = line.indexOf(":");
+  if (colon < 0 || !line.includes(";")) return line;
+  const text = line.slice(colon + 1).replace(/;\s*$/, "").replace(/;/g, "#59;");
+  return `${line.slice(0, colon + 1)}${text}`;
+}
+
 export function cleanMermaidSource(source: string): string {
   let subgraphs = 0;
   const nextSubgraphId = () => `sg${++subgraphs}`;
+  const sequence = /^\s*(?:%%.*\n\s*)*sequenceDiagram\b/.test(source);
   return source
     .trim()
     // Models sometimes escape quotes inside a label (`C[Return \"Blocked\"]`);
@@ -69,6 +85,7 @@ export function cleanMermaidSource(source: string): string {
       if (/^(classDef|class|style|linkStyle)\s/.test(trimmed)) return "";
 
       let line = rawLine.replace(/\s+%%(?!\{).*$/, "").replace(/:::[\w-]+/g, "");
+      if (sequence) line = escapeSequenceSemicolons(line);
       if (/^subgraph\s/.test(trimmed)) return quoteSubgraphTitle(line, nextSubgraphId);
 
       // [label] -- skips other bracket shapes like [[sub]], [(db)], [/x/].

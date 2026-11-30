@@ -178,7 +178,7 @@ _VISUALS = (
     "together in one step.\n"
     "- Other small diagrams (e.g. sequence, state): a ```mermaid block; keep "
     "labels and subgraph titles short and quote any containing ( ) [ ] { }, "
-    'e.g. A["Parse (step 1)"].\n'
+    'e.g. A["Parse (step 1)"]; no ";" in labels or messages.\n'
     "- When the answer presents 3+ related numbers -- a trend, amounts across "
     "categories, parts of a whole, progress to a target, or a calculation the "
     "user may adjust -- add one ```abyss-ui block with JSON "
