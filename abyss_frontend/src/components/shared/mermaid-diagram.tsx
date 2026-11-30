@@ -15,8 +15,10 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { cleanMermaidSource } from "@/lib/mermaid-source";
+import { drawableMermaid } from "@/lib/mermaid-repair";
 import { BlockActions, copyText } from "./block-actions";
+import { COMPOSE_EVENT } from "./code-preview";
+import { useCanAskToFix } from "./fix-request";
 
 type Mermaid = typeof import("mermaid").default;
 
@@ -146,7 +148,7 @@ const ZOOM_STEP = 0.25;
 type RenderState =
   | { status: "waiting" } // answer still streaming -- source incomplete
   | { status: "rendering" }
-  | { status: "ready"; svg: string; source: string }
+  | { status: "ready"; svg: string; source: string; dropped: number }
   | { status: "error"; message: string };
 
 interface MermaidDiagramProps {
@@ -165,6 +167,12 @@ export function MermaidDiagram({ code, isStreaming = false }: MermaidDiagramProp
   const [expanded, setExpanded] = useState(false);
   const [zoom, setZoom] = useState(1);
   const scratchRef = useRef<HTMLDivElement>(null);
+  const canAskToFix = useCanAskToFix();
+  // Prefills the message box (not sent), like a broken visual's fix request.
+  const askToFix = (problem: string) => {
+    const text = `The Mermaid diagram couldn't be fully drawn (${problem}). Please send it again with valid Mermaid syntax.`;
+    window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: text }));
+  };
   const inlineRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
@@ -173,8 +181,6 @@ export function MermaidDiagram({ code, isStreaming = false }: MermaidDiagramProp
     let cancelled = false;
 
     (async () => {
-      const original = code.trim();
-      const cleaned = cleanMermaidSource(original);
       try {
         const mermaid = await loadMermaid();
         // Mermaid sizes each label from measured text; measuring before the
@@ -199,21 +205,15 @@ export function MermaidDiagram({ code, isStreaming = false }: MermaidDiagramProp
           themeVariables: appThemeVariables(resolvedTheme === "dark"),
         });
 
-        // Prefer the cleaned source; fall back to the original in case the
-        // cleanup itself is what a valid-but-unusual diagram trips on.
-        let source = cleaned;
-        let parseError: unknown = null;
-        for (const candidate of cleaned === original ? [original] : [cleaned, original]) {
-          try {
-            await mermaid.parse(candidate);
-            source = candidate;
-            parseError = null;
-            break;
-          } catch (err) {
-            parseError ??= err;
-          }
+        // The first version Mermaid can parse, after generic repairs -- or,
+        // last, the diagram without the lines it can't parse (lib/mermaid-repair.ts).
+        const drawable = await drawableMermaid(code, (candidate) => mermaid.parse(candidate));
+        if (!drawable) {
+          // Nothing drawable: report the original's error (the code is still shown).
+          await mermaid.parse(code.trim());
+          throw new Error("Invalid diagram syntax");
         }
-        if (parseError) throw parseError;
+        const { source, dropped } = drawable;
 
         // Unique, CSS-safe id per render (useId's ":r0:" isn't a valid id
         // selector, and re-rendering on theme change needs a fresh one).
@@ -226,7 +226,7 @@ export function MermaidDiagram({ code, isStreaming = false }: MermaidDiagramProp
           source,
           scratchRef.current ?? undefined
         );
-        if (!cancelled) setState({ status: "ready", svg: atNaturalSize(svg), source });
+        if (!cancelled) setState({ status: "ready", svg: atNaturalSize(svg), source, dropped });
       } catch (err) {
         if (!cancelled) setState({ status: "error", message: summarizeError(err) });
       }
@@ -332,26 +332,47 @@ export function MermaidDiagram({ code, isStreaming = false }: MermaidDiagramProp
           <p className="text-xs text-muted-foreground">
             Its Mermaid code has a syntax error: {effective.message}
           </p>
-          <Button variant="outline" size="sm" onClick={() => setView("code")}>
-            <CodeXml className="size-3.5" />
-            Show code
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" onClick={() => setView("code")}>
+              <CodeXml className="size-3.5" />
+              Show code
+            </Button>
+            {canAskToFix && (
+              <Button variant="outline" size="sm" onClick={() => askToFix(effective.message)}>
+                Ask the agent to fix it
+              </Button>
+            )}
+          </div>
         </div>
       ) : effective.status === "ready" ? (
-        // Natural size; a diagram wider than the column scrolls sideways
-        // (mx-auto centers narrow ones without clipping wide ones).
-        <div className="max-h-[32rem] overflow-auto py-2">
-          <button
-            ref={inlineRef}
-            type="button"
-            onClick={openExpanded}
-            aria-label="Open diagram full size"
-            className="mx-auto block w-fit cursor-zoom-in rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            // Mermaid's own output, rendered with securityLevel "strict"
-            // (sanitized, no scripts or click handlers).
-            dangerouslySetInnerHTML={{ __html: effective.svg }}
-          />
-        </div>
+        <>
+          {/* Natural size; a diagram wider than the column scrolls sideways
+              (mx-auto centers narrow ones without clipping wide ones). */}
+          <div className="max-h-[32rem] overflow-auto py-2">
+            <button
+              ref={inlineRef}
+              type="button"
+              onClick={openExpanded}
+              aria-label="Open diagram full size"
+              className="mx-auto block w-fit cursor-zoom-in rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              // Mermaid's own output, rendered with securityLevel "strict"
+              // (sanitized, no scripts or click handlers).
+              dangerouslySetInnerHTML={{ __html: effective.svg }}
+            />
+          </div>
+          {effective.dropped > 0 && (
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <CircleAlert className="size-3.5 shrink-0" aria-hidden="true" />
+              {effective.dropped === 1 ? "1 line" : `${effective.dropped} lines`} of this diagram had errors and{" "}
+              {effective.dropped === 1 ? "was" : "were"} left out.
+              {canAskToFix && (
+                <Button variant="link" size="xs" className="h-auto p-0 text-xs" onClick={() => askToFix(`${effective.dropped} line(s) couldn't be parsed`)}>
+                  Ask the agent to fix it
+                </Button>
+              )}
+            </p>
+          )}
+        </>
       ) : (
         <div className="flex h-32 items-center justify-center rounded-lg border border-border-soft text-xs text-muted-foreground">
           Drawing diagram…

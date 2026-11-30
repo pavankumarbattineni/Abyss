@@ -37,6 +37,7 @@ import { PeriodicTableVisual } from "./periodic-table";
 import { PlotVisual } from "./plot";
 import { SpreadsheetVisual } from "./spreadsheet";
 import { StepsVisual } from "./steps";
+import { DataView, textOf } from "./data-view";
 import { VectorFieldVisual } from "./vector-field";
 import { VennVisual } from "./venn";
 
@@ -115,30 +116,30 @@ export function VisualBlock({ source, isStreaming = false }: { source: string; i
   }
 
   if (!parsed.ok) {
+    // No format fits (after repairs and trying every format): the content is
+    // still shown -- as readable data, or as the text the model wrote -- never
+    // as an error. The agent can be asked to draw it properly.
     const askToFix = () => {
       const text = `The ${meta?.label.toLowerCase() ?? "visual"} couldn't be drawn:\n${parsed.errors
         .map((e) => `- ${e}`)
         .join("\n")}\nPlease send it again with these fixed.`;
       window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: text }));
     };
+    const plain = parsed.value === undefined ? textOf(source) : undefined;
     return (
-      <div role="alert" className="mb-3 rounded-xl border border-border bg-card font-sans text-sm last:mb-0">
-        <p className="flex items-center gap-1.5 border-b border-border px-3 py-2 text-xs font-medium text-destructive">
-          <TriangleAlert className="size-3.5 shrink-0" />
-          This {meta?.label.toLowerCase() ?? "visual"} couldn&apos;t be drawn
-        </p>
-        <div className="space-y-2 px-3 py-2 text-xs">
-          {parsed.errors.map((e) => (
-            <p key={e} className="font-mono break-words text-muted-foreground">
-              {e}
-            </p>
-          ))}
+      <div className="mb-3 font-sans text-sm last:mb-0">
+        <div className="rounded-xl border border-border-soft p-3">
+          <DataView value={parsed.value} text={plain} />
+        </div>
+        <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
+          Shown as data: this {meta?.label.toLowerCase() ?? "visual"} couldn&apos;t be drawn.
           {canAskToFix && (
-            <Button variant="outline" size="xs" onClick={askToFix}>
+            <Button variant="link" size="xs" className="h-auto p-0 text-xs" onClick={askToFix}>
               Ask the agent to fix it
             </Button>
           )}
-        </div>
+        </p>
       </div>
     );
   }
