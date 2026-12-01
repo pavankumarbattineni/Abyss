@@ -301,7 +301,7 @@ export function ChatPanel({
     <div className="flex w-full flex-col items-center gap-4">
       <ChatGreeting agentId={agent?.id} agentName={agent?.name} />
       {renderComposer(false)}
-      {agent?.id && <RecentArtifacts agentId={agent.id} className={CHAT_COLUMN} />}
+      {agent?.id && <RecentArtifacts agentId={agent.id} className={cn("mt-2", CHAT_COLUMN)} />}
       {sampleQuestions.length > 0 && (
         <div className={cn("w-full text-left", CHAT_COLUMN)}>
           <p className="mb-2 text-xs font-medium text-muted-foreground">Try asking</p>
