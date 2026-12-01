@@ -20,7 +20,7 @@ const bundled = await build({
   platform: "node",
   logLevel: "silent",
 });
-const { answerParts, visibleSteps, backgroundActivity, groupStepsByAgent } = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
+const { answerParts, visibleSteps, backgroundActivity, groupStepsByAgent, formatElapsed, thinkingTime } = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
 
 const step = (id, at) => ({ kind: "tool_call", id, agent: "agent", toolName: "search", status: "succeeded", at });
 const shape = (parts) =>
@@ -99,4 +99,15 @@ for (const [name, check] of grouping) {
     throw error;
   }
 }
+// Elapsed times: one format for the total thinking time and each step.
+const elapsed = [[45_000, "45s"], [60_000, "60s"], [65_000, "1m 5s"], [125_000, "2m 5s"], [180_000, "3m"], [400, "<1s"], [0, null], [undefined, null]];
+for (const [ms, want] of elapsed) assert.equal(formatElapsed(ms), want, `formatElapsed(${ms})`);
+const thoughts = [
+  { kind: "thought", durationMs: 40_000 },
+  { kind: "tool_call", durationMs: 9_000 },
+  { kind: "thought", durationMs: 25_000 },
+];
+assert.equal(formatElapsed(thinkingTime(thoughts)), "1m 5s"); // thoughts only, tools left out
+assert.equal(thinkingTime([{ kind: "tool_call", durationMs: 5_000 }]), undefined);
+
 console.log(`answer layout check: all ${cases.length + background.length + grouping.length} cases pass`);

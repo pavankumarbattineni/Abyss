@@ -5,7 +5,16 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { BookOpenText, Brain, ChevronRight, Loader2, UsersRound, Wrench } from "lucide-react";
 
-import { answerParts, backgroundActivity, groupStepsByAgent, humanizeIdentifier, mainAgentName, visibleSteps } from "@/lib/reasoning";
+import {
+  answerParts,
+  backgroundActivity,
+  formatElapsed,
+  groupStepsByAgent,
+  humanizeIdentifier,
+  mainAgentName,
+  thinkingTime,
+  visibleSteps,
+} from "@/lib/reasoning";
 import { cn } from "@/lib/utils";
 import type { ReasoningTrace, TimelineItem } from "@/types";
 import { CopyButton } from "./copy-button";
@@ -114,6 +123,8 @@ function ActivityGroup({
   const rows = groupStepsByAgent(items);
 
   const title = live ? currentActivity(items.at(-1), displayName, isMain, busyWith) : summarize(items, displayName);
+  // How long it thought, once it's done: shown on the heading, before the steps open.
+  const thought = live ? null : formatElapsed(thinkingTime(items));
   const pulse = live && (
     <span className="relative mr-0.5 flex size-2 shrink-0" aria-hidden="true">
       <span className="absolute inline-flex size-full animate-ping rounded-full bg-highlight opacity-60" />
@@ -141,6 +152,7 @@ function ActivityGroup({
       >
         {pulse}
         <span className={cn("truncate", live && "text-foreground/80")}>{title}</span>
+        {thought && <span className="shrink-0 tabular-nums">· Thought for {thought}</span>}
         <ChevronRight
           className={cn("size-4 shrink-0 transition-transform", open && "rotate-90")}
           aria-hidden="true"
@@ -215,7 +227,7 @@ function StepRow({
     preview = inputPreview(item.input);
     hasDetails = !!(item.input || item.output);
   }
-  const duration = item.kind !== "delegation" ? formatDuration(item.durationMs) : null;
+  const duration = item.kind !== "delegation" ? formatElapsed(item.durationMs) : null;
 
   return (
     // relative: anchors the row's sr-only "who:" label (position: absolute) to the row.
@@ -383,11 +395,6 @@ function inputPreview(input: string | undefined): string {
   } catch {
     return input;
   }
-}
-
-function formatDuration(ms: number | undefined): string | null {
-  if (!ms) return null;
-  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
 /** Thoughts can be Markdown (native model reasoning, e.g. Gemini's "**Title**"
