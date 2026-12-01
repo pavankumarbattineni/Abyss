@@ -261,7 +261,8 @@ export function CodePreview({ kind, language, code, variant = "block" }: CodePre
   const layout = previewFrameLayout({
     columnWidth,
     height,
-    fill: frame.fill,
+    // A thumbnail is always a desktop-width page scaled down, a full-height (fill) one too.
+    fill: frame.fill && !thumbnail,
     // A thumbnail shows the page as a desktop browser would, scaled down to the card.
     contentWidth: thumbnail ? Math.max(frame.contentWidth, PREVIEW_SIZES.desktopWidth) : frame.contentWidth,
     fullscreenHeight: fullscreen || embedded ? stageHeight : undefined,

@@ -5,7 +5,6 @@ import { useQuery } from "@tanstack/react-query";
 import { FileText } from "lucide-react";
 
 import { artifactKeys, artifactPreviewKind, artifactLanguage } from "@/lib/artifacts";
-import { cn } from "@/lib/utils";
 import { artifactService } from "@/services";
 import type { ArtifactType } from "@/types";
 import { CodePreview } from "../code-preview";
@@ -16,7 +15,6 @@ interface ArtifactThumbnailProps {
   version: number;
   /** A document's opening lines, when the list already sent them. */
   excerpt?: string | null;
-  className?: string;
 }
 
 /** A document's opening as plain text: Markdown marks left out. */
@@ -31,9 +29,9 @@ const plain = (markdown: string) =>
 /**
  * What an artifact looks like, small: a page or component running, scaled
  * down from desktop width (still, not interactive); a document's opening
- * lines. Loaded only once it scrolls into view.
+ * lines. Fills its box (the card's frame). Loaded only once it scrolls into view.
  */
-export function ArtifactThumbnail({ id, type, version, excerpt, className }: ArtifactThumbnailProps) {
+export function ArtifactThumbnail({ id, type, version, excerpt }: ArtifactThumbnailProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -54,16 +52,16 @@ export function ArtifactThumbnail({ id, type, version, excerpt, className }: Art
   });
 
   return (
-    <div ref={ref} className={cn("relative overflow-hidden bg-muted/40", className)}>
+    <div ref={ref} className="relative size-full overflow-hidden">
       {kind && data ? (
         <CodePreview kind={kind} language={artifactLanguage(type)} code={data.content} variant="thumbnail" />
       ) : !kind && (excerpt ?? data?.content) ? (
-        <div className="absolute inset-x-3 top-3 bottom-0 overflow-hidden rounded-t-md border border-b-0 border-border-soft bg-card px-3 pt-2.5 text-[10px] leading-snug text-muted-foreground">
+        <div className="absolute inset-0 overflow-hidden px-3 pt-2.5 text-[10px] leading-snug text-muted-foreground">
           <FileText className="mb-1.5 size-3.5 text-foreground/60" aria-hidden="true" />
           {plain(excerpt ?? data?.content ?? "")}
         </div>
       ) : (
-        <div className="size-full animate-pulse" />
+        <div className="size-full animate-pulse bg-muted/40" />
       )}
     </div>
   );
