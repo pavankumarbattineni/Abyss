@@ -185,8 +185,18 @@ export function answerParts(content: string, timeline: TimelineItem[]): AnswerPa
   const parts: AnswerPart[] = [];
   let cursor = 0;
   let lastAt = 0;
+  // An answer makes one version of an artifact: saved twice (written, then fixed), it is one card, the last save.
+  const versionKey = (card: ReturnType<typeof artifactCard>) =>
+    card?.status === "saved" ? `${card.ref.artifact_id}:${card.ref.version}` : null;
+  const lastSave = new Map<string, TimelineItem>();
+  for (const item of timeline) {
+    const key = item.kind === "tool_call" ? versionKey(artifactCard(item)) : null;
+    if (key) lastSave.set(key, item);
+  }
   for (const item of timeline) {
     const card = item.kind === "tool_call" ? artifactCard(item) : null;
+    const key = versionKey(card);
+    if (key && lastSave.get(key) !== item) continue;
     const at = outsideCodeBlock(content, Math.min(Math.max(item.at ?? lastAt, lastAt), content.length));
     lastAt = at;
     if (at > cursor) {

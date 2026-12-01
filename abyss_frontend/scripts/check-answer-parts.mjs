@@ -129,4 +129,9 @@ const v3 = { ...write, id: "w3", at: 6, output: JSON.stringify({ ...saved, versi
 const both = answerParts("Intro.Done.", [write, v3]).filter((part) => part.kind === "artifact");
 assert.deepEqual(both.map((part) => artifactCard(part.item).ref.version), [2, 3]);
 
+// One version saved twice in an answer (written, then fixed): one card, the last save.
+const fixed = { ...write, id: "w4", at: 6 };
+const once = answerParts("Intro.Done.", [write, fixed]).filter((part) => part.kind === "artifact");
+assert.deepEqual(once.map((part) => part.item.id), ["w4"]);
+
 console.log(`answer layout check: all ${cases.length + background.length + grouping.length} cases pass`);

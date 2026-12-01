@@ -57,5 +57,7 @@ export interface ReasoningTrace {
 export interface ArtifactDraft {
   tool: string;
   title: string;
+  /** html, react or markdown: an edit's draft doesn't say. */
+  type: string;
   text: string;
 }

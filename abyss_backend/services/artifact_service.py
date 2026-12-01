@@ -1,6 +1,8 @@
 """Artifacts: pages, React components and documents the agent writes once and
-then edits in place (abyss_agents/artifacts.py), each change a new immutable
-version. The one place artifact data is read and written -- the agent's tools
+then edits in place (abyss_agents/artifacts.py). Each answer that changes one
+makes one version: further changes in the same answer (a fix after a check, a
+page built in parts) amend it, and once the answer ends the version never
+changes. The one place artifact data is read and written -- the agent's tools
 and the Artifacts API both go through it.
 
 An artifact belongs to the thread and agent it was written in: while either
@@ -109,10 +111,22 @@ class ArtifactService:
         self, session: AsyncSession, artifact: Artifact, content: str, note: str | None, stream_id: str | None,
     ) -> ArtifactVersion:
         """Saves `content` as the artifact's next version (and prunes the oldest
-        beyond ARTIFACT_MAX_VERSIONS, keeping version 1)."""
+        beyond ARTIFACT_MAX_VERSIONS, keeping version 1) -- or, when the run that
+        wrote the current version changes it again, as that version: one answer,
+        one version (its first note kept unless it had none)."""
         _check_size(content)
-        artifact.current_version += 1
         artifact.updated_at = utcnow()
+        if stream_id:
+            current = (await session.execute(select(ArtifactVersion).where(
+                ArtifactVersion.artifact_id == artifact.id,
+                ArtifactVersion.version == artifact.current_version,
+                ArtifactVersion.stream_id == stream_id,
+            ))).scalar_one_or_none()
+            if current is not None:
+                current.content, current.size = content, len(content)
+                current.note = current.note or ((note or None) and note[:300])
+                return current
+        artifact.current_version += 1
         version = ArtifactVersion(
             artifact_id=artifact.id, version=artifact.current_version, content=content,
             size=len(content), note=(note or None) and note[:300], stream_id=stream_id,
@@ -149,8 +163,8 @@ class ArtifactService:
         self, session: AsyncSession, user_id: str, artifact_id: str, content: str,
         *, append: bool, title: str | None = None, note: str | None = None, stream_id: str | None = None,
     ) -> Artifact:
-        """A new version: `content` in place of the current one (optionally under
-        a new title), or added to its end."""
+        """`content` in place of the current version (optionally under a new
+        title), or added to its end."""
         artifact = await self._locked(session, user_id, artifact_id)
         if title and title.strip() and not append:
             artifact.title = title.strip()[:ARTIFACT_TITLE_MAX_LENGTH]
