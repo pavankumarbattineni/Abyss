@@ -69,6 +69,7 @@ function reasoningReducer(trace: ReasoningTrace, action: ReasoningAction): Reaso
         artifactDraft: {
           tool: action.data.tool,
           title: action.data.title || draft?.title || "",
+          type: action.data.type || draft?.type || "",
           text: (draft?.text ?? "") + action.data.text,
         },
       };

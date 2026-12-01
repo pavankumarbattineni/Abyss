@@ -115,8 +115,37 @@ def test_the_code_streams_to_the_chat_while_the_call_is_written():
     stream("write_artifact", args)
     drafts = [c["data"] for c in sent if c.get("event_type") == "artifact_draft"]
     assert drafts and drafts[0]["title"] == "Hello page" and drafts[0]["tool"] == "write_artifact"
+    assert drafts[0]["type"] == "html"  # the code is the last argument: its title and type come first
     shown = "".join(d["text"] for d in drafts)
     assert page.startswith(shown) and len(shown) > len(page) * 0.8  # nearly all, in order, nothing repeated
     sent.clear()
     stream("search_web", json.dumps({"query": "x" * 2000}), index=1)  # other tools: never shown
     assert not [c for c in sent if c.get("event_type") == "artifact_draft"]
+
+
+async def test_one_answer_makes_one_version():
+    from database.models import Artifact, ArtifactVersion
+    from services.artifact_service import ArtifactService
+
+    class Session:
+        """Just enough of a session: the current version row, and what's added."""
+        def __init__(self, current):
+            self.current, self.added = current, []
+
+        async def execute(self, statement):
+            return SimpleNamespace(scalar_one_or_none=lambda: self.current)
+
+        def add(self, row):
+            self.added.append(row)
+
+    artifact = Artifact(id="a1", current_version=1)
+    v1 = ArtifactVersion(artifact_id="a1", version=1, content="<p>v1</p>", size=9, note="First", stream_id="run1")
+    # The same answer changes it again (a fix after checking it): version 1 is amended.
+    same = Session(v1)
+    row = await ArtifactService()._add_version(same, artifact, "<p>fixed</p>", "Fix", "run1")
+    assert row is v1 and not same.added and artifact.current_version == 1
+    assert (v1.content, v1.size, v1.note) == ("<p>fixed</p>", 12, "First")
+    # A later answer (the user asked for a change): version 2.
+    later = Session(None)
+    row = await ArtifactService()._add_version(later, artifact, "<p>v2</p>", "Blue", "run2")
+    assert later.added == [row] and row.version == 2 and artifact.current_version == 2

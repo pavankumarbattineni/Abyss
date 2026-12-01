@@ -416,6 +416,7 @@ class StreamProjector:
             if len(text) > draft["sent"]:
                 self._emit("artifact_draft", {
                     "agent": label, "tool": draft["tool"], "title": str(args.get("title") or ""),
+                    "type": str(args.get("type") or ""),
                     "text": text[draft["sent"]:],
                 })
                 draft["sent"] = len(text)

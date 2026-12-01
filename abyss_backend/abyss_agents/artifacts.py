@@ -1,6 +1,6 @@
 """The main agent's artifact tools: write a page, React component or document
 once, then change it with small exact edits -- never rewriting it for a small
-change. Each change is a new version (services/artifact_service.py).
+change. Each answer that changes one makes one version (services/artifact_service.py).
 
 The tools are built per run with the owner and agent bound in; the thread and
 the run come from the call's config (LangGraph's thread_id, the run's
@@ -53,7 +53,7 @@ class EditItem(BaseModel):
 
 class EditArtifactInput(BaseModel):
     artifact_id: str
-    edits: list[EditItem] = Field(description="Applied in order, together, as one new version.")
+    edits: list[EditItem] = Field(description="Applied in order, together, as one change.")
     note: str = Field(description="What changed, in a few words.")
 
 

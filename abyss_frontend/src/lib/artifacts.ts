@@ -33,7 +33,7 @@ export const artifactKeys = {
   all: ["artifacts"] as const,
   list: (query: object) => ["artifacts", "list", query] as const,
   detail: (id: string) => ["artifacts", "detail", id] as const,
-  // A version never changes: cached for good.
+  // A version never changes once its answer ends: cached for good (an artifact save refetches it).
   version: (id: string, version: number) => ["artifacts", "version", id, version] as const,
 };
 

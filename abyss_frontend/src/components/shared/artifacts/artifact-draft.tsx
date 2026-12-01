@@ -1,25 +1,33 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 
+import { ARTIFACT_TYPE_LABELS, artifactLanguage } from "@/lib/artifacts";
+import { highlightCode } from "@/lib/highlight";
 import { cn } from "@/lib/utils";
-import type { ArtifactDraft } from "@/types";
+import type { ArtifactDraft, ArtifactType } from "@/types";
 
 /**
  * An artifact's code while the agent writes it: a small panel that follows the
- * newest line (unless the reader scrolled up) and folds to its heading. Once the
- * code is written the answer shows the artifact's card instead.
+ * newest line (unless the reader scrolled up) and folds to its heading, coloured
+ * like the viewer's code (an edit's draft, whose type isn't sent, by a guess).
+ * Once the code is written the answer shows the artifact's card instead.
  */
 export function ArtifactDraftPanel({ draft }: { draft: ArtifactDraft }) {
   const [open, setOpen] = useState(true);
   const body = useRef<HTMLPreElement>(null);
   const following = useRef(true);
 
+  // Highlighting can lag behind a fast stream: React renders the latest text when it can.
+  const text = useDeferredValue(draft.text);
+  const language = draft.type in ARTIFACT_TYPE_LABELS ? artifactLanguage(draft.type as ArtifactType) : "";
+  const highlighted = useMemo(() => highlightCode(text, language), [text, language]);
+
   useEffect(() => {
     const el = body.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
-  }, [draft.text, open]);
+  }, [highlighted, text, open]);
 
   const heading = draft.tool === "edit_artifact" ? "Editing" : "Writing";
 
@@ -48,9 +56,17 @@ export function ArtifactDraftPanel({ draft }: { draft: ArtifactDraft }) {
             const el = event.currentTarget;
             following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
           }}
-          className="max-h-56 overflow-auto border-t border-border-soft bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-muted-foreground"
+          className="max-h-56 overflow-auto border-t border-border-soft bg-card px-3 py-2"
         >
-          {draft.text}
+          {highlighted ? (
+            <code
+              className="hljs block font-mono text-[0.875em] leading-relaxed whitespace-pre"
+              // highlight.js output: the code HTML-escaped, wrapped in token spans.
+              dangerouslySetInnerHTML={{ __html: highlighted }}
+            />
+          ) : (
+            <code className="block font-mono text-[0.875em] leading-relaxed whitespace-pre">{text}</code>
+          )}
         </pre>
       )}
     </div>

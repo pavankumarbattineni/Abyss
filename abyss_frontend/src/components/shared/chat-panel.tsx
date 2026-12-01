@@ -297,30 +297,37 @@ export function ChatPanel({
     staleTime: Infinity,
   });
 
+  // The composer in the middle; what's under it (recent artifacts, suggestions)
+  // centred in the space below, as far from the composer as from the bottom.
   const emptyHero = (
-    <div className="flex w-full flex-col items-center gap-4">
-      <ChatGreeting agentId={agent?.id} agentName={agent?.name} />
-      {renderComposer(false)}
-      {agent?.id && <RecentArtifacts agentId={agent.id} className={cn("mt-2", CHAT_COLUMN)} />}
-      {sampleQuestions.length > 0 && (
-        <div className={cn("w-full text-left", CHAT_COLUMN)}>
-          <p className="mb-2 text-xs font-medium text-muted-foreground">Try asking</p>
-          <ul className="flex flex-col gap-1.5">
-            {sampleQuestions.map((question) => (
-              <li key={question}>
-                <button
-                  type="button"
-                  disabled={isSending || isStreaming}
-                  onClick={() => onSendMessage?.(question)}
-                  className="w-full rounded-lg border border-border bg-card px-3 py-2 text-left text-sm text-foreground transition-colors hover:border-primary hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-60"
-                >
-                  {question}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+    <div className="flex w-full flex-1 flex-col items-center">
+      <div className="flex-1" />
+      <div className="flex w-full flex-col items-center gap-4">
+        <ChatGreeting agentId={agent?.id} agentName={agent?.name} />
+        {renderComposer(false)}
+      </div>
+      <div className="flex w-full flex-1 flex-col items-center justify-center gap-4 py-6">
+        {agent?.id && <RecentArtifacts agentId={agent.id} className={CHAT_COLUMN} />}
+        {sampleQuestions.length > 0 && (
+          <div className={cn("w-full text-left", CHAT_COLUMN)}>
+            <p className="mb-2 text-xs font-medium text-muted-foreground">Try asking</p>
+            <ul className="flex flex-col gap-1.5">
+              {sampleQuestions.map((question) => (
+                <li key={question}>
+                  <button
+                    type="button"
+                    disabled={isSending || isStreaming}
+                    onClick={() => onSendMessage?.(question)}
+                    className="w-full rounded-lg border border-border bg-card px-3 py-2 text-left text-sm text-foreground transition-colors hover:border-primary hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-60"
+                  >
+                    {question}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
     </div>
   );
 

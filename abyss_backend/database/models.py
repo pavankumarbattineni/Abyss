@@ -417,7 +417,8 @@ class Artifact(BasicModel):
 
 
 class ArtifactVersion(Base):
-    """One saved state of an artifact: never changed once written."""
+    """One saved state of an artifact: what one answer made of it, never changed
+    once that answer ends (services/artifact_service.py)."""
 
     __tablename__ = "artifact_versions"
 
