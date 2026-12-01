@@ -117,12 +117,8 @@ class UsageLedger:
             if part is None or p == part
         ])
 
-    def summary(self) -> dict:
-        """The run's totals, cost and per-part breakdown, as an answer shows them."""
-        return {**asdict(self.total()), "cost_usd": self.cost_usd(), "parts": self.parts()}
-
     def parts(self) -> dict[str, dict]:
-        """Each part's tokens and cost, for an answer's breakdown (parts with no calls left out)."""
+        """Each part's tokens and cost (parts with no calls left out)."""
         return {
             part: {**asdict(self.total(part)), "cost_usd": self.cost_usd(part)}
             for part in PARTS
@@ -145,3 +141,18 @@ class UsageLedger:
             count = TokenCount(**{k: int(v or 0) for k, v in entry.items() if k in names})
             ledger.add(entry.get("part") or PART_MAIN, entry.get("provider"), entry.get("model"), count)
         return ledger
+
+
+def run_parts(
+    breakdown: list[dict] | None,
+    totals: TokenCount,
+    run_model: tuple[str | None, str | None],
+    cost_usd: float | None,
+) -> dict[str, dict]:
+    """A saved run's tokens and cost per part. A run from before the per-part
+    breakdown (no `breakdown`) counts as the main agent's, at its saved cost."""
+    if breakdown is None:
+        return {PART_MAIN: {**asdict(totals), "cost_usd": cost_usd}} if totals else {}
+    ledger = UsageLedger.from_json(breakdown)
+    ledger.run_model = run_model
+    return ledger.parts()

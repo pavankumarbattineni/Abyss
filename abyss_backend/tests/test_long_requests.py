@@ -26,6 +26,11 @@ from abyss_agents.factory import PARENT_AGENT_NAME
 from services.stream_projector import StreamProjector
 
 
+def NO_WAIT(_exc, _attempt):  # restarts in tests don't wait
+    return 0.0
+
+
+
 class Request(SimpleNamespace):
     def override(self, **kw):
         return Request(**{**self.__dict__, **kw})
@@ -336,7 +341,7 @@ async def test_a_reply_failing_part_way_is_made_again():
             raise _Unavailable("503 UNAVAILABLE: This model is currently experiencing high demand.")
         return SimpleNamespace(result=[AIMessage("Complete answer.")])
 
-    response = await RestartFailedReply(delays=(0, 0)).awrap_model_call(Request(messages=[]), handler)
+    response = await RestartFailedReply(attempts=2, wait=NO_WAIT).awrap_model_call(Request(messages=[]), handler)
     assert response.result[0].content == "Complete answer." and len(calls) == 3
 
 
@@ -349,7 +354,7 @@ async def test_other_errors_and_too_many_failures_are_raised():
         raise ValueError("Invalid API key")
 
     with pytest.raises(ValueError):
-        await RestartFailedReply(delays=(0, 0)).awrap_model_call(Request(messages=[]), bad_key)
+        await RestartFailedReply(attempts=2, wait=NO_WAIT).awrap_model_call(Request(messages=[]), bad_key)
 
     calls = []
 
@@ -358,7 +363,7 @@ async def test_other_errors_and_too_many_failures_are_raised():
         raise _Unavailable("503 UNAVAILABLE")
 
     with pytest.raises(_Unavailable):
-        await RestartFailedReply(delays=(0, 0, 0)).awrap_model_call(Request(messages=[]), always_down)
+        await RestartFailedReply(attempts=3, wait=NO_WAIT).awrap_model_call(Request(messages=[]), always_down)
     assert len(calls) == 4  # the first try + one per delay
 
 
@@ -415,7 +420,7 @@ async def test_a_retry_continues_the_shown_text_into_one_reply(monkeypatch):
             raise _Unavailable("503 UNAVAILABLE")
         return SimpleNamespace(result=[AIMessage("Create a virtual env\nThen run the app.")])  # repeats a line: dropped
 
-    response = await mw.RestartFailedReply(delays=(0,), visible=True).awrap_model_call(Request(messages=[]), handler)
+    response = await mw.RestartFailedReply(attempts=1, wait=NO_WAIT, visible=True).awrap_model_call(Request(messages=[]), handler)
     assert response.result[0].content == "Install Python 3.12\nCreate a virtual env\nThen run the app."
     assert seen[1][-2].content == "Install Python 3.12\nCreate a virtual env\n"
     assert "connection problem" in seen[1][-1].content and "Then run" in seen[1][-1].content

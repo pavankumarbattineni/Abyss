@@ -11,6 +11,10 @@ from services import chat_service
 from utils.llm_providers import ModelStalled, classify_llm_error
 
 
+def NO_WAIT(_exc, _attempt):  # restarts in tests don't wait
+    return 0.0
+
+
 # --- the database connection (fix: no transaction held while the model runs) ---
 
 def test_the_setup_transaction_ends_before_the_model_runs():
@@ -33,6 +37,7 @@ def test_the_setup_transaction_ends_before_the_model_runs():
         (0, 600, False, False),   # nothing new: nothing to save
     ],
 )
+
 def test_progress_is_saved_by_tokens_or_by_time(new_tokens, seconds, changed, due):
     assert chat_service._progress_due(new_tokens, seconds, changed) is due
 
@@ -93,7 +98,7 @@ async def test_a_stalled_call_is_tried_again(monkeypatch):
             await asyncio.Event().wait()  # the first try hangs
         return "answered"
 
-    restart = RestartFailedReply(delays=(0.0,))
+    restart = RestartFailedReply(attempts=1, wait=NO_WAIT)
     assert await asyncio.wait_for(restart.awrap_model_call("request", handler), 2) == "answered"
     assert len(calls) == 2
 

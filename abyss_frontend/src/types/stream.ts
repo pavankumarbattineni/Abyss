@@ -1,5 +1,3 @@
-import type { MessageUsage } from "./thread";
-
 export interface StreamAgentStartEvent {
   type: "agent_start";
   data: { agent_name: string; at?: number };
@@ -88,9 +86,16 @@ export interface StreamSummaryEvent {
   };
 }
 
+/** Something the user should know while the answer is under way, e.g. the
+ *  model provider is rate limiting and the call is tried again in 12s. */
+export interface StreamNoticeEvent {
+  type: "notice";
+  data: { text: string };
+}
+
 export interface StreamDoneEvent {
   type: "done";
-  data: { message_id: string; total_chunks: number; usage?: MessageUsage };
+  data: { message_id: string; total_chunks: number };
 }
 
 export interface StreamErrorEvent {
@@ -141,6 +146,7 @@ export type StreamEvent = { id: string } & (
   | StreamAnswerReplaceEvent
   | StreamThreadTitleEvent
   | StreamDoneEvent
+  | StreamNoticeEvent
   | StreamErrorEvent
   | StreamToolApprovalRequiredEvent
 );

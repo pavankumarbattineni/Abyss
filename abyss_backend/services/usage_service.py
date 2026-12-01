@@ -6,12 +6,14 @@ from typing import Optional
 
 from sqlalchemy import Select, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from database.models import Agent, StreamRecord, Thread
 from services.thread_service import count_active_threads
 from schemas.usage import UsageRunItem, UsageRunListResponse, UsageSummaryResponse
 from utils.datetime_utils import to_storage_naive as _to_storage_naive
 from utils.pricing import cache_savings_usd
+from utils.token_usage import PARTS, TokenCount, run_parts
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +28,28 @@ MAX_EXPORT_ROWS = 50_000
 _CSV_COLUMNS = (
     "agent_name", "status",
     "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens", "total_tokens",
-    "cost_usd", "cache_saved_usd", "llm_source", "provider", "model", "created_at", "completed_at",
+    "cost_usd", *(f"{part}_cost_usd" for part in PARTS), "cache_saved_usd",
+    "llm_source", "provider", "model", "created_at", "completed_at",
 )
+
+
+# What _parts reads from a run.
+_USAGE_COLUMNS = (
+    StreamRecord.input_tokens, StreamRecord.cache_read_tokens, StreamRecord.cache_write_tokens,
+    StreamRecord.output_tokens, StreamRecord.reasoning_tokens, StreamRecord.usage_breakdown,
+    StreamRecord.cost_usd, StreamRecord.llm_provider, StreamRecord.llm_model,
+)
+
+
+def _parts(record: StreamRecord) -> dict[str, dict]:
+    """The run's tokens and cost per part (utils/token_usage.py run_parts)."""
+    totals = TokenCount(
+        input_tokens=record.input_tokens or 0, cache_read_tokens=record.cache_read_tokens or 0,
+        cache_write_tokens=record.cache_write_tokens or 0, output_tokens=record.output_tokens or 0,
+        reasoning_tokens=record.reasoning_tokens or 0,
+    )
+    cost = float(record.cost_usd) if record.cost_usd is not None else None
+    return run_parts(record.usage_breakdown, totals, (record.llm_provider, record.llm_model), cost)
 
 
 class UsageService:
@@ -97,6 +119,7 @@ class UsageService:
                 if record.cache_read_tokens or record.cache_write_tokens
                 else None
             ),
+            parts=_parts(record),
             llm_source=record.llm_source,
             provider=record.llm_provider,
             model=record.llm_model,
@@ -105,8 +128,9 @@ class UsageService:
         )
 
     async def get_summary(self, session: AsyncSession, user_id: str) -> UsageSummaryResponse:
-        """Overall usage summary for the authenticated user — 3 aggregate
-        queries total, no row fetching.
+        """Overall usage summary for the authenticated user: aggregate
+        queries, plus the usage columns of each run for the spend by part
+        (each part priced at its own model, which SQL can't do).
 
         runs/spend come from one query over every thread the user ever had
         (a LEFT JOIN from Thread to StreamRecord, so spend on threads or
@@ -160,6 +184,18 @@ class UsageService:
                 # Output tokens cost the same either way, so they're left out.
                 saved += cache_savings_usd(provider, model, int(inp), int(read), 0, int(written)) or 0.0
 
+        # Spend per part, across every run (each run's parts priced at their own models).
+        spend_by_part = dict.fromkeys(PARTS, 0.0)
+        runs = await session.execute(
+            select(StreamRecord)
+            .options(load_only(*_USAGE_COLUMNS))  # not the answer text or reasoning
+            .join(Thread, Thread.id == StreamRecord.thread_id)
+            .where(Thread.user_id == user_id, StreamRecord.input_tokens.isnot(None))
+        )
+        for record in runs.scalars():
+            for part, values in _parts(record).items():
+                spend_by_part[part] += values["cost_usd"] or 0.0
+
         return UsageSummaryResponse(
             total_spent_usd=float(total_spent),
             total_threads=total_threads,
@@ -169,6 +205,7 @@ class UsageService:
             cache_read_tokens=sum(int(r[3]) for r in cache_rows),
             cache_write_tokens=sum(int(r[4]) for r in cache_rows),
             cache_saved_usd=round(saved, 6),
+            spend_by_part={part: round(cost, 6) for part, cost in spend_by_part.items() if cost},
         )
 
     async def list_runs(
@@ -264,7 +301,8 @@ class UsageService:
         return [
             item.agent_name, item.status,
             item.input_tokens, item.cache_read_tokens, item.cache_write_tokens, item.output_tokens, item.reasoning_tokens, item.total_tokens,
-            item.cost_usd, item.cache_saved_usd, item.llm_source, item.provider, item.model,
+            item.cost_usd, *(item.parts[part].cost_usd if part in item.parts else None for part in PARTS),
+            item.cache_saved_usd, item.llm_source, item.provider, item.model,
             item.created_at.isoformat() if item.created_at else None,
             item.completed_at.isoformat() if item.completed_at else None,
         ]

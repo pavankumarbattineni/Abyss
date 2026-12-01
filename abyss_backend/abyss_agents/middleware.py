@@ -20,14 +20,21 @@ import anyio
 import httpx
 from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware
 from langchain_core.callbacks.manager import adispatch_custom_event
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
-from constants import MODEL_SILENCE_SECONDS
+from constants import (
+    LLM_RESTART_ATTEMPTS,
+    LLM_RESTART_BASE_SECONDS,
+    LLM_RESTART_MAX_WAIT_SECONDS,
+    MODEL_SILENCE_SECONDS,
+)
 from utils.fake_tool_call import has_written_call, strip_written_calls
-from utils.llm_providers import ModelStalled
+from utils.backoff import backoff_delay, retry_after
+from utils.llm_providers import ModelRefused, ModelStalled
 from utils.tool_output import extract_tool_output
 
 logger = logging.getLogger(__name__)
@@ -246,18 +253,34 @@ _MAX_REWRITTEN_LINE = 2_000
 _CUT_OFF_REASONS = {"length", "max_tokens", "max_output_tokens"}
 
 
+# How each provider reports a reply it stopped for safety reasons: Claude's
+# "refusal", OpenAI's "content_filter", Gemini's SAFETY and related blocks.
+_REFUSAL_REASONS = {"refusal", "content_filter", "safety", "prohibited_content", "blocklist", "spii"}
+
+
+def _stop_reasons(message: AIMessage) -> set[str]:
+    """Why the provider ended the reply (finish_reason / stop_reason), lowercased."""
+    meta = message.response_metadata or {}
+    return {str(meta.get(key)).lower() for key in ("finish_reason", "stop_reason") if meta.get(key)}
+
+
 def was_cut_off(message: AIMessage) -> bool:
     """True when the provider stopped the reply at its output-token limit:
     OpenAI finish_reason "length" (Responses API: status "incomplete" for
     max_output_tokens), Anthropic stop_reason "max_tokens", Gemini "MAX_TOKENS"."""
+    if _stop_reasons(message) & _CUT_OFF_REASONS:
+        return True
     meta = message.response_metadata or {}
-    for key in ("finish_reason", "stop_reason"):
-        if str(meta.get(key) or "").lower() in _CUT_OFF_REASONS:
-            return True
     details = meta.get("incomplete_details") or {}
     return meta.get("status") == "incomplete" and (
         isinstance(details, dict) and details.get("reason") == "max_output_tokens"
     )
+
+
+def was_refused(message: AIMessage) -> bool:
+    """True when the provider stopped the reply for safety reasons (an OpenAI
+    refusal also arrives as its own field)."""
+    return bool(_stop_reasons(message) & _REFUSAL_REASONS or message.additional_kwargs.get("refusal"))
 
 
 def stopped_unfinished(message: AIMessage) -> bool:
@@ -499,9 +522,6 @@ class ContinueCutOffAnswer(AgentMiddleware):
         return response
 
 
-# Provider trouble that passes: an outage or overload (503/529), a timeout, a
-# dropped connection. Waits before each new try.
-_RESTART_DELAYS = (3.0, 8.0, 20.0)
 
 
 class ModelActivity:
@@ -546,27 +566,46 @@ async def _within_silence_limit(call: Awaitable[Any]) -> Any:
     except asyncio.CancelledError:
         task.cancel()
         raise
-_PASSING_ERRORS = {"provider_unavailable", "provider_timeout", "provider_unreachable"}
+# Provider trouble that passes: an outage or overload (503/529), a timeout, a
+# dropped connection, a per-minute rate limit (a used-up quota doesn't pass).
+_PASSING_ERRORS = {"provider_unavailable", "provider_timeout", "provider_unreachable", "rate_limited"}
 # Custom stream events between RestartFailedReply and the chat's stream
 # projector (services/stream_projector.py), which knows what was shown:
 # CALL_START_EVENT marks where a model call's answer text begins; on
 # RESUME_EVENT the projector hands back the text that call has shown (via
 # resolve_resume), taking its last line back so it can be written again.
 CALL_START_EVENT = "abyss_model_call_start"
+# A failed model call of the visible answer is being tried again, or switched
+# to the fallback model: the chat tells the user (services/stream_projector.py).
+RETRY_EVENT = "abyss_model_retry"
 RESUME_EVENT = "abyss_answer_resume"
 _RESUME_WAIT_SECONDS = 10
 _resume_requests: dict[str, asyncio.Future] = {}
 
 
-def is_passing_provider_error(exc: BaseException) -> bool:
-    """True for provider failures worth another try (not a bad key, a missing
-    model, a too-long request or a cancel)."""
+def passing_error_code(exc: BaseException) -> str | None:
+    """The error code of a provider failure worth another try (not a bad key,
+    a missing model, a used-up quota, a too-long request, a refusal or a
+    cancel); None otherwise."""
     if isinstance(exc, TRANSIENT_LLM_EXCEPTIONS):
-        return True
+        return "provider_unreachable"
     from utils.llm_providers import classify_llm_error
 
     code, _ = classify_llm_error(exc)
-    return code in _PASSING_ERRORS
+    return code if code in _PASSING_ERRORS else None
+
+
+def is_passing_provider_error(exc: BaseException) -> bool:
+    return passing_error_code(exc) is not None
+
+
+def restart_wait(exc: BaseException, attempt: int) -> float:
+    """Seconds before try `attempt` + 1: what the provider asked (Retry-After),
+    else exponential backoff with jitter; at most the cap either way."""
+    asked = retry_after(exc)
+    if asked is not None:
+        return min(asked, LLM_RESTART_MAX_WAIT_SECONDS)
+    return backoff_delay(attempt, LLM_RESTART_BASE_SECONDS, LLM_RESTART_MAX_WAIT_SECONDS)
 
 
 def resolve_resume(request_id: str, shown: dict) -> None:
@@ -607,25 +646,54 @@ def resume_note(line: str, in_code: bool) -> str:
     return base.replace("by the output length limit", reason) + (CONTINUE_IN_CODE_NOTE if in_code else "")
 
 
+class StopOnRefusal(AgentMiddleware):
+    """A reply the model stopped for safety reasons ends the call with
+    ModelRefused instead of passing as a finished (often empty or cut-off)
+    reply: it is never retried or continued. For the main agent, the chat
+    keeps what was shown and adds a notice (services/chat_service.py); a
+    specialist's refusal is reported to the main agent (abyss_agents/subagent.py).
+    Runs inside RestartFailedReply and ContinueCutOffAnswer, so neither sees a
+    refusal as something to try again."""
+
+    async def awrap_model_call(self, request: Any, handler: Callable[[Any], Awaitable[Any]]) -> Any:
+        response = await handler(request)
+        reply = next((m for m in reversed(response.result) if isinstance(m, AIMessage)), None)
+        if reply is not None and was_refused(reply):
+            raise ModelRefused("The model declined to continue this request.")
+        return response
+
+
 class RestartFailedReply(AgentMiddleware):
     """Tries a model call again when the provider fails part-way through it.
 
-    A provider outage ("503 high demand"), timeout or dropped connection would
-    otherwise end the turn. A call that stays silent (_within_silence_limit)
-    counts as a timeout, so a provider holding a request open doesn't stall
-    the answer for minutes. After a short wait the call is made again, up to
-    len(_RESTART_DELAYS) times. When it had already shown part of the answer
-    (`visible`: the main agent, whose text the user sees), that text stays:
-    the next try continues it from the start of its last line, exactly as a
-    reply cut off at the output limit is continued -- nothing disappears or
-    is shown twice. If the provider stays down, the error reaches the chat,
-    which saves what was shown as a partial reply. Other errors are raised at once.
+    A provider outage ("503 high demand"), rate limit, timeout or dropped
+    connection would otherwise end the turn. A call that stays silent
+    (_within_silence_limit) counts as a timeout, so a provider holding a
+    request open doesn't stall the answer for minutes. The call is made again
+    up to `attempts` times, after `wait(exc, attempt)` seconds (restart_wait:
+    the provider's Retry-After, else backoff with jitter). If the provider
+    stays down and a `fallback` model is given (the free Default models: another
+    Default slot), one last try goes to it. When the call had already shown
+    part of the answer (`visible`: the main agent, whose text the user sees),
+    that text stays: the next try continues it from the start of its last
+    line, exactly as a reply cut off at the output limit is continued --
+    nothing disappears or is shown twice -- and the chat is told about each
+    wait and switch. If every try fails, the error reaches the chat, which
+    saves what was shown as a partial reply. Other errors are raised at once.
     """
 
-    def __init__(self, delays: tuple[float, ...] = _RESTART_DELAYS, visible: bool = False) -> None:
+    def __init__(
+        self,
+        attempts: int | None = None,
+        wait: Callable[[BaseException, int], float] = restart_wait,
+        visible: bool = False,
+        fallback: tuple[BaseChatModel, str] | None = None,
+    ) -> None:
         super().__init__()
-        self.delays = delays
+        self.attempts = LLM_RESTART_ATTEMPTS if attempts is None else attempts
+        self.wait = wait
         self.visible = visible
+        self.fallback = fallback
 
     async def awrap_model_call(self, request: Any, handler: Callable[[Any], Awaitable[Any]]) -> Any:
         if self.visible:
@@ -633,15 +701,29 @@ class RestartFailedReply(AgentMiddleware):
         current = request
         partial: AIMessage | None = None
         tail, in_code, line = "", False, ""
-        for attempt, delay in enumerate((*self.delays, None), start=1):
+        fallback = self.fallback
+        attempt = 0
+        while True:
             try:
                 response = await _within_silence_limit(handler(current))
             except GraphBubbleUp:
                 raise
             except Exception as exc:
-                if delay is None or not is_passing_provider_error(exc):
+                code = passing_error_code(exc)
+                if code is None:
                     raise
-                logger.warning("Model call failed (%r); trying again (%d/%d)", exc, attempt, len(self.delays))
+                attempt += 1
+                if attempt <= self.attempts:
+                    delay = self.wait(exc, attempt)
+                    notice: dict = {"code": code, "seconds": round(delay)}
+                elif fallback is not None:  # the provider stays down: one last try elsewhere
+                    request = request.override(model=fallback[0])
+                    delay, notice, fallback = 0.0, {"fallback": fallback[1]}, None
+                else:
+                    raise
+                logger.warning("Model call failed (%r); trying again (%s)", exc, notice)
+                if self.visible:
+                    await _dispatch(RETRY_EVENT, notice)
                 shown = await _shown_by_failed_call() if self.visible else None
                 if shown and shown.get("text"):
                     partial = AIMessage(shown["text"])
@@ -663,4 +745,3 @@ class RestartFailedReply(AgentMiddleware):
                     partial, _with_clean_seam(response.result[index], tail, in_code, line)
                 )
             return response
-        raise AssertionError("unreachable")

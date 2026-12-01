@@ -276,3 +276,22 @@ export function toToolName(name: string): string {
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");
 }
+
+/** How long a step or a stretch of thinking took, one format everywhere in the
+ *  answer: whole seconds up to a minute ("45s", "60s"), then minutes and
+ *  seconds ("1m 5s", "2m 5s", "3m"); under a second, "<1s". Null when unknown. */
+export function formatElapsed(ms: number | undefined): string | null {
+  if (!ms || ms <= 0) return null;
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 1) return "<1s";
+  if (seconds <= 60) return `${seconds}s`;
+  const rest = seconds % 60;
+  return rest ? `${Math.floor(seconds / 60)}m ${rest}s` : `${seconds / 60}m`;
+}
+
+/** The time a stretch of the answer spent thinking: its thoughts' durations
+ *  added up (specialists' included). Null when none was timed. */
+export function thinkingTime(items: TimelineItem[]): number | undefined {
+  const total = items.reduce((sum, item) => sum + (item.kind === "thought" ? (item.durationMs ?? 0) : 0), 0);
+  return total || undefined;
+}

@@ -94,10 +94,29 @@ class LlmResolution:
     # visual repair): the provider's cheaper model. Both `llm` when they'd be the same.
     specialist_llm: BaseChatModel
     background_llm: BaseChatModel
+    # The free Default models only: another Default model (and its name) to
+    # answer with when this one's provider stays down.
+    fallback: tuple[BaseChatModel, str] | None = None
 
     def agent_models(self) -> dict:
         """build_agent's model arguments."""
-        return {"specialist_llm": self.specialist_llm, "background_llm": self.background_llm}
+        return {
+            "specialist_llm": self.specialist_llm,
+            "background_llm": self.background_llm,
+            "fallback": self.fallback,
+        }
+
+
+def _platform_fallback(rows: list, provider: str, model: str) -> tuple[BaseChatModel, str] | None:
+    """Another Default model to switch to when `model`'s provider stays down:
+    preferably on another provider (an outage is usually provider-wide)."""
+    others = sorted((r for r in rows if r.model_name != model), key=lambda r: r.name == provider)
+    for row in others:
+        try:
+            return build_platform_llm(row.name, row.model_name, row.reasoning_mode == REASONING_MODE_NATIVE), row.display_name
+        except ValueError:  # no platform key for that provider
+            continue
+    return None
 
 
 async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> LlmResolution:
@@ -127,23 +146,29 @@ async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> L
     ).first()
     llm_model_id, default_slot, user_effort = choice if choice else (None, None, DEFAULT_EFFORT)
     if llm_model_id is None:
-        platform = (
-            select(Provider.name, ProviderModel.model_name, ProviderModel.reasoning_mode)
+        rows = (await session.execute(
+            select(
+                Provider.name, ProviderModel.model_name, ProviderModel.reasoning_mode, ProviderModel.display_name,
+                ProviderModel.platform_slot, ProviderModel.is_platform_default,
+            )
             .join(ProviderModel, ProviderModel.provider_id == Provider.id)
-            .where(ProviderModel.is_active == True)
+            .where(
+                ProviderModel.is_active == True,
+                (ProviderModel.platform_slot.isnot(None)) | (ProviderModel.is_platform_default == True),
+            )
+        )).all()
+        # "Default - 1" / "Default - 2"; Default if that slot was emptied.
+        row = next((r for r in rows if default_slot and r.platform_slot == default_slot), None) or next(
+            (r for r in rows if r.is_platform_default), None
         )
-        row = None
-        if default_slot:  # "Default - 1" / "Default - 2"; Default if that slot was emptied
-            row = (await session.execute(platform.where(ProviderModel.platform_slot == default_slot))).first()
-        if row is None:
-            row = (await session.execute(platform.where(ProviderModel.is_platform_default == True))).first()
-        provider, model, mode = row if row else (*configured_default(), REASONING_MODE_NONE)
-        native = mode == REASONING_MODE_NATIVE
-        llm = build_platform_llm(provider, model, native)  # fixed effort: users can't change it
+        provider, model, mode = (row.name, row.model_name, row.reasoning_mode) if row else (
+            *configured_default(), REASONING_MODE_NONE,
+        )
+        llm = build_platform_llm(provider, model, mode == REASONING_MODE_NATIVE)  # fixed effort
         # The free Default models are already the small ones, at a fixed effort.
         return LlmResolution(
             llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_DEFAULT,
-            specialist_llm=llm, background_llm=llm,
+            specialist_llm=llm, background_llm=llm, fallback=_platform_fallback(rows, provider, model),
         )
 
     result = await session.execute(
@@ -233,22 +258,6 @@ async def _load_pending_interrupts(
     thread_config = {"configurable": {"thread_id": thread.id}}
     state_snapshot = await built.graph.aget_state(thread_config)
     return stream_record, thread, list(state_snapshot.interrupts)
-
-
-def _answer_usage(record: StreamRecord) -> dict | None:
-    """An answer's usage summary from its run; None for a run without token counts.
-    A run from before the per-part breakdown counts as the main agent's."""
-    ledger = UsageLedger.from_json(record.usage_breakdown)
-    if record.usage_breakdown is None:
-        ledger.add(PART_MAIN, None, None, TokenCount(
-            input_tokens=record.input_tokens or 0, cache_read_tokens=record.cache_read_tokens or 0,
-            cache_write_tokens=record.cache_write_tokens or 0, output_tokens=record.output_tokens or 0,
-            reasoning_tokens=record.reasoning_tokens or 0,
-        ))
-    if not ledger.total():
-        return None
-    ledger.run_model = (record.llm_provider, record.llm_model)
-    return ledger.summary()
 
 
 async def _generate_thread_title(
@@ -388,7 +397,9 @@ _FAILURE_TITLES = {
     "provider_unavailable": "The model is busy right now",
     "provider_unreachable": "Couldn't reach the model",
     "provider_timeout": "The model took too long to answer",
-    "rate_limited": "Usage limit reached",
+    "rate_limited": "The model provider is rate limiting requests",
+    "quota_exceeded": "Usage limit reached",
+    "model_refused": "The model declined this request",
     "invalid_api_key": "There's a problem with the API key",
     "permission_denied": "No access to this model",
     "model_not_found": "This model isn't available",
@@ -876,10 +887,7 @@ async def _run_generation(
             # The title, started with the answer, is normally ready by now; its
             # event must come before "done" (SSE consumers stop on done).
             await _await_title(title_task)
-            projector._emit("done", {
-                "message_id": assistant_msg.id, "total_chunks": projector.chunk_index,
-                "usage": projector.usage.summary(),
-            })
+            projector._emit("done", {"message_id": assistant_msg.id, "total_chunks": projector.chunk_index})
 
             cost_usd = run_cost_usd()
             run_usage = usage_values()
@@ -1380,21 +1388,15 @@ class ChatService:
         )
         messages = msg_result.scalars().all()
 
-        # Each answer's run: its reasoning steps and what it used.
+        # Each answer's reasoning steps, from its run.
         stream_result = await session.execute(
-            select(StreamRecord).where(
+            select(StreamRecord.assistant_message_id, StreamRecord.reasoning).where(
                 StreamRecord.thread_id == thread_id,
                 StreamRecord.assistant_message_id.isnot(None),
+                StreamRecord.reasoning.isnot(None),
             )
         )
-        reasoning_map: dict[str, dict] = {}
-        usage_map: dict[str, dict] = {}
-        for record in stream_result.scalars():
-            if record.reasoning:
-                reasoning_map[record.assistant_message_id] = normalize_reasoning(record.reasoning)
-            usage = _answer_usage(record)
-            if usage:
-                usage_map[record.assistant_message_id] = usage
+        reasoning_map = {msg_id: normalize_reasoning(raw) for msg_id, raw in stream_result}
 
         result = []
         for msg in messages:
@@ -1405,7 +1407,6 @@ class ChatService:
                 "content": msg.content,
                 "is_partial": msg.is_partial,
                 "reasoning": reasoning_map.get(msg.id) if msg.role == "assistant" else None,
-                "usage": usage_map.get(msg.id) if msg.role == "assistant" else None,
                 "created_at": msg.created_at,
             }
             result.append(entry)

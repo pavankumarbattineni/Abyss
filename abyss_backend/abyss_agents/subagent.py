@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from abyss_agents.middleware import TRANSIENT_LLM_EXCEPTIONS
 from constants import SUB_AGENT_RECURSION_LIMIT, SUB_AGENT_TIMEOUT_SECONDS
+from utils.llm_providers import ModelRefused
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,13 @@ def build_sub_agent_tool(name: str, description: str, sub_agent) -> StructuredTo
             )
             messages = result.get("messages", [])
             final = str(messages[-1].text) if messages else ""
+        except ModelRefused:
+            # A safety stop: not worth repeating as is. The parent answers the rest.
+            logger.warning("Sub-agent %s: the model declined the task", name)
+            final = (
+                f"[{name} declined this task: the model refused to continue it. Answer the rest "
+                "without it, or rephrase the task if it is legitimate.]"
+            )
         except TRANSIENT_LLM_EXCEPTIONS as exc:
             # Deliberately NOT retried: the sub-agent's loop may already have
             # executed non-idempotent MCP tools before this failure. Report it
