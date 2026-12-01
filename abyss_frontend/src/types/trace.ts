@@ -19,6 +19,8 @@ export interface TraceSummary {
   /** Prompt tokens read from / written to the provider's cache (part of prompt_tokens). */
   cache_read_tokens: number;
   cache_write_tokens: number;
+  /** Output tokens spent reasoning (part of completion_tokens). */
+  reasoning_tokens: number;
   total_cost: number | null;
   span_count: number;
   llm_calls: number;
@@ -75,6 +77,8 @@ export interface TraceSpan {
   /** Prompt tokens read from / written to the provider's cache (part of prompt_tokens). */
   cache_read_tokens: number;
   cache_write_tokens: number;
+  /** Output tokens spent reasoning (part of completion_tokens). */
+  reasoning_tokens: number;
   total_cost: number | null;
   model: string | null;
   /** LLM spans: { messages: TraceMessage[] }. Trimmed payloads: { _truncated: string }. */
@@ -123,6 +127,8 @@ export interface TraceStats {
   prompt_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+  /** Output tokens spent reasoning (part of completion_tokens). */
+  reasoning_tokens: number;
   by_day: TraceDayStat[];
   by_model: TraceModelStat[];
 }

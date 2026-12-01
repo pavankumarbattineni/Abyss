@@ -153,3 +153,12 @@ def test_summarizer_reads_the_whole_history_and_counts_the_trimmed_view():
     assert middleware.trim_tokens_to_summarize == constants.SUMMARY_INPUT_TOKEN_LIMIT > 4_000
     full = two_turns()
     assert middleware.token_counter(full) < h.count_tokens_approximately(full)
+
+
+def test_a_cheaper_model_writes_the_summary_when_given():
+    agent_model = FakeListChatModel(responses=["unused"], profile={"max_input_tokens": 1_000_000})
+    summarizer = FakeListChatModel(responses=["summary"], profile={"max_input_tokens": 32_000})
+    middleware = h.TurnStartSummarization(agent_model, summarizer=summarizer)
+    assert middleware.model is summarizer
+    # When to summarize still follows the agent's own model (its larger window).
+    assert middleware.threshold == h.TurnStartSummarization(agent_model).threshold

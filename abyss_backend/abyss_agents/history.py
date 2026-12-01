@@ -53,6 +53,9 @@ SUMMARY_PREFIX = "Here is a summary of the conversation to date:\n\n"
 
 # Native thinking/reasoning content blocks (Anthropic, Gemini, OpenAI).
 _THINKING_BLOCK_TYPES = {"thinking", "redacted_thinking", "reasoning"}
+# Claude's thinking blocks: each is bound to everything before it in the
+# conversation, so it must go when anything before it changes (below).
+_CLAUDE_THINKING_TYPES = {"thinking", "redacted_thinking"}
 
 CHAT_SUMMARY_PROMPT = r"""You are summarizing the earlier part of a conversation between a user and an AI assistant, so the assistant can continue it without the full history.
 
@@ -195,12 +198,16 @@ class PastTurnTrimMiddleware(AgentMiddleware):
 
 
 class TurnStartSummarization(SummarizationMiddleware):
-    """Summarizes older history at the start of a turn, sized to the model."""
+    """Summarizes older history at the start of a turn, sized to the model.
 
-    def __init__(self, llm: BaseChatModel) -> None:
+    `summarizer` writes the summary (a cheaper model for this background work;
+    `llm` by default); when to summarize is set by the agent's own model `llm`.
+    """
+
+    def __init__(self, llm: BaseChatModel, summarizer: BaseChatModel | None = None) -> None:
         self.threshold = summary_threshold(llm)
         super().__init__(
-            model=llm,
+            model=summarizer or llm,
             trigger=("tokens", self.threshold),
             keep=("messages", constants.SUMMARIZATION_KEEP_MESSAGES),
             token_counter=_count_view,
@@ -277,6 +284,16 @@ def _shorten_message(message: AnyMessage, keep_chars: int) -> AnyMessage:
     return message.model_copy(update={"content": blocks})
 
 
+def _without_claude_thinking(message: AnyMessage) -> AnyMessage:
+    """The message without Claude's thinking blocks (others are left as they are:
+    OpenAI's reasoning items and Gemini's thought signatures must stay with
+    their tool calls)."""
+    if not isinstance(message, AIMessage) or isinstance(message.content, str):
+        return message
+    kept = [b for b in message.content if not (isinstance(b, dict) and b.get("type") in _CLAUDE_THINKING_TYPES)]
+    return message if len(kept) == len(message.content) else message.model_copy(update={"content": kept})
+
+
 def fit_to_budget(messages: list[AnyMessage], budget: int) -> list[AnyMessage]:
     """The messages cut down to about `budget` tokens; the same list if they fit.
 
@@ -285,6 +302,11 @@ def fit_to_budget(messages: list[AnyMessage], budget: int) -> list[AnyMessage]:
     2. Then the longest texts of the current turn -- tool results, the user's
        question, earlier replies -- are shortened in the middle. A reply with
        tool calls keeps its calls, so every tool result still has its call.
+
+    Claude binds each thinking block to everything before it in the
+    conversation and rejects (or drops) one whose earlier part was edited, so
+    from the first message changed here, Claude's thinking blocks are left
+    out -- which Claude accepts, even mid tool call.
     """
     count = count_tokens_approximately
     if count(messages) <= budget:
@@ -294,11 +316,14 @@ def fit_to_budget(messages: list[AnyMessage], budget: int) -> list[AnyMessage]:
     summary = [messages[0]] if start and is_summary(messages[0]) else []
     earlier = list(messages[len(summary):start])
     current = list(messages[start:])
+    earlier_count = len(earlier)
     while earlier and count([*summary, *earlier, *current]) > budget:
         earlier.pop(0)
         while earlier and not _is_question(earlier[0]):
             earlier.pop(0)  # the rest of that turn
     result = [*summary, *earlier, *current]
+    # The first message whose earlier part changed (turns left out: all after the summary).
+    changed_at = len(summary) if len(earlier) < earlier_count else len(result)
 
     # Longest first; each is cut by what is still over, never below a floor.
     for _ in range(len(result)):
@@ -311,7 +336,8 @@ def fit_to_budget(messages: list[AnyMessage], budget: int) -> list[AnyMessage]:
         if keep >= size:
             break  # nothing long left to shorten
         result[index] = _shorten_message(result[index], keep)
-    return result
+        changed_at = min(changed_at, index)
+    return [*result[:changed_at], *map(_without_claude_thinking, result[changed_at:])]
 
 
 class ContextBudgetMiddleware(AgentMiddleware):

@@ -104,11 +104,17 @@ const columns: ColumnDef<UsageRun>[] = [
   {
     accessorKey: "output_tokens",
     header: "Output",
-    cell: ({ getValue }) => {
-      const value = getValue<number | null>();
+    // The output tokens, and how many of them the model spent reasoning.
+    cell: ({ row }) => {
+      const { output_tokens: output, reasoning_tokens: reasoning } = row.original;
       return (
-        <span className="text-xs text-muted-foreground">
-          {value != null ? formatCompactNumber(value) : "—"}
+        <span className="text-xs whitespace-nowrap text-muted-foreground">
+          {output != null ? formatCompactNumber(output) : "—"}
+          {!!reasoning && (
+            <span className="ml-1 text-foreground/70" title="Reasoning tokens (part of the output)">
+              ({formatCompactNumber(reasoning)} reasoning)
+            </span>
+          )}
         </span>
       );
     },

@@ -23,6 +23,8 @@ export interface UsageRun {
   /** Tokens written to the provider's cache (Claude only); part of input_tokens. */
   cache_write_tokens: number | null;
   output_tokens: number | null;
+  /** Output tokens the model spent reasoning; part of output_tokens. */
+  reasoning_tokens: number | null;
   total_tokens: number | null;
   cost_usd: number | null;
   /** What caching saved on this run (negative when writes cost more than reads saved). */

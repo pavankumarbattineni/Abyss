@@ -14,7 +14,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
-from abyss_agents.visual_specs import catalog, requested_formats, spec_for
+from abyss_agents.visual_specs import GUIDES, catalog, requested_formats, spec_for
 from abyss_agents.tool_display import background_step
 
 
@@ -23,13 +23,16 @@ def get_visual_format(name: str) -> str:
     """Get the spec for drawing a visual format. Call it before writing a ```visual block."""
     # Several at once ("plot, image") for an answer with several visuals.
     names = list(dict.fromkeys(n.strip() for n in str(name).split(",") if n.strip()))[:4] or [""]
-    return "\n\n".join(spec_for(n) or f"Unknown format {n!r}. Formats: {catalog()}." for n in names)
+    return "\n\n".join(
+        spec_for(n) or f"Unknown format {n!r}. Formats: {catalog()}; guides: {', '.join(GUIDES)}." for n in names
+    )
 
 
 # The formats named in the tool's description come from the one catalog.
 get_visual_format.description = (
     f"Get the spec for drawing a visual format ({catalog()}); several at once as "
-    '"plot, image". Call it before writing a ```visual block.'
+    '"plot, image". Call it before writing a ```visual block. Also gives the '
+    f"guide for {' and '.join(GUIDES)} blocks."
 )
 
 

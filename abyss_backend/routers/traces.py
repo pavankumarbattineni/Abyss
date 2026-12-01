@@ -89,7 +89,7 @@ async def trace_stats(
         func.count(), func.count().filter(Trace.status == "error"), p50, p95,
         func.coalesce(func.sum(Trace.total_tokens), 0), func.coalesce(func.sum(Trace.total_cost), 0),
         func.coalesce(func.sum(Trace.prompt_tokens), 0), func.coalesce(func.sum(Trace.cache_read_tokens), 0),
-        func.coalesce(func.sum(Trace.cache_write_tokens), 0),
+        func.coalesce(func.sum(Trace.cache_write_tokens), 0), func.coalesce(func.sum(Trace.reasoning_tokens), 0),
     ).where(*where))).one()
 
     day = cast(Trace.start_time, Date)
@@ -115,6 +115,7 @@ async def trace_stats(
         p95_latency_ms=int(totals[3]) if totals[3] is not None else None,
         total_tokens=int(totals[4]), total_cost=float(totals[5]),
         prompt_tokens=int(totals[6]), cache_read_tokens=int(totals[7]), cache_write_tokens=int(totals[8]),
+        reasoning_tokens=int(totals[9]),
         by_day=[TraceDayStat(date=d.isoformat(), traces=c, errors=e,
                              p50_latency_ms=int(p) if p is not None else None,
                              total_tokens=int(t), total_cost=float(cost),

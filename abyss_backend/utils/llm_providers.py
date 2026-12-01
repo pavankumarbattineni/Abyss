@@ -19,6 +19,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from constants import GEMINI_MIN_THINKING_LEVEL, GEMINI_THINKING_BUDGET, MODEL_REQUEST_TIMEOUT_SECONDS
+from utils.pricing import input_price
 from utils.reasoning_effort import model_effort_levels
 from langchain_openai import ChatOpenAI
 
@@ -32,6 +33,9 @@ class ProviderSpec:
     # (utils/reasoning_effort.py), or None for the model's/platform's default.
     build: Callable[..., BaseChatModel]
     validate: Callable[[str], None]
+    # The provider's small, cheap model for background work (conversation
+    # summaries, visual repair), run on the user's own key: see background_model().
+    background_model: str
 
 
 def _validate_openai_key(api_key: str) -> None:
@@ -157,18 +161,30 @@ PROVIDERS: dict[str, ProviderSpec] = {
         display_name="OpenAI",
         build=_build_openai,
         validate=_validate_openai_key,
+        background_model="gpt-6-luna",
     ),
     "anthropic": ProviderSpec(
         display_name="Anthropic",
         build=_build_anthropic,
         validate=_validate_anthropic_key,
+        background_model="claude-haiku-5-5",
     ),
     "google": ProviderSpec(
         display_name="Google Gemini",
         build=_build_google,
         validate=_validate_google_key,
+        background_model="gemini-3.5-flash-lite",
     ),
 }
+
+
+def background_model(provider: str, model: str) -> str:
+    """The model for background work next to `model`: the provider's small
+    model when it costs less per input token, else `model` itself (already the
+    cheaper one, or a price we can't compare)."""
+    small = PROVIDERS[provider].background_model
+    small_price, price = input_price(provider, small), input_price(provider, model)
+    return small if small_price is not None and price is not None and small_price < price else model
 
 
 def get_provider_spec(provider: str) -> ProviderSpec:

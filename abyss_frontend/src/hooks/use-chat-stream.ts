@@ -162,6 +162,7 @@ export function useChatStream({
           content: accumulatedRef.current,
           is_partial: false,
           reasoning: null,
+          usage: event.data.usage ?? null,
           created_at: new Date().toISOString(),
         };
 

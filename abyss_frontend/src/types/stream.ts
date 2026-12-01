@@ -1,3 +1,5 @@
+import type { MessageUsage } from "./thread";
+
 export interface StreamAgentStartEvent {
   type: "agent_start";
   data: { agent_name: string; at?: number };
@@ -88,7 +90,7 @@ export interface StreamSummaryEvent {
 
 export interface StreamDoneEvent {
   type: "done";
-  data: { message_id: string; total_chunks: number };
+  data: { message_id: string; total_chunks: number; usage?: MessageUsage };
 }
 
 export interface StreamErrorEvent {

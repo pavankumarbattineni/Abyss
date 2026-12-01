@@ -285,6 +285,11 @@ class StreamRecord(BasicModel):
     cache_read_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Tokens written to the provider's prompt cache (part of input_tokens; Claude only).
     cache_write_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Output tokens spent reasoning (part of output_tokens).
+    reasoning_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # The run's tokens per part (main agent, specialists, background) and model:
+    # utils/token_usage.py UsageLedger.to_json.
+    usage_breakdown: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     output_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     cost_usd: Mapped[Optional[float]] = mapped_column(Numeric(12, 6), nullable=True)
     llm_source: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # 'default' | 'byok'
@@ -337,6 +342,7 @@ class Trace(Base):
     # Prompt tokens read from / written to the provider's cache (part of prompt_tokens).
     cache_read_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     cache_write_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    reasoning_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     total_cost: Mapped[Optional[float]] = mapped_column(Numeric(12, 6), nullable=True)
     span_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     llm_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -377,6 +383,7 @@ class TraceSpan(Base):
     # Prompt tokens read from / written to the provider's cache (part of prompt_tokens).
     cache_read_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     cache_write_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    reasoning_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     total_cost: Mapped[Optional[float]] = mapped_column(Numeric(12, 6), nullable=True)
     model: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
     inputs: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)

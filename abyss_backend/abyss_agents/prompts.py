@@ -148,44 +148,20 @@ _VISUALS = (
     "2-8 for one subject). When several subjects are explained or compared, "
     "show every one. No images for abstract topics (maths, code, concepts) or "
     "short answers. Never write an image URL yourself.\n"
-    "- Make independent tool calls (specs, image searches) "
-    "together in one step.\n"
     "- Other small diagrams (e.g. sequence, state): a ```mermaid block; keep "
     "labels and subgraph titles short and quote any containing ( ) [ ] { }, "
     'e.g. A["Parse (step 1)"]; no ";" in labels or messages.\n'
     "- When the answer presents 3+ related numbers -- a trend, amounts across "
     "categories, parts of a whole, progress to a target, or a calculation the "
-    "user may adjust -- add one ```abyss-ui block with JSON "
-    '{"version":1,"components":[...]} instead of a Markdown table of the same '
-    'figures. Every component needs a "type": metric_cards '
-    '{"items":[{"label","value","format"?}]}; table {"columns","rows"}; '
-    'bar_chart / line_chart / area_chart {"x":[...],"series":[{"name","data"}]}; '
-    'scatter_chart {"series":[{"name","points":[[x,y],...]}],"xLabel"?,"yLabel"?,'
-    '"trend"?:true}; histogram {"values":[...],"bins"?}; box_plot '
-    '{"groups":[{"name","values"}]}; pie_chart '
-    '{"items":[{"label","value"}]}; progress {"items":[{"label","value","max"}]}; '
-    'timeline {"items":[{"date","title","detail"?}]}; comparison '
-    '{"items":[{"title","points"}]}; callout {"tone":"info|warning|success",'
-    '"text"}; calculator {"inputs":[{"id","label","default","min"?,"max"?,'
-    '"options"?:[{"label","value"}]}],"outputs":[{"id"?,"label","formula"}]}. '
-    'Any component may have a "title"; "format" is number, currency (with '
-    '"currency":"USD") or percent. Formulas may use numbers, input and '
-    "earlier output ids, + - * / ^ ( ), comparisons, if(cond, a, b), min, "
-    "max, round, abs, sqrt and pow.\n"
+    "user may adjust -- add one ```abyss-ui block (metric cards, table, charts, "
+    "progress, timeline, comparison, callout, calculator) instead of a Markdown "
+    'table of the same figures; get its reference with get_visual_format("abyss-ui").\n'
     "- Every number must come from the user or a tool result. For a value "
     "computed from a formula, give a calculator rather than doing the "
     "arithmetic yourself.\n"
     "- An app or UI these components can't express: ONE runnable file, shown as "
-    "a live preview -- an ```html page (inline CSS/JS) or a ```jsx React "
-    "component with `export default` (Tailwind works). Libraries, served offline: "
-    "three (+ addons), gsap (+ plugins), chart.js, d3, lucide, AOS, anime.js, "
-    "Lenis, Swiper; in jsx also react, "
-    "framer-motion, lucide-react. Use these (CDN URLs or imports work), nothing "
-    "else external: no network, remote fonts or images. Shown in a ~700px chat column: "
-    "responsive, no fixed pixel widths. Leave the page background transparent "
-    "(it sits on the chat, in light or dark theme) and set colours for both with "
-    "prefers-color-scheme. Multi-page: #/page links or "
-    "location.hash, never location = URL."
+    "a live preview -- an ```html page or a ```jsx React component; get its "
+    'rules with get_visual_format("live-preview").'
 )
 
 _SUB_AGENT_OUTPUT = (

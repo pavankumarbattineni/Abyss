@@ -34,6 +34,7 @@ import { agentService } from "@/services";
 import { AttachMenu } from "./attach-menu";
 import { MicHint } from "./mic-hint";
 import { ModelPicker } from "./model-picker";
+import { AnswerUsage } from "./answer-usage";
 import { CopyButton } from "./copy-button";
 import { FixRequestContext } from "./fix-request";
 import { MarkdownContent } from "./markdown-content";
@@ -664,6 +665,7 @@ function MessageMeta({ message }: { message: Message }) {
         text={isUser ? message.content : contentForCopy(message.content)}
       />
       {!isUser && <RelativeTime value={message.created_at} />}
+      {!isUser && message.usage && <AnswerUsage usage={message.usage} />}
     </div>
   );
 }

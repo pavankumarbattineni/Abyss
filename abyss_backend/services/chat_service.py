@@ -5,7 +5,7 @@ import logging
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 
 from langchain_core.language_models import BaseChatModel
@@ -44,14 +44,15 @@ from database.models import (
 from schemas.stream import ActiveStreamResponse, StreamStartResponse, ToolApprovalDecision, ToolApprovalGroup, ToolApprovalRequest
 from services.trace_sync import KIND_AGENT_TURN, KIND_THREAD_TITLE, RUN_NAMES, sync_after_run
 from utils.platform_llm import build_platform_llm, configured_default
-from utils.pricing import cache_usage, compute_cost_usd
+from utils.token_usage import PART_BACKGROUND, PART_MAIN, TokenCount, UsageLedger
 from utils.encryption import decrypt_value
 from abyss_agents.factory import build_agent
 from abyss_agents.history import SUMMARY_EVENT
 from abyss_agents.middleware import MODEL_ACTIVITY, ModelActivity
 from services.stream_projector import StreamProjector
-from utils.llm_providers import PROVIDERS, classify_llm_error
-from utils.reasoning_effort import DEFAULT_EFFORT, to_provider_effort
+from utils.llm_providers import PROVIDERS, background_model, classify_llm_error
+from utils.reasoning_effort import DEFAULT_EFFORT, specialist_effort, to_provider_effort
+from utils.reasoning_steps import normalize_reasoning
 from utils.structured_output import ask_structured
 from utils.thread_title import TITLE_SYSTEM_PROMPT, ThreadTitle, clean_title, fallback_title, title_request
 from utils.errors import NotFoundError
@@ -89,6 +90,14 @@ class LlmResolution:
     provider: str
     model: str
     llm_source: str  # LLM_SOURCE_DEFAULT | LLM_SOURCE_BYOK — see constants.py
+    # Specialists: the user's effort capped at Medium. Background work (summaries,
+    # visual repair): the provider's cheaper model. Both `llm` when they'd be the same.
+    specialist_llm: BaseChatModel
+    background_llm: BaseChatModel
+
+    def agent_models(self) -> dict:
+        """build_agent's model arguments."""
+        return {"specialist_llm": self.specialist_llm, "background_llm": self.background_llm}
 
 
 async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> LlmResolution:
@@ -131,8 +140,10 @@ async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> L
         provider, model, mode = row if row else (*configured_default(), REASONING_MODE_NONE)
         native = mode == REASONING_MODE_NATIVE
         llm = build_platform_llm(provider, model, native)  # fixed effort: users can't change it
+        # The free Default models are already the small ones, at a fixed effort.
         return LlmResolution(
             llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_DEFAULT,
+            specialist_llm=llm, background_llm=llm,
         )
 
     result = await session.execute(
@@ -159,9 +170,15 @@ async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> L
         raise ValueError(f"No {provider} API key configured — add one in Settings.")
 
     api_key = decrypt_value(credential.encrypted_api_key, purpose="llm")
-    llm = PROVIDERS[provider].build(model, api_key, native, effort)
+    build = PROVIDERS[provider].build
+    llm = build(model, api_key, native, effort)
+    sub_effort = to_provider_effort(provider, model, specialist_effort(user_effort))
+    small = background_model(provider, model)
     return LlmResolution(
         llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_BYOK,
+        specialist_llm=llm if sub_effort == effort else build(model, api_key, native, sub_effort),
+        # Background work needs no reasoning; on the user's own key like the rest.
+        background_llm=llm if small == model else build(small, api_key, False, None),
     )
 
 
@@ -212,59 +229,33 @@ async def _load_pending_interrupts(
 
     llm_resolution = await resolve_llm_for_agent(session, agent_record)
     checkpointer = get_checkpointer()
-    built = await build_agent(session, agent_record, llm_resolution.llm, checkpointer)
+    built = await build_agent(session, agent_record, llm_resolution.llm, checkpointer, **llm_resolution.agent_models())
     thread_config = {"configurable": {"thread_id": thread.id}}
     state_snapshot = await built.graph.aget_state(thread_config)
     return stream_record, thread, list(state_snapshot.interrupts)
 
 
-def _compute_cost_usd(
-    provider: str | None, model: str | None,
-    input_tokens: int, cache_read_tokens: int, output_tokens: int, cache_write_tokens: int = 0,
-) -> float | None:
-    """A run's cost from the bundled price table (utils/pricing.py); None when
-    it can't be determined. Tokens are recorded either way."""
-    cost = compute_cost_usd(provider, model, input_tokens, cache_read_tokens, output_tokens, cache_write_tokens)
-    if cost is None and provider and model and (input_tokens or output_tokens):
-        logger.warning("No price listed for %s/%s; cost left empty", provider, model)
-    return cost
-
-
-@dataclass
-class TitleUsage:
-    """Tokens the thread-title call(s) used, on the platform default model."""
-
-    input_tokens: int = 0
-    cache_read_tokens: int = 0
-    output_tokens: int = 0
-    cache_write_tokens: int = 0
-
-    def add(self, response) -> None:
-        usage = getattr(response, "usage_metadata", None) or {}
-        self.input_tokens += usage.get("input_tokens", 0) or 0
-        self.output_tokens += usage.get("output_tokens", 0) or 0
-        read, written = cache_usage(usage)
-        self.cache_read_tokens += read
-        self.cache_write_tokens += written
-
-    def cost_usd(self) -> float | None:
-        provider, model = configured_default()
-        return _compute_cost_usd(
-            provider, model, self.input_tokens, self.cache_read_tokens, self.output_tokens, self.cache_write_tokens,
-        )
-
-
-def _add_costs(*costs: float | None) -> float | None:
-    """Sum of the known costs; None only when none is known."""
-    known = [cost for cost in costs if cost is not None]
-    return round(sum(known), 6) if known else None
+def _answer_usage(record: StreamRecord) -> dict | None:
+    """An answer's usage summary from its run; None for a run without token counts.
+    A run from before the per-part breakdown counts as the main agent's."""
+    ledger = UsageLedger.from_json(record.usage_breakdown)
+    if record.usage_breakdown is None:
+        ledger.add(PART_MAIN, None, None, TokenCount(
+            input_tokens=record.input_tokens or 0, cache_read_tokens=record.cache_read_tokens or 0,
+            cache_write_tokens=record.cache_write_tokens or 0, output_tokens=record.output_tokens or 0,
+            reasoning_tokens=record.reasoning_tokens or 0,
+        ))
+    if not ledger.total():
+        return None
+    ledger.run_model = (record.llm_provider, record.llm_model)
+    return ledger.summary()
 
 
 async def _generate_thread_title(
     user_message: str,
     trace_meta: dict | None = None,
     trace_ids: list[str] | None = None,
-    usage: TitleUsage | None = None,
+    usage: UsageLedger | None = None,
 ) -> str | None:
     """A short, specific thread title for the opening message.
 
@@ -293,8 +284,8 @@ async def _generate_thread_title(
                 candidate = getattr(response, "text", None) or str(response.content)
             else:
                 candidate = parsed.title if parsed else ""
-            if usage is not None:
-                usage.add(response)
+            if usage is not None:  # background work, on the platform default model
+                usage.add(PART_BACKGROUND, *configured_default(), getattr(response, "usage_metadata", None) or {})
             title = clean_title(candidate)
             if title:
                 return title[:THREAD_TITLE_OUTPUT_MAX_CHARS]
@@ -313,7 +304,7 @@ async def _title_thread(
     opening_message: str,
     trace_meta: dict | None,
     trace_ids: list[str],
-    usage: TitleUsage,
+    usage: UsageLedger,
     on_title: Callable[[str], None],
 ) -> None:
     """Generate the thread's title and save it in a session of its own, then
@@ -649,9 +640,9 @@ async def _run_generation(
         llm_model_value: str | None = None
         llm_source_value: str | None = None
         # A new thread's title is generated alongside its first answer
-        # (_title_thread). Its tokens count on this run, priced at the platform
-        # default's rate, so Usage totals match Tracing (its own trace there).
-        title_usage = TitleUsage()
+        # (_title_thread). Its tokens count on this run (projector.usage, as
+        # background work at the platform default's rate), so Usage totals
+        # match Tracing (its own trace there).
         title_task: asyncio.Task | None = None
         stream_open = True  # the title's event is sent only while the stream is live
 
@@ -661,24 +652,15 @@ async def _run_generation(
 
         def usage_values() -> dict:
             return dict(
-                input_tokens=projector.input_tokens + title_usage.input_tokens,
-                cache_read_tokens=projector.cache_read_tokens + title_usage.cache_read_tokens,
-                cache_write_tokens=projector.cache_write_tokens + title_usage.cache_write_tokens,
-                output_tokens=projector.output_tokens + title_usage.output_tokens,
+                **asdict(projector.usage.total()),
+                usage_breakdown=projector.usage.to_json(),
                 llm_source=llm_source_value,
                 llm_provider=llm_provider_value,
                 llm_model=llm_model_value,
             )
 
         def run_cost_usd() -> float | None:
-            return _add_costs(
-                _compute_cost_usd(
-                    llm_provider_value, llm_model_value,
-                    projector.input_tokens, projector.cache_read_tokens, projector.output_tokens,
-                    projector.cache_write_tokens,
-                ),
-                title_usage.cost_usd() if title_usage.input_tokens or title_usage.output_tokens else None,
-            )
+            return projector.usage.cost_usd()
 
         run_state = _RunState(
             thread_id=thread_id, projector=projector, usage_values=usage_values,
@@ -704,13 +686,14 @@ async def _run_generation(
                 prior_result = await session.execute(
                     select(
                         StreamRecord.partial_content, StreamRecord.reasoning,
+                        StreamRecord.usage_breakdown,
                         StreamRecord.input_tokens, StreamRecord.cache_read_tokens, StreamRecord.output_tokens,
                         StreamRecord.cache_write_tokens,
                     )
                     .where(StreamRecord.id == stream_id)
                 )
-                (prior_partial, prior_reasoning_json, prior_input, prior_cache_read, prior_output,
-                 prior_cache_write) = prior_result.first()
+                (prior_partial, prior_reasoning_json, prior_breakdown, prior_input, prior_cache_read,
+                 prior_output, prior_cache_write) = prior_result.first()
                 if prior_partial:
                     projector.content_tokens.append(prior_partial)
                 if prior_reasoning_json:
@@ -719,10 +702,12 @@ async def _run_generation(
                     except Exception:
                         logger.warning("Stream %s: failed to parse prior reasoning JSON on resume", stream_id)
                 # Token usage is a true accumulator across the pause boundary too.
-                projector.input_tokens = prior_input or 0
-                projector.cache_read_tokens = prior_cache_read or 0
-                projector.output_tokens = prior_output or 0
-                projector.cache_write_tokens = prior_cache_write or 0
+                projector.usage = UsageLedger.from_json(prior_breakdown)
+                if prior_breakdown is None:  # paused before runs kept a breakdown: its totals
+                    projector.usage.add(PART_MAIN, None, None, TokenCount(
+                        input_tokens=prior_input or 0, cache_read_tokens=prior_cache_read or 0,
+                        output_tokens=prior_output or 0, cache_write_tokens=prior_cache_write or 0,
+                    ))
 
             agent_result = await session.execute(
                 select(Agent).where(Agent.id == agent_id, Agent.is_active == True)
@@ -750,7 +735,7 @@ async def _run_generation(
                     )
                     title_task = _start_title_task(
                         thread_id, opening.scalar_one_or_none() or user_message,
-                        trace_meta, trace_ids, title_usage, emit_title,
+                        trace_meta, trace_ids, projector.usage, emit_title,
                     )
 
             llm_resolution = await resolve_llm_for_agent(session, agent_record)
@@ -761,8 +746,12 @@ async def _run_generation(
             llm_provider_value = llm_resolution.provider
             llm_model_value = llm_resolution.model
             llm_source_value = llm_resolution.llm_source
+            # Calls that don't name their model are priced at the run's.
+            projector.usage.run_model = (llm_provider_value, llm_model_value)
             checkpointer = get_checkpointer()
-            built = await build_agent(session, agent_record, llm_resolution.llm, checkpointer)
+            built = await build_agent(
+                session, agent_record, llm_resolution.llm, checkpointer, **llm_resolution.agent_models(),
+            )
             graph = built.graph
             projector.sub_agent_names = built.sub_agent_names
 
@@ -887,7 +876,10 @@ async def _run_generation(
             # The title, started with the answer, is normally ready by now; its
             # event must come before "done" (SSE consumers stop on done).
             await _await_title(title_task)
-            projector._emit("done", {"message_id": assistant_msg.id, "total_chunks": projector.chunk_index})
+            projector._emit("done", {
+                "message_id": assistant_msg.id, "total_chunks": projector.chunk_index,
+                "usage": projector.usage.summary(),
+            })
 
             cost_usd = run_cost_usd()
             run_usage = usage_values()
@@ -1388,20 +1380,21 @@ class ChatService:
         )
         messages = msg_result.scalars().all()
 
-        # Build a map of assistant_message_id → reasoning for all stream records
-        # in this thread that have reasoning stored.
+        # Each answer's run: its reasoning steps and what it used.
         stream_result = await session.execute(
-            select(StreamRecord.assistant_message_id, StreamRecord.reasoning)
-            .where(
+            select(StreamRecord).where(
                 StreamRecord.thread_id == thread_id,
-                StreamRecord.reasoning.isnot(None),
+                StreamRecord.assistant_message_id.isnot(None),
             )
         )
         reasoning_map: dict[str, dict] = {}
-        for msg_id, raw in stream_result:
-            if msg_id:
-                from utils.reasoning_steps import normalize_reasoning
-                reasoning_map[msg_id] = normalize_reasoning(raw)
+        usage_map: dict[str, dict] = {}
+        for record in stream_result.scalars():
+            if record.reasoning:
+                reasoning_map[record.assistant_message_id] = normalize_reasoning(record.reasoning)
+            usage = _answer_usage(record)
+            if usage:
+                usage_map[record.assistant_message_id] = usage
 
         result = []
         for msg in messages:
@@ -1412,6 +1405,7 @@ class ChatService:
                 "content": msg.content,
                 "is_partial": msg.is_partial,
                 "reasoning": reasoning_map.get(msg.id) if msg.role == "assistant" else None,
+                "usage": usage_map.get(msg.id) if msg.role == "assistant" else None,
                 "created_at": msg.created_at,
             }
             result.append(entry)

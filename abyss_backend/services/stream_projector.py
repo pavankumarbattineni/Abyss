@@ -48,7 +48,7 @@ from abyss_agents.middleware import (
     seam_tail,
     unfinished_line,
 )
-from utils.pricing import cache_usage
+from utils.token_usage import PART_BACKGROUND, PART_MAIN, PART_SPECIALISTS, UsageLedger
 from utils.fake_tool_call import CallTextFilter
 from utils.tool_output import extract_tool_output
 
@@ -82,10 +82,7 @@ class StreamProjector:
         starting_chunk_index: int = 0,
         content_tokens: list[str] | None = None,
         reasoning_steps: list[dict] | None = None,
-        input_tokens: int = 0,
-        cache_read_tokens: int = 0,
-        output_tokens: int = 0,
-        cache_write_tokens: int = 0,
+        usage: UsageLedger | None = None,
     ) -> None:
         self._emit_chunk = emit
         self.sub_agent_names = frozenset(sub_agent_names)
@@ -93,10 +90,8 @@ class StreamProjector:
 
         self.content_tokens: list[str] = list(content_tokens or [])
         self.reasoning_steps: list[dict] = list(reasoning_steps or [])
-        self.input_tokens = input_tokens
-        self.cache_read_tokens = cache_read_tokens
-        self.cache_write_tokens = cache_write_tokens
-        self.output_tokens = output_tokens
+        # Every model call's tokens, by part and model (utils/token_usage.py).
+        self.usage = usage if usage is not None else UsageLedger()
 
         # Non-final (sub-agent) text, only to count toward flush cadence.
         self._side_tokens = 0
@@ -163,8 +158,11 @@ class StreamProjector:
         ns = md.get("langgraph_checkpoint_ns", "")
         label = md.get("lc_agent_name") or PARENT_AGENT_NAME
 
+        internal = kind.startswith("on_chat_model") and INTERNAL_TAG in (event.get("tags") or [])
+        if kind == "on_chat_model_end":
+            self._count_usage(event, md, node, label, internal)
         # Hidden middleware model calls (e.g. a visual block repair) never reach the chat.
-        if kind.startswith("on_chat_model") and INTERNAL_TAG in (event.get("tags") or []):
+        if internal:
             return
         if kind == "on_chain_start":
             self._on_chain_start(node, ns, label)
@@ -437,17 +435,23 @@ class StreamProjector:
         self.content_tokens.append(visible)
         self._emit("token", {"content": visible})
 
+    def _count_usage(self, event: dict, md: dict, node: str, label: str, internal: bool) -> None:
+        """Adds a model call's tokens to the run's usage, under its part: calls
+        outside an agent's own model step (summaries, visual repair) are
+        background work, a specialist's calls are the specialists'."""
+        message = (event.get("data") or {}).get("output")
+        usage = getattr(message, "usage_metadata", None)
+        if not usage:
+            return
+        if internal or node != "model":
+            part = PART_BACKGROUND
+        elif label in self.sub_agent_names:
+            part = PART_SPECIALISTS
+        else:
+            part = PART_MAIN
+        self.usage.add(part, md.get("ls_provider"), md.get("ls_model_name"), usage)
+
     def _on_model_end(self, event: dict) -> None:
-        message = event.get("data", {}).get("output")
-
-        usage = getattr(message, "usage_metadata", None) if message else None
-        if usage:
-            self.input_tokens += usage.get("input_tokens") or 0
-            self.output_tokens += usage.get("output_tokens") or 0
-            read, written = cache_usage(usage)
-            self.cache_read_tokens += read
-            self.cache_write_tokens += written
-
         run_id = event.get("run_id", "")
         if run_id in self._seam_filters:  # a one-line continuation: release what was held
             self._on_text(run_id, self._labels[run_id], self._seam_filters.pop(run_id).flush(), filtered=True)

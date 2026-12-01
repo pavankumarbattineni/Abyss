@@ -27,7 +27,7 @@ from sqlalchemy.dialects.postgresql import insert
 from database.models import Trace, TraceSpan, utcnow
 from database.session import async_session_maker
 from utils import langsmith_client as ls
-from utils.pricing import cache_usage
+from utils.token_usage import TokenCount
 
 logger = logging.getLogger(__name__)
 
@@ -180,10 +180,18 @@ def _cost(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float, Decimal)) else None
 
 
-def _cache_tokens(run: Any) -> dict:
-    """Prompt tokens a model call read from / wrote to the provider's cache."""
-    read, written = cache_usage({"input_token_details": getattr(run, "prompt_token_details", None) or {}})
-    return {"cache_read_tokens": read, "cache_write_tokens": written}
+def _token_details(run: Any) -> dict:
+    """A model call's prompt tokens read from / written to the provider's
+    cache, and its output tokens spent reasoning."""
+    count = TokenCount.from_usage({
+        "input_token_details": getattr(run, "prompt_token_details", None) or {},
+        "output_token_details": getattr(run, "completion_token_details", None) or {},
+    })
+    return {
+        "cache_read_tokens": count.cache_read_tokens,
+        "cache_write_tokens": count.cache_write_tokens,
+        "reasoning_tokens": count.reasoning_tokens,
+    }
 
 
 def build_spans(runs: list[Any]) -> list[dict]:
@@ -211,7 +219,7 @@ def build_spans(runs: list[Any]) -> list[dict]:
             "prompt_tokens": run.prompt_tokens or 0,
             "completion_tokens": run.completion_tokens or 0,
             "total_tokens": run.total_tokens or 0,
-            **_cache_tokens(run),
+            **_token_details(run),
             "total_cost": _cost(run.total_cost),
             "model": (_model(run) or None) if run.run_type == "llm" else None,
             "inputs": inputs,
@@ -276,6 +284,7 @@ def summarize(root: Any, spans: list[dict]) -> dict:
         "total_tokens": sum(s["total_tokens"] for s in llm),
         "cache_read_tokens": sum(s["cache_read_tokens"] for s in llm),
         "cache_write_tokens": sum(s["cache_write_tokens"] for s in llm),
+        "reasoning_tokens": sum(s["reasoning_tokens"] for s in llm),
         "total_cost": round(sum(costs), 6) if costs else _cost(root.total_cost),
         "span_count": len(spans),
         "llm_calls": len(llm),

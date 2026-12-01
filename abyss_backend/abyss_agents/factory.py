@@ -124,13 +124,20 @@ async def build_agent(
     agent_record: Agent,
     llm: BaseChatModel,
     checkpointer,
+    *,
+    specialist_llm: BaseChatModel | None = None,
+    background_llm: BaseChatModel | None = None,
 ) -> BuiltAgent:
     """Build and compile the parent agent graph for `agent_record`.
 
     Args:
         session: Active async database session (to load the active sub-agents).
         agent_record: The parent Agent ORM instance.
-        llm: The resolved chat model, used by the parent and every sub-agent.
+        llm: The resolved chat model, used by the parent agent.
+        specialist_llm: The model for sub-agents (the user's effort capped at
+            Medium, utils/reasoning_effort.py); `llm` by default.
+        background_llm: The model for background work -- conversation
+            summaries and visual repair; `llm` by default.
         checkpointer: LangGraph checkpointer for conversation persistence. Sub-
             agents inherit it from the parent run, so an approval pause inside
             a sub-agent checkpoints and resumes on the same thread.
@@ -138,6 +145,8 @@ async def build_agent(
     Returns:
         BuiltAgent with the compiled graph and the sub-agent tool names.
     """
+    specialist_llm = specialist_llm or llm
+    background_llm = background_llm or llm
     result = await session.execute(
         select(Agent).where(Agent.parent_id == agent_record.id, Agent.is_active == True)
     )
@@ -181,7 +190,7 @@ async def build_agent(
             user_id, str(sub.id), catalogs.get(str(sub.id), []), taken={t.name for t in child_tools}
         )
         child_agent = create_agent(
-            llm,
+            specialist_llm,
             [*child_tools, *child_skill_tools],
             system_prompt=build_sub_agent_prompt(sub.system_prompt, has_skills=bool(child_skill_tools)),
             middleware=[
@@ -193,7 +202,7 @@ async def build_agent(
                 RestartFailedReply(),
                 ModelCallLimitMiddleware(run_limit=_SUB_AGENT_MODEL_CALL_LIMIT),
                 CurrentTimeMiddleware(now),
-                ContextBudgetMiddleware(llm),
+                ContextBudgetMiddleware(specialist_llm),
                 ClaudeCacheMiddleware(),
             ],
             name=tool_name,
@@ -216,7 +225,7 @@ async def build_agent(
         ActOrAnswerGuard(),
         # Broken visual blocks in the finished answer are rewritten (outside the
         # continuation, so it sees the whole joined reply).
-        VisualRepairMiddleware(llm),
+        VisualRepairMiddleware(background_llm),
         # A reply cut off at the output limit is continued until complete.
         ContinueCutOffAnswer(constants.MAX_ANSWER_CONTINUATIONS),
         # A provider outage part-way through a reply: tried again, continuing what was shown.
@@ -224,7 +233,7 @@ async def build_agent(
         ModelCallLimitMiddleware(run_limit=MAX_AGENT_ITERATIONS),
         # History: summarize at turn start (sized to the selected model), then
         # send earlier turns as question + answer only (abyss_agents/history.py).
-        TurnStartSummarization(llm),
+        TurnStartSummarization(llm, summarizer=background_llm),
     ]
     if constants.TRIM_PAST_TURNS:
         middleware.append(PastTurnTrimMiddleware())
