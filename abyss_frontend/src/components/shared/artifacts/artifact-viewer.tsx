@@ -1,16 +1,19 @@
 "use client";
 
-import { type ReactElement, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CodeXml, Copy, Download, Eye, MessageSquare, RotateCcw, Trash2, X } from "lucide-react";
+import { ChevronDown, CodeXml, Copy, Download, Eye, MessagesSquare, Pencil, RotateCcw, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import {
   Button,
-  Dialog,
-  DialogContent,
-  DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   Input,
   Select,
   SelectContent,
@@ -24,7 +27,6 @@ import {
 import { ARTIFACT_TYPE_LABELS, artifactFile, artifactKeys, artifactLanguage, artifactPreviewKind, useArtifactViewer } from "@/lib/artifacts";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { parseServerDate } from "@/lib/server-date";
-import { cn } from "@/lib/utils";
 import { artifactService } from "@/services";
 import type { ArtifactDetail } from "@/types";
 import { downloadBlob } from "@/utils/download";
@@ -34,18 +36,31 @@ import { CodePreview } from "../code-preview";
 import { ConfirmDialog } from "../confirm-dialog";
 import { MarkdownContent } from "../markdown-content";
 
-/** The artifact viewer for the whole app: open whenever the URL names an artifact. */
+/**
+ * The artifact viewer for the whole app, open whenever the URL names an
+ * artifact: a panel over the page beside the sidebar, which stays usable.
+ * Escape closes it (not while a menu or the rename field has it).
+ */
 export function ArtifactViewerHost() {
   const viewer = useArtifactViewer();
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (viewer.artifactId) panel.current?.focus();
+  }, [viewer.artifactId]);
+  if (!viewer.artifactId) return null;
   return (
-    <Dialog open={!!viewer.artifactId} onOpenChange={(open) => !open && viewer.close()}>
-      <DialogContent
-        showCloseButton={false}
-        className="top-0 left-0 flex h-dvh w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none p-0 sm:max-w-none"
-      >
-        {viewer.artifactId && <ArtifactViewer key={viewer.artifactId} id={viewer.artifactId} version={viewer.version} />}
-      </DialogContent>
-    </Dialog>
+    <section
+      ref={panel}
+      tabIndex={-1}
+      aria-label="Artifact"
+      onKeyDown={(event) => {
+        // Only from inside the panel: a menu's Escape (rendered elsewhere) closes just the menu.
+        if (event.key === "Escape" && event.currentTarget.contains(event.target as Node)) viewer.close();
+      }}
+      className="absolute inset-0 z-30 flex flex-col bg-background outline-none"
+    >
+      <ArtifactViewer key={viewer.artifactId} id={viewer.artifactId} version={viewer.version} />
+    </section>
   );
 }
 
@@ -97,10 +112,18 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
     onError: () => toast.error("The artifact couldn't be deleted."),
   });
 
+  const startRename = () => detail && setRenaming(detail.title);
+  // Enter or leaving the field saves a changed name; Escape keeps the old one.
+  const saveName = () => {
+    const name = renaming?.trim();
+    if (name && name !== detail?.title && !rename.isPending) rename.mutate(name);
+    else setRenaming(null);
+  };
+
   if (detailQuery.isError) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 font-sans text-sm text-muted-foreground">
-        <DialogTitle className="text-base text-foreground">This artifact isn&apos;t available</DialogTitle>
+        <h2 className="text-base font-semibold text-foreground">This artifact isn&apos;t available</h2>
         It may have been deleted, with its conversation or agent.
         <Button variant="outline" size="sm" onClick={viewer.close}>
           Close
@@ -115,57 +138,105 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
 
   return (
     <>
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-3 py-2.5 font-sans sm:px-4">
+      <header className="flex items-center gap-2 border-b border-border px-3 py-2 font-sans sm:px-4">
         <Hint label="Close">
           <Button variant="ghost" size="icon-sm" onClick={viewer.close} aria-label="Close">
             <X className="size-4" />
           </Button>
         </Hint>
-        <div className="flex min-w-0 flex-1 flex-col">
+
+        {/* The name (double-click to rename) and, right after it, the menu of everything else. */}
+        <div className="flex min-w-0 flex-1 items-center gap-0.5">
           {renaming !== null ? (
             <form
+              className="min-w-0 flex-1"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (renaming.trim()) rename.mutate(renaming.trim());
+                saveName();
               }}
             >
               <Input
                 autoFocus
+                onFocus={(event) => event.currentTarget.select()}
                 value={renaming}
                 onChange={(event) => setRenaming(event.target.value)}
-                onBlur={() => setRenaming(null)}
+                onBlur={saveName}
                 onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setRenaming(null))}
-                aria-label="Artifact title"
+                aria-label="Artifact name"
                 maxLength={200}
-                className="h-8 max-w-md"
+                className="h-8 max-w-md text-base font-semibold"
               />
             </form>
           ) : (
-            <Hint label="Rename">
-              <DialogTitle asChild>
-                <button
-                  type="button"
-                  onClick={() => detail && setRenaming(detail.title)}
-                  className="max-w-full truncate rounded text-left text-base font-semibold text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  {detail?.title ?? "Loading…"}
-                </button>
-              </DialogTitle>
+            <Hint label="Double-click to rename">
+              <h2
+                onDoubleClick={startRename}
+                className="min-w-0 cursor-default truncate rounded px-1 text-base font-semibold text-foreground select-none"
+              >
+                {detail?.title ?? "Loading…"}
+              </h2>
             </Hint>
           )}
-          {detail && (
-            <span className="truncate text-xs text-muted-foreground">
-              {ARTIFACT_TYPE_LABELS[detail.type]} · updated {formatRelativeTime(parseServerDate(detail.updated_at), new Date())}
-            </span>
+          {detail && renaming === null && (
+            <DropdownMenu>
+              <Hint label="Options">
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon-sm" aria-label="Options" className="shrink-0 data-[state=open]:bg-surface-hover">
+                    <ChevronDown className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+              </Hint>
+              <DropdownMenuContent align="start" className="w-60">
+                <DropdownMenuLabel>
+                  {ARTIFACT_TYPE_LABELS[detail.type]} · updated {formatRelativeTime(parseServerDate(detail.updated_at), new Date())}
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => setMode(mode === "preview" ? "code" : "preview")}>
+                  {mode === "preview" ? <CodeXml /> : <Eye />}
+                  {mode === "preview" ? "View code" : "View preview"}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!content}
+                  onSelect={() => content && copyText(content.content, detail.type === "markdown" ? "Document" : "Code")}
+                >
+                  <Copy /> Copy
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!content}
+                  onSelect={() => {
+                    if (!content) return;
+                    const file = artifactFile(detail.title, detail.type, content.content);
+                    downloadBlob(file.blob, file.name);
+                  }}
+                >
+                  <Download /> Download
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={startRename}>
+                  <Pencil /> Rename
+                </DropdownMenuItem>
+                {!isCurrent && shown !== null && (
+                  <DropdownMenuItem disabled={restore.isPending} onSelect={() => restore.mutate(shown)}>
+                    <RotateCcw /> Restore version {shown}
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onSelect={() => setConfirmDelete(true)}>
+                  <Trash2 /> Delete
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
         </div>
 
         {detail && shown !== null && (
           <Select value={String(shown)} onValueChange={(value) => viewer.showVersion(Number(value))}>
-            <SelectTrigger className="h-8 w-auto min-w-28 max-w-64 text-xs" aria-label="Version">
-              <SelectValue />
+            <SelectTrigger className="h-8 w-auto shrink-0 text-xs" aria-label="Version">
+              <SelectValue>
+                v{shown}
+                {isCurrent ? " (current)" : ""}
+              </SelectValue>
             </SelectTrigger>
-            <SelectContent align="end">
+            <SelectContent align="end" className="max-w-80">
               {detail.versions.map((v) => (
                 <SelectItem key={v.version} value={String(v.version)} className="text-xs">
                   v{v.version}
@@ -176,74 +247,15 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
             </SelectContent>
           </Select>
         )}
-
-        <div className="flex rounded-lg border border-border p-0.5" role="group" aria-label="View">
-          {(["preview", "code"] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              onClick={() => setMode(value)}
-              aria-pressed={mode === value}
-              className={cn(
-                "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                mode === value && "bg-muted text-foreground",
-              )}
-            >
-              {value === "preview" ? <Eye className="size-3.5" /> : <CodeXml className="size-3.5" />}
-              {value === "preview" ? "Preview" : "Code"}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-1">
-          {detail && !isCurrent && shown !== null && (
-            <Hint label="Make this version the current one (saved as a new version)">
-              <Button variant="outline" size="sm" onClick={() => restore.mutate(shown)} disabled={restore.isPending}>
-                <RotateCcw className="size-3.5" /> Restore
-              </Button>
-            </Hint>
-          )}
-          <Hint label="Copy">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Copy"
-              disabled={!content}
-              onClick={() => content && copyText(content.content, detail?.type === "markdown" ? "Document" : "Code")}
-            >
-              <Copy className="size-4" />
+        {detail && (
+          <Hint label="Open the chat">
+            <Button variant="ghost" size="icon-sm" aria-label="Open the chat" className="shrink-0" asChild>
+              <Link href={`/agents/${detail.agent_id}/threads/${detail.thread_id}`}>
+                <MessagesSquare className="size-4" />
+              </Link>
             </Button>
           </Hint>
-          <Hint label="Download">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Download"
-              disabled={!content || !detail}
-              onClick={() => {
-                if (!content || !detail) return;
-                const file = artifactFile(detail.title, detail.type, content.content);
-                downloadBlob(file.blob, file.name);
-              }}
-            >
-              <Download className="size-4" />
-            </Button>
-          </Hint>
-          {detail && (
-            <Hint label="Open the conversation it was made in">
-              <Button variant="ghost" size="icon-sm" aria-label="Open conversation" asChild>
-                <Link href={`/agents/${detail.agent_id}/threads/${detail.thread_id}`}>
-                  <MessageSquare className="size-4" />
-                </Link>
-              </Button>
-            </Hint>
-          )}
-          <Hint label="Delete the artifact and all its versions">
-            <Button variant="ghost" size="icon-sm" aria-label="Delete" onClick={() => setConfirmDelete(true)}>
-              <Trash2 className="size-4" />
-            </Button>
-          </Hint>
-        </div>
+        )}
       </header>
 
       <div className="min-h-0 flex-1 overflow-hidden">

@@ -38,9 +38,9 @@ export const artifactKeys = {
 };
 
 /**
- * The full-screen artifact viewer, opened from any card through the URL
- * (?artifact=<id>&v=<version>): it opens over the current page without
- * leaving it, Back closes it, and the link opens it directly.
+ * The artifact viewer, opened from any card through the URL
+ * (?artifact=<id>&v=<version>): it opens over the current page, beside the
+ * sidebar, without leaving it; Back closes it, and the link opens it directly.
  */
 export function useArtifactViewer() {
   const [state, setState] = useQueryStates({ artifact: parseAsString, v: parseAsInteger });
