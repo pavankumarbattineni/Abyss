@@ -504,3 +504,31 @@ def test_a_reply_that_stops_inside_an_open_block_is_unfinished():
     assert stopped_unfinished(AIMessage(gallery))  # stopped right after the JSON, fence never closed
     assert not stopped_unfinished(AIMessage(gallery + "\n```\nThe story ..."))
     assert not stopped_unfinished(AIMessage("A plain, finished answer."))
+
+
+def test_claude_thinking_after_a_shortened_message_is_left_out():
+    # Claude binds a thinking block to everything before it: once a tool result
+    # is shortened, the later thinking would be rejected, so it goes. Thinking
+    # before the change stays, and OpenAI's reasoning items are never touched.
+    def thought(name, *, kind="thinking", call_id):
+        return AIMessage(
+            [{"type": kind, "thinking": "plan", "signature": "sig"}, {"type": "text", "text": "next"}],
+            tool_calls=[{"name": name, "args": {}, "id": call_id}],
+        )
+
+    before = thought("search", call_id="c1")
+    after = thought("fetch", call_id="c2")
+    openai_after = thought("open", kind="reasoning", call_id="c3")
+    messages = [
+        HumanMessage("find it"),
+        before, ToolMessage("row\n" * 300_000, tool_call_id="c1"),
+        after, ToolMessage("ok", tool_call_id="c2"),
+        openai_after, ToolMessage("ok", tool_call_id="c3"),
+    ]
+    result = fit_to_budget(messages, 20_000)
+    assert result[1] is before  # before the change: untouched
+    assert [b["type"] for b in result[3].content] == ["text"] and result[3].tool_calls == after.tool_calls
+    assert result[5] is openai_after
+    # Nothing changed: nothing is removed.
+    small = [HumanMessage("q"), before, ToolMessage("ok", tool_call_id="c1")]
+    assert fit_to_budget(small, 20_000) is small
