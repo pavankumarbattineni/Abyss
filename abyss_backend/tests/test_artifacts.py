@@ -9,6 +9,7 @@ from langchain_core.messages import ToolMessage
 from abyss_agents.artifacts import build_artifact_tools, thread_artifacts_note
 from abyss_agents.prompts import build_parent_prompt
 from abyss_agents.tool_display import ARTIFACT, is_artifact_step, shown_input
+from abyss_agents.visual_specs import spec_for
 from services.artifact_service import ArtifactError, Edit, apply_edits, numbered
 from services.stream_projector import StreamProjector
 
@@ -84,6 +85,11 @@ def test_the_prompt_says_when_to_use_artifacts_and_lists_this_threads():
     assert note == '## Artifacts in this conversation\n- a1: "Pricing page" (html, version 3)'
     assert thread_artifacts_note([]) == ""
     prompt = build_parent_prompt("Role.", [], thread_artifacts=note)
-    assert "## Artifacts\n" in prompt and "write_artifact" in prompt and "edit_artifact" in prompt
+    assert "## Artifacts\n" in prompt and "write_artifact" in prompt
+    # How to build one well is the central guide, fetched before writing or changing one.
+    assert 'get_visual_format("artifact")' in prompt and "edit_artifact" not in prompt
+    guide = spec_for("artifact")
+    assert "Before saving, check it" in guide and "edit_artifact" in guide
+    assert spec_for("live-preview") in guide  # the rules pages run under come with it
     assert prompt.endswith(note)  # last: it changes when an artifact is written
     assert "Artifacts in this conversation" not in build_parent_prompt("Role.", [])

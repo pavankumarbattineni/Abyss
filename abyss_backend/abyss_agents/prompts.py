@@ -160,8 +160,7 @@ _VISUALS = (
     "computed from a formula, give a calculator rather than doing the "
     "arithmetic yourself.\n"
     "- An app or UI these components can't express: an artifact (below), an "
-    "html page or a react component; get its rules with "
-    'get_visual_format("live-preview").'
+    "html page or a react component."
 )
 
 # Pages, components and documents the user keeps and refines (abyss_agents/artifacts.py).
@@ -173,10 +172,7 @@ _ARTIFACTS = (
     "its code or text in the answer -- the answer says in a sentence or two "
     "what you made or changed. Diagrams, visual blocks, abyss-ui blocks, "
     "explanations and short code snippets stay in the answer as before.\n"
-    "- To change an artifact, read_artifact, then edit_artifact with exact "
-    "replacements of only what must change; replace it whole only for a "
-    "redesign. If an edit is rejected, read again and retry.\n"
-    "- A long page: write its first part, then add the rest with mode append."
+    '- Before writing or changing one, get the guide: get_visual_format("artifact").'
 )
 
 _SUB_AGENT_OUTPUT = (

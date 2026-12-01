@@ -32,7 +32,7 @@ def get_visual_format(name: str) -> str:
 get_visual_format.description = (
     f"Get the spec for drawing a visual format ({catalog()}); several at once as "
     '"plot, image". Call it before writing a ```visual block. Also gives the '
-    f"guide for {' and '.join(GUIDES)} blocks."
+    f"guides: {', '.join(GUIDES)}."
 )
 
 

@@ -60,7 +60,7 @@ def test_a_response_may_come_before_further_tool_calls():
 
 def test_live_previews_blend_into_the_chat():
     # The live-preview rules are fetched on demand (get_visual_format), not in the prompt.
-    assert 'get_visual_format("live-preview")' in build_parent_prompt("Role.", [])
+    assert 'get_visual_format("artifact")' in build_parent_prompt("Role.", [])
     guide = spec_for("html")
     assert guide == spec_for("jsx") == spec_for("live-preview")
     assert "page background transparent" in guide and "prefers-color-scheme" in guide
