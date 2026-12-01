@@ -254,7 +254,10 @@ async def _load_pending_interrupts(
 
     llm_resolution = await resolve_llm_for_agent(session, agent_record)
     checkpointer = get_checkpointer()
-    built = await build_agent(session, agent_record, llm_resolution.llm, checkpointer, **llm_resolution.agent_models())
+    built = await build_agent(
+        session, agent_record, llm_resolution.llm, checkpointer,
+        **llm_resolution.agent_models(), thread_id=stream_record.thread_id,
+    )
     thread_config = {"configurable": {"thread_id": thread.id}}
     state_snapshot = await built.graph.aget_state(thread_config)
     return stream_record, thread, list(state_snapshot.interrupts)
@@ -761,7 +764,8 @@ async def _run_generation(
             projector.usage.run_model = (llm_provider_value, llm_model_value)
             checkpointer = get_checkpointer()
             built = await build_agent(
-                session, agent_record, llm_resolution.llm, checkpointer, **llm_resolution.agent_models(),
+                session, agent_record, llm_resolution.llm, checkpointer,
+                **llm_resolution.agent_models(), thread_id=thread_id,
             )
             graph = built.graph
             projector.sub_agent_names = built.sub_agent_names

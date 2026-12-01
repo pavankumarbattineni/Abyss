@@ -376,3 +376,13 @@ STARTER_AGENT_SUB_AGENTS: tuple[dict, ...] = (
         ),
     },
 )
+
+# Artifacts (abyss_agents/artifacts.py, services/artifact_service.py): pages,
+# React components and documents the agent writes once and then edits in place.
+# Types the chat can show; the size limit matches what a live preview runs
+# (abyss_frontend/src/lib/code-preview.ts MAX_PREVIEW_CHARS); older versions
+# beyond the cap are pruned, the first and latest always kept.
+ARTIFACT_TYPES = ("html", "react", "markdown")
+ARTIFACT_TITLE_MAX_LENGTH = 200
+ARTIFACT_MAX_CHARS = 400_000
+ARTIFACT_MAX_VERSIONS = 50
