@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { format } from "date-fns";
 import { Plus } from "lucide-react";
 
 import { PageHeader } from "@/components/shared/page-header";
+import { SearchInput } from "@/components/shared/search-input";
 import { Button, Card, DataTable } from "@/components/ui";
 import { SKILL_LIMITS } from "@/lib/skill-limits";
 import { parseServerDate } from "@/lib/server-date";
@@ -68,6 +69,16 @@ export const SkillsPage = () => {
   // undefined = closed, null = new skill, Skill = editing that skill.
   const [editing, setEditing] = useState<Skill | null | undefined>(undefined);
   const atLimit = skills.length >= SKILL_LIMITS.perUser;
+  // Search by name or description, as the agent builder's skill picker does.
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const shown = useMemo(
+    () =>
+      query
+        ? skills.filter((skill) => skill.name.toLowerCase().includes(query) || skill.description.toLowerCase().includes(query))
+        : skills,
+    [skills, query],
+  );
 
   return (
     <div className="flex flex-col gap-5 p-6">
@@ -89,19 +100,24 @@ export const SkillsPage = () => {
 
       <Card className="overflow-hidden p-0" suppressHydrationWarning>
         {!isLoading && (
-          <div className="border-b border-border px-6 py-4 text-sm text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-3 text-sm text-muted-foreground">
             {skills.length} of {SKILL_LIMITS.perUser} skills
+            {skills.length > 0 && (
+              <SearchInput value={search} onChange={setSearch} label="Search skills" className="w-full sm:w-64" />
+            )}
           </div>
         )}
         <DataTable
           columns={buildColumns(setEditing)}
-          data={skills}
+          data={shown}
           isLoading={isLoading}
           onRowClick={setEditing}
           emptyMessage={
             isError
               ? "Failed to load skills."
-              : "No skills yet. Create one here, then add it to any agent in Agent Studio."
+              : query
+                ? "No skills match your search."
+                : "No skills yet. Create one here, then add it to any agent in Agent Studio."
           }
         />
       </Card>
