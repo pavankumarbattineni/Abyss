@@ -42,6 +42,7 @@ from abyss_agents.middleware import (
     CALL_START_EVENT,
     CONTINUE_EVENT,
     RESUME_EVENT,
+    RETRY_EVENT,
     SeamFilter,
     in_open_code_block,
     resolve_resume,
@@ -66,6 +67,19 @@ def _background(event: dict) -> dict:
     (abyss_agents/tool_display.py) -- the chat then lists no step for the call; {} otherwise."""
     status = background_status(event.get("metadata"))
     return {"background": status} if status else {}
+
+
+def retry_notice(data: dict) -> str:
+    """What the chat says while a failed model call of the answer is tried
+    again (abyss_agents/middleware.py RestartFailedReply)."""
+    if data.get("fallback"):
+        return f"The model is unavailable right now. Continuing with {data['fallback']}."
+    waiting = f"Trying again in {data.get('seconds', 0)}s…"
+    if data.get("code") == "rate_limited":
+        return f"The model provider is rate limiting requests. {waiting}"
+    if data.get("code") == "provider_timeout":
+        return f"The model is taking too long to respond. {waiting}"
+    return f"The model provider is busy. {waiting}"
 
 
 def _is_top_level(checkpoint_ns: str) -> bool:
@@ -178,6 +192,8 @@ class StreamProjector:
             self._on_chain_end(event, node, label)
         elif kind == "on_custom_event" and event.get("name") == CALL_START_EVENT:
             self._call_start[label] = len(self.content_tokens)
+        elif kind == "on_custom_event" and event.get("name") == RETRY_EVENT:
+            self._emit("notice", {"text": retry_notice(event.get("data") or {})})
         elif kind == "on_custom_event" and event.get("name") == RESUME_EVENT:
             self._on_resume(label, str((event.get("data") or {}).get("request_id") or ""))
         elif kind == "on_custom_event" and event.get("name") == REPAIR_EVENT:

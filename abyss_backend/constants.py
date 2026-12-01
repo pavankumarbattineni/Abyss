@@ -127,6 +127,14 @@ ORPHANED_STREAM_SECONDS = 120
 # happens before the call returns — see ModelRetryMiddleware in abyss_agents/factory.py.
 LLM_CALL_MAX_RETRIES = 2
 LLM_CALL_RETRY_BACKOFF_SECONDS = 1.0
+# A model call that fails with a passing provider error (outage, overload,
+# timeout, rate limit) is tried again up to this many times
+# (abyss_agents/middleware.py RestartFailedReply), waiting as long as the
+# provider asks (Retry-After), else with exponential backoff and jitter from
+# the base -- never longer than the cap per wait.
+LLM_RESTART_ATTEMPTS = 3
+LLM_RESTART_BASE_SECONDS = 3.0
+LLM_RESTART_MAX_WAIT_SECONDS = 30.0
 
 # Thread / Chat
 

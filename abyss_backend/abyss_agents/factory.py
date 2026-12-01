@@ -33,6 +33,7 @@ from abyss_agents.middleware import (
     ActOrAnswerGuard,
     ContinueCutOffAnswer,
     RestartFailedReply,
+    StopOnRefusal,
     TRANSIENT_LLM_EXCEPTIONS,
     SubAgentCallLimitMiddleware,
     ToolApprovalMiddleware,
@@ -127,6 +128,7 @@ async def build_agent(
     *,
     specialist_llm: BaseChatModel | None = None,
     background_llm: BaseChatModel | None = None,
+    fallback: tuple[BaseChatModel, str] | None = None,
 ) -> BuiltAgent:
     """Build and compile the parent agent graph for `agent_record`.
 
@@ -138,6 +140,8 @@ async def build_agent(
             Medium, utils/reasoning_effort.py); `llm` by default.
         background_llm: The model for background work -- conversation
             summaries and visual repair; `llm` by default.
+        fallback: (model, its name) to answer with when the provider stays
+            down after the retries (the free Default models only); None: no switch.
         checkpointer: LangGraph checkpointer for conversation persistence. Sub-
             agents inherit it from the parent run, so an approval pause inside
             a sub-agent checkpoints and resumes on the same thread.
@@ -199,7 +203,8 @@ async def build_agent(
                 _model_retry(),
                 ActOrAnswerGuard(),
                 ContinueCutOffAnswer(constants.MAX_ANSWER_CONTINUATIONS),
-                RestartFailedReply(),
+                RestartFailedReply(fallback=fallback),
+                StopOnRefusal(),
                 ModelCallLimitMiddleware(run_limit=_SUB_AGENT_MODEL_CALL_LIMIT),
                 CurrentTimeMiddleware(now),
                 ContextBudgetMiddleware(specialist_llm),
@@ -229,7 +234,9 @@ async def build_agent(
         # A reply cut off at the output limit is continued until complete.
         ContinueCutOffAnswer(constants.MAX_ANSWER_CONTINUATIONS),
         # A provider outage part-way through a reply: tried again, continuing what was shown.
-        RestartFailedReply(visible=True),
+        RestartFailedReply(visible=True, fallback=fallback),
+        # A reply stopped for safety reasons ends with a notice, never retried or continued.
+        StopOnRefusal(),
         ModelCallLimitMiddleware(run_limit=MAX_AGENT_ITERATIONS),
         # History: summarize at turn start (sized to the selected model), then
         # send earlier turns as question + answer only (abyss_agents/history.py).

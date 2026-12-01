@@ -202,10 +202,29 @@ class ModelStalled(Exception):
     (abyss_agents/middleware.py RestartFailedReply gives up on it)."""
 
 
+class ModelRefused(Exception):
+    """The model stopped its reply for safety reasons (Claude's "refusal", a
+    content filter, Gemini's SAFETY): never retried or continued
+    (abyss_agents/middleware.py StopOnRefusal)."""
+
+
+# A 429 that is a used-up quota or billing limit, not a per-minute rate limit:
+# waiting won't help (OpenAI "insufficient_quota"; Gemini's per-day quotas).
+_QUOTA_TEXT = re.compile(r"insufficient_quota|per ?day|billing|credit balance", re.IGNORECASE)
+
+
+def _rate_or_quota(name: str, exc: BaseException) -> tuple[str, str]:
+    if _QUOTA_TEXT.search(f"{getattr(exc, 'code', '')} {exc}"):
+        return "quota_exceeded", f"Your {name} quota or credit is used up. Check your plan and billing."
+    return "rate_limited", f"{name} is rate limiting requests right now. Wait a moment and try again."
+
+
 def _classify_one(exc: BaseException) -> tuple[str, str] | tuple[None, None]:
     """Classify a single exception (no cause chain); see classify_llm_error."""
     if isinstance(exc, ModelStalled):
         return "provider_timeout", "The model stopped responding. Please try again in a minute, or pick another model."
+    if isinstance(exc, ModelRefused):
+        return "model_refused", "The model declined to continue this request."
     import anthropic
     import httpx
     import openai
@@ -217,7 +236,7 @@ def _classify_one(exc: BaseException) -> tuple[str, str] | tuple[None, None]:
         if isinstance(exc, sdk.PermissionDeniedError):
             return "permission_denied", f"Your {name} API key doesn't have access to this model."
         if isinstance(exc, sdk.RateLimitError):
-            return "rate_limited", f"{name} rate limit or quota exceeded. Wait a moment and try again, or check your plan/billing."
+            return _rate_or_quota(name, exc)
         if isinstance(exc, sdk.NotFoundError):
             return "model_not_found", f"{name} doesn't recognise this agent's model. Pick another model for the agent."
         if isinstance(exc, sdk.APITimeoutError):
@@ -230,12 +249,14 @@ def _classify_one(exc: BaseException) -> tuple[str, str] | tuple[None, None]:
         return "provider_unavailable", "Anthropic is overloaded right now. Please try again shortly."
     if isinstance(exc, anthropic.RequestTooLargeError):
         return "request_too_large", "This conversation is too long for the model. Start a new thread to continue."
+    if isinstance(exc, anthropic.BadRequestError) and _QUOTA_TEXT.search(str(exc)):
+        return _rate_or_quota("Anthropic", exc)  # "Your credit balance is too low"
 
     if isinstance(exc, ClientError):
         if exc.code in (401, 403):
             return "invalid_api_key", "Your Google Gemini API key was rejected or lacks access to this model."
         if exc.code == 429:
-            return "rate_limited", "Google Gemini rate limit or quota exceeded. Wait a moment and try again, or check your plan/billing."
+            return _rate_or_quota("Google Gemini", exc)
         if exc.code == 404:
             return "model_not_found", "Google Gemini doesn't recognise this agent's model. Pick another model for the agent."
     if isinstance(exc, ServerError):
