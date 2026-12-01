@@ -66,7 +66,7 @@ export function AnswerTimeline({ content, trace, isStreaming, agentNames = {} }:
     <div className="flex min-w-0 flex-col">
       {parts.map((part, index) => {
         const isLast = index === parts.length - 1;
-        if (part.kind === "artifact") return <ArtifactPart key={part.item.id} item={part.item} />;
+        if (part.kind === "artifact") return <ArtifactPart key={part.item.id} item={part.item} live={isStreaming} />;
         return part.kind === "text" ? (
           <MarkdownContent key={`text-${index}`} content={part.text} isStreaming={isStreaming && isLast} />
         ) : (
@@ -88,11 +88,17 @@ export function AnswerTimeline({ content, trace, isStreaming, agentNames = {} }:
   );
 }
 
-/** An artifact the agent wrote or changed at this point: its card (lib/reasoning artifactCard). */
-function ArtifactPart({ item }: { item: Extract<TimelineItem, { kind: "tool_call" }> }) {
+/**
+ * An artifact the agent wrote or changed at this point: its card (lib/reasoning
+ * artifactCard). Until the answer ends it stays "Writing…": the agent may still
+ * add to it (a page built in parts) or fix it, and a half-written page would
+ * open as a broken preview.
+ */
+function ArtifactPart({ item, live }: { item: Extract<TimelineItem, { kind: "tool_call" }>; live: boolean }) {
   const card = artifactCard(item);
   if (!card) return null;
   if (card.status === "writing") return <ArtifactWritingCard title={card.title} chars={card.chars} />;
+  if (live) return <ArtifactWritingCard title={card.ref.title} chars={0} />;
   const { ref } = card;
   return (
     <ArtifactCard id={ref.artifact_id} title={ref.title} type={ref.type} version={ref.version} note={ref.note} layout="inline" />
