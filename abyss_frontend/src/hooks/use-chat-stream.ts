@@ -193,6 +193,9 @@ export function useChatStream({
         } else {
           setStreamIdParam(null);
         }
+        // "done" comes once the answer is saved: the saved copy (with its steps and
+        // artifact cards) replaces the local one, so it keeps them once it's no longer last.
+        void queryClient.invalidateQueries({ queryKey: ["thread-messages", resolvedThreadId] });
       } else if (event.type === "error") {
         // The run failed (e.g. the model provider was unreachable): keep any partial
         // answer and show the backend's friendly notice in the conversation itself --

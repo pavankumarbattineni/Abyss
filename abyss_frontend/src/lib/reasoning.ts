@@ -185,7 +185,15 @@ export function answerParts(content: string, timeline: TimelineItem[]): AnswerPa
   const parts: AnswerPart[] = [];
   let cursor = 0;
   let lastAt = 0;
+  // An artifact changed more than once in the answer shows one card, its latest version.
+  const latestWrite = new Map<string, TimelineItem>();
   for (const item of timeline) {
+    const card = item.kind === "tool_call" ? artifactCard(item) : null;
+    if (card?.status === "saved") latestWrite.set(card.ref.artifact_id, item);
+  }
+  for (const item of timeline) {
+    const card = item.kind === "tool_call" ? artifactCard(item) : null;
+    if (card?.status === "saved" && latestWrite.get(card.ref.artifact_id) !== item) continue;
     const at = outsideCodeBlock(content, Math.min(Math.max(item.at ?? lastAt, lastAt), content.length));
     lastAt = at;
     if (at > cursor) {
@@ -194,7 +202,7 @@ export function answerParts(content: string, timeline: TimelineItem[]): AnswerPa
       if (text.trim()) parts.push({ kind: "text", text });
     }
     const last = parts.at(-1);
-    if (item.kind === "tool_call" && artifactCard(item)) parts.push({ kind: "artifact", item });
+    if (card && item.kind === "tool_call") parts.push({ kind: "artifact", item });
     else if (last?.kind === "activity") last.items.push(item);
     else parts.push({ kind: "activity", items: [item] });
   }
