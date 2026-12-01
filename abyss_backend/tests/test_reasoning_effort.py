@@ -6,7 +6,8 @@ from pydantic import ValidationError
 
 from schemas.auth import UpdateSettingsRequest
 from utils.llm_providers import _build_google, _build_openai
-from utils.reasoning_effort import supports_effort, to_provider_effort
+from utils.llm_providers import background_model
+from utils.reasoning_effort import specialist_effort, supports_effort, to_provider_effort
 
 
 def test_low_is_the_models_lowest_level_never_none():
@@ -68,3 +69,18 @@ def test_settings_accept_only_the_three_efforts():
             UpdateSettingsRequest(reasoning_effort=bad)
     with pytest.raises(ValidationError):
         UpdateSettingsRequest()
+
+
+def test_specialists_follow_the_users_effort_up_to_medium():
+    # Main agent -> specialists: Low -> Low, Medium -> Medium, High -> Medium.
+    assert [specialist_effort(e) for e in ("low", "medium", "high")] == ["low", "medium", "medium"]
+    assert specialist_effort("unknown") == "medium"  # the default
+
+
+def test_background_work_moves_to_the_providers_small_model_only_when_cheaper():
+    assert background_model("anthropic", "claude-opus-5-5") == "claude-haiku-5-5"
+    assert background_model("openai", "gpt-6-astra") == "gpt-6-luna"
+    assert background_model("google", "gemini-3.1-pro-preview") == "gemini-3.5-flash-lite"
+    # Already the small model, or a price we can't compare: the selected model stays.
+    assert background_model("anthropic", "claude-haiku-5-5") == "claude-haiku-5-5"
+    assert background_model("openai", "unknown-model") == "unknown-model"

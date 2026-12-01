@@ -50,8 +50,8 @@ from abyss_agents.factory import build_agent
 from abyss_agents.history import SUMMARY_EVENT
 from abyss_agents.middleware import MODEL_ACTIVITY, ModelActivity
 from services.stream_projector import StreamProjector
-from utils.llm_providers import PROVIDERS, classify_llm_error
-from utils.reasoning_effort import DEFAULT_EFFORT, to_provider_effort
+from utils.llm_providers import PROVIDERS, background_model, classify_llm_error
+from utils.reasoning_effort import DEFAULT_EFFORT, specialist_effort, to_provider_effort
 from utils.reasoning_steps import normalize_reasoning
 from utils.structured_output import ask_structured
 from utils.thread_title import TITLE_SYSTEM_PROMPT, ThreadTitle, clean_title, fallback_title, title_request
@@ -90,6 +90,14 @@ class LlmResolution:
     provider: str
     model: str
     llm_source: str  # LLM_SOURCE_DEFAULT | LLM_SOURCE_BYOK — see constants.py
+    # Specialists: the user's effort capped at Medium. Background work (summaries,
+    # visual repair): the provider's cheaper model. Both `llm` when they'd be the same.
+    specialist_llm: BaseChatModel
+    background_llm: BaseChatModel
+
+    def agent_models(self) -> dict:
+        """build_agent's model arguments."""
+        return {"specialist_llm": self.specialist_llm, "background_llm": self.background_llm}
 
 
 async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> LlmResolution:
@@ -132,8 +140,10 @@ async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> L
         provider, model, mode = row if row else (*configured_default(), REASONING_MODE_NONE)
         native = mode == REASONING_MODE_NATIVE
         llm = build_platform_llm(provider, model, native)  # fixed effort: users can't change it
+        # The free Default models are already the small ones, at a fixed effort.
         return LlmResolution(
             llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_DEFAULT,
+            specialist_llm=llm, background_llm=llm,
         )
 
     result = await session.execute(
@@ -160,9 +170,15 @@ async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> L
         raise ValueError(f"No {provider} API key configured — add one in Settings.")
 
     api_key = decrypt_value(credential.encrypted_api_key, purpose="llm")
-    llm = PROVIDERS[provider].build(model, api_key, native, effort)
+    build = PROVIDERS[provider].build
+    llm = build(model, api_key, native, effort)
+    sub_effort = to_provider_effort(provider, model, specialist_effort(user_effort))
+    small = background_model(provider, model)
     return LlmResolution(
         llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_BYOK,
+        specialist_llm=llm if sub_effort == effort else build(model, api_key, native, sub_effort),
+        # Background work needs no reasoning; on the user's own key like the rest.
+        background_llm=llm if small == model else build(small, api_key, False, None),
     )
 
 
@@ -213,7 +229,7 @@ async def _load_pending_interrupts(
 
     llm_resolution = await resolve_llm_for_agent(session, agent_record)
     checkpointer = get_checkpointer()
-    built = await build_agent(session, agent_record, llm_resolution.llm, checkpointer)
+    built = await build_agent(session, agent_record, llm_resolution.llm, checkpointer, **llm_resolution.agent_models())
     thread_config = {"configurable": {"thread_id": thread.id}}
     state_snapshot = await built.graph.aget_state(thread_config)
     return stream_record, thread, list(state_snapshot.interrupts)
@@ -733,7 +749,9 @@ async def _run_generation(
             # Calls that don't name their model are priced at the run's.
             projector.usage.run_model = (llm_provider_value, llm_model_value)
             checkpointer = get_checkpointer()
-            built = await build_agent(session, agent_record, llm_resolution.llm, checkpointer)
+            built = await build_agent(
+                session, agent_record, llm_resolution.llm, checkpointer, **llm_resolution.agent_models(),
+            )
             graph = built.graph
             projector.sub_agent_names = built.sub_agent_names
 

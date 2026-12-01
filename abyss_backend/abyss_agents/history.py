@@ -195,12 +195,16 @@ class PastTurnTrimMiddleware(AgentMiddleware):
 
 
 class TurnStartSummarization(SummarizationMiddleware):
-    """Summarizes older history at the start of a turn, sized to the model."""
+    """Summarizes older history at the start of a turn, sized to the model.
 
-    def __init__(self, llm: BaseChatModel) -> None:
+    `summarizer` writes the summary (a cheaper model for this background work;
+    `llm` by default); when to summarize is set by the agent's own model `llm`.
+    """
+
+    def __init__(self, llm: BaseChatModel, summarizer: BaseChatModel | None = None) -> None:
         self.threshold = summary_threshold(llm)
         super().__init__(
-            model=llm,
+            model=summarizer or llm,
             trigger=("tokens", self.threshold),
             keep=("messages", constants.SUMMARIZATION_KEEP_MESSAGES),
             token_counter=_count_view,

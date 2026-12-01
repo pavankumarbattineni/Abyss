@@ -19,6 +19,10 @@ from functools import lru_cache
 
 EFFORTS = ("low", "medium", "high")
 DEFAULT_EFFORT = "medium"
+# Specialists follow the user's effort up to this level: their work is
+# searching and gathering, and the main agent does the final reasoning at the
+# user's own level (Low -> Low, Medium -> Medium, High -> Medium).
+SPECIALIST_MAX_EFFORT = "medium"
 
 # Providers whose effort is wired up (Anthropic: every model tested 2026-11-30
 # with adaptive thinking + effort -- see utils/llm_providers._build_anthropic).
@@ -69,6 +73,12 @@ def model_effort_levels(provider: str, model: str) -> tuple[str, ...]:
 
 def supports_effort(provider: str, model: str) -> bool:
     return to_provider_effort(provider, model, DEFAULT_EFFORT) is not None
+
+
+def specialist_effort(effort: str) -> str:
+    """The user's effort, capped at SPECIALIST_MAX_EFFORT, for specialists."""
+    effort = effort if effort in EFFORTS else DEFAULT_EFFORT
+    return min(effort, SPECIALIST_MAX_EFFORT, key=EFFORTS.index)
 
 
 def to_provider_effort(provider: str, model: str, effort: str | None) -> str | None:

@@ -36,6 +36,12 @@ def _lookup(provider: str, model: str) -> list[float | None] | None:
 CACHE_WRITE_PRICE_FACTOR = 1.25
 
 
+def input_price(provider: str | None, model: str | None) -> float | None:
+    """USD per input token for `model`, or None when the table doesn't list it."""
+    price = _lookup(provider, model) if provider and model else None
+    return price[0] if price else None
+
+
 def compute_cost_usd(
     provider: str | None,
     model: str | None,
