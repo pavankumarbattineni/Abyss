@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
+import { ChevronRight } from "lucide-react";
 import { format } from "date-fns";
 import { toast } from "sonner";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -17,9 +18,11 @@ import { cacheHitRate, formatRate, formatSaved } from "@/utils/cache-rate";
 import { formatCompactNumber } from "@/utils/format-number";
 import type { UsageRun, UsageRunsQuery, UsageSummary } from "@/types";
 import { DEFAULT_USAGE_FILTERS, UsageFilters, type UsageFiltersValue } from "./usage-filters";
+import { RunBreakdown } from "./usage-parts";
 import { UsageRunStatusBadge } from "./usage-run-status-badge";
 import { UsageSummaryCards } from "./usage-summary-cards";
 import { parseServerDate } from "@/lib/server-date";
+import { cn } from "@/lib/utils";
 
 // The API types start_date/end_date as date-time, so a bare "YYYY-MM-DD" from the date input
 // needs a time component — start of day for the lower bound, end of day for the upper one so
@@ -44,6 +47,24 @@ function buildQuery(filters: UsageFiltersValue): Omit<UsageRunsQuery, "page" | "
 }
 
 const columns: ColumnDef<UsageRun>[] = [
+  {
+    // Opens the run's breakdown: where its tokens and cost went.
+    id: "expand",
+    header: () => <span className="sr-only">Breakdown</span>,
+    size: 48,
+    cell: ({ row }) =>
+      row.getCanExpand() ? (
+        <button
+          type="button"
+          onClick={row.getToggleExpandedHandler()}
+          aria-expanded={row.getIsExpanded()}
+          aria-label={row.getIsExpanded() ? "Hide breakdown" : "Show breakdown"}
+          className="-m-1.5 rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <ChevronRight className={cn("size-4 transition-transform", row.getIsExpanded() && "rotate-90")} />
+        </button>
+      ) : null,
+  },
   {
     accessorKey: "agent_name",
     header: "Agent",
@@ -225,6 +246,7 @@ export const UsageSettingsPage = () => {
           paginationState={pagination}
           onPaginationChange={setPagination}
           emptyMessage={isError ? "Failed to load usage runs." : "No usage runs yet."}
+          renderExpanded={(run) => (Object.keys(run.parts ?? {}).length ? <RunBreakdown parts={run.parts} /> : null)}
         />
       </Card>
     </div>

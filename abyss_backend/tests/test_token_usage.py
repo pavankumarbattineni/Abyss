@@ -10,6 +10,7 @@ from utils.token_usage import (
     TokenCount,
     UsageLedger,
     cache_usage,
+    run_parts,
 )
 
 
@@ -52,7 +53,7 @@ def test_each_part_is_priced_at_its_own_model():
     assert ledger.cost_usd(PART_MAIN) == pytest.approx(main)
     assert ledger.cost_usd() == pytest.approx(main + specialists + background)
     assert ledger.total() == TokenCount(16_300, 6_000, 0, 2_310, 300)
-    parts = ledger.summary()["parts"]
+    parts = ledger.parts()
     assert set(parts) == {PART_MAIN, PART_SPECIALISTS, PART_BACKGROUND}
     assert parts[PART_SPECIALISTS]["reasoning_tokens"] == 300
 
@@ -109,3 +110,16 @@ def test_the_stream_counts_every_model_call_under_its_part():
     assert parts[PART_MAIN]["input_tokens"] == 1_000
     assert parts[PART_SPECIALISTS]["input_tokens"] == 2_000
     assert parts[PART_BACKGROUND]["input_tokens"] == 7_000  # the repair counts too, at its own model
+
+
+def test_a_saved_runs_parts_older_runs_count_as_the_agents():
+    ledger = UsageLedger()
+    ledger.add(PART_MAIN, "anthropic", "claude-sonnet-4-6", usage(1_000, 100))
+    ledger.add(PART_SPECIALISTS, None, None, usage(2_000, 200))  # priced at the run's model
+    parts = run_parts(ledger.to_json(), TokenCount(), ("anthropic", "claude-sonnet-4-6"), None)
+    assert set(parts) == {PART_MAIN, PART_SPECIALISTS}
+    assert parts[PART_SPECIALISTS]["cost_usd"] == compute_cost_usd("anthropic", "claude-sonnet-4-6", 2_000, 0, 200)
+    # Before the breakdown: the totals, at the run's saved cost, as the agent's.
+    legacy = run_parts(None, TokenCount(input_tokens=500, output_tokens=50), ("openai", "gpt-5-mini"), 0.0042)
+    assert legacy == {PART_MAIN: {**legacy[PART_MAIN], "input_tokens": 500, "cost_usd": 0.0042}}
+    assert run_parts(None, TokenCount(), (None, None), None) == {}

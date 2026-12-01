@@ -27,25 +27,6 @@ export interface ThreadUpdateRequest {
 // "error": a friendly notice saved when a run failed (e.g. the model provider was down).
 export type MessageRole = "user" | "assistant" | "summary" | "error";
 
-/** Tokens and cost of one part of producing an answer. Cache reads/writes are
- *  part of input_tokens; reasoning tokens are part of output_tokens. */
-export interface UsagePart {
-  input_tokens: number;
-  cache_read_tokens: number;
-  cache_write_tokens: number;
-  output_tokens: number;
-  reasoning_tokens: number;
-  cost_usd: number | null;
-}
-
-/** Where an answer's work went: the agent itself, its specialists, and
- *  background calls (thread title, conversation summary, visual repair). */
-export type UsagePartName = "main" | "specialists" | "background";
-
-export interface MessageUsage extends UsagePart {
-  parts: Partial<Record<UsagePartName, UsagePart>>;
-}
-
 export interface Message {
   id: string;
   thread_id: string;
@@ -53,8 +34,6 @@ export interface Message {
   content: string;
   is_partial: boolean;
   reasoning: ReasoningLog | null;
-  /** Assistant messages: what producing the answer used (absent for older answers). */
-  usage?: MessageUsage | null;
   created_at: string;
 }
 

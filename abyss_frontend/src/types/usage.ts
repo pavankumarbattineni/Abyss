@@ -1,5 +1,20 @@
 export type UsageRunStatus = "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 
+/** Tokens and cost of one part of a run's work. Cache reads/writes are part
+ *  of input_tokens; reasoning tokens are part of output_tokens. */
+export interface UsagePart {
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  cost_usd: number | null;
+}
+
+/** Where a run's work went: the agent itself, its specialists, and background
+ *  calls (thread title, conversation summary, visual repair). */
+export type UsagePartName = "main" | "specialists" | "background";
+
 export interface UsageSummary {
   total_spent_usd: number;
   total_threads: number;
@@ -10,6 +25,8 @@ export interface UsageSummary {
   cache_read_tokens: number;
   cache_write_tokens: number;
   cache_saved_usd: number;
+  /** Spend per part across every run (parts with no spend left out). */
+  spend_by_part: Partial<Record<UsagePartName, number>>;
 }
 
 export interface UsageRun {
@@ -29,6 +46,8 @@ export interface UsageRun {
   cost_usd: number | null;
   /** What caching saved on this run (negative when writes cost more than reads saved). */
   cache_saved_usd: number | null;
+  /** Where the run's work went; a run from before the breakdown has only "main". */
+  parts: Partial<Record<UsagePartName, UsagePart>>;
   llm_source: string | null;
   provider: string | null;
   model: string | null;

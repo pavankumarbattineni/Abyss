@@ -4,6 +4,16 @@ from typing import Literal, Optional
 from pydantic import BaseModel
 
 
+class UsagePart(BaseModel):
+    """Tokens and cost of one part of a run's work."""
+    input_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int = 0
+    cost_usd: Optional[float] = None
+
+
 class UsageRunItem(BaseModel):
     """One agent run's token usage and cost — one row per StreamRecord.
 
@@ -29,6 +39,10 @@ class UsageRunItem(BaseModel):
     total_tokens: Optional[int] = None
     cost_usd: Optional[float] = None
     cache_saved_usd: Optional[float] = None
+    # Where the run's work went: "main" (the agent), "specialists",
+    # "background" (title, summary, visual repair). A run from before the
+    # breakdown has only "main".
+    parts: dict[str, UsagePart] = {}
     llm_source: Optional[Literal["default", "byok"]] = None
     provider: Optional[str] = None
     model: Optional[str] = None
@@ -62,3 +76,5 @@ class UsageSummaryResponse(BaseModel):
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     cache_saved_usd: float = 0.0
+    # Spend per part across every run ("main", "specialists", "background").
+    spend_by_part: dict[str, float] = {}

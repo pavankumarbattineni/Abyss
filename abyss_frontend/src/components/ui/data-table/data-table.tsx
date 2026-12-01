@@ -4,14 +4,16 @@ import {
   ColumnDef,
   OnChangeFn,
   PaginationState,
+  Row,
   SortingState,
   flexRender,
   getCoreRowModel,
+  getExpandedRowModel,
   getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import { useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "../skeleton";
@@ -24,6 +26,9 @@ interface DataTableProps<TData, TValue> {
   emptyMessage?: string;
   isLoading?: boolean;
   onRowClick?: (row: TData) => void;
+  /** Details shown under a row when it's expanded (a column toggles it with
+   *  row.getToggleExpandedHandler()). Rows it returns null for can't expand. */
+  renderExpanded?: (row: TData) => ReactNode;
   // Pagination
   pagination?: boolean;
   defaultPageSize?: number;
@@ -41,6 +46,7 @@ export const DataTable = <TData, TValue>({
   emptyMessage = "No results found.",
   isLoading = false,
   onRowClick,
+  renderExpanded,
   pagination = false,
   defaultPageSize = 10,
   manualPagination = false,
@@ -81,6 +87,8 @@ export const DataTable = <TData, TValue>({
     }),
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
+    getExpandedRowModel: getExpandedRowModel(),
+    getRowCanExpand: (row: Row<TData>) => renderExpanded?.(row.original) != null,
   });
 
   const resolvedTotalRows = manualPagination ? (totalRows ?? data.length) : data.length;
@@ -157,20 +165,29 @@ export const DataTable = <TData, TValue>({
               </tr>
             ) : (
               table.getRowModel().rows.map((row) => (
-                <tr
-                  key={row.id}
-                  onClick={onRowClick ? () => onRowClick(row.original) : undefined}
-                  className={cn(
-                    "border-b border-border last:border-0 hover:bg-muted/30 transition-colors",
-                    onRowClick && "cursor-pointer",
+                <Fragment key={row.id}>
+                  <tr
+                    onClick={onRowClick ? () => onRowClick(row.original) : undefined}
+                    className={cn(
+                      "border-b border-border last:border-0 hover:bg-muted/30 transition-colors",
+                      onRowClick && "cursor-pointer",
+                      row.getIsExpanded() && "border-b-0 bg-muted/20",
+                    )}
+                  >
+                    {row.getVisibleCells().map((cell) => (
+                      <td key={cell.id} className="px-6 py-4 text-sm text-foreground">
+                        {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                      </td>
+                    ))}
+                  </tr>
+                  {renderExpanded && row.getIsExpanded() && (
+                    <tr className="border-b border-border bg-muted/20 last:border-0">
+                      <td colSpan={row.getVisibleCells().length} className="px-6 pt-1 pb-4">
+                        {renderExpanded(row.original)}
+                      </td>
+                    </tr>
                   )}
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <td key={cell.id} className="px-6 py-4 text-sm text-foreground">
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </td>
-                  ))}
-                </tr>
+                </Fragment>
               ))
             )}
           </tbody>

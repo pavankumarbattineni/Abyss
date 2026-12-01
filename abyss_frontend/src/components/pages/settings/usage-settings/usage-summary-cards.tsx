@@ -2,6 +2,7 @@ import { Card, Skeleton } from "@/components/ui";
 import type { UsageSummary } from "@/types";
 import { cacheHitRate, formatRate, formatSaved } from "@/utils/cache-rate";
 import { formatCompactNumber } from "@/utils/format-number";
+import { SpendByPart } from "./usage-parts";
 
 interface UsageSummaryCardsProps {
   summary?: UsageSummary;
@@ -55,6 +56,13 @@ export function UsageSummaryCards({ summary, isLoading }: UsageSummaryCardsProps
           </Card>
         );
       })}
+      {/* Where the money went across every run: the agents, their specialists, background work. */}
+      {summary && Object.keys(summary.spend_by_part ?? {}).length > 0 && (
+        <Card className="col-span-2 p-4 sm:col-span-3">
+          <p className="mb-2.5 text-xs text-muted-foreground">Spend by part</p>
+          <SpendByPart spend={summary.spend_by_part} />
+        </Card>
+      )}
     </div>
   );
 }

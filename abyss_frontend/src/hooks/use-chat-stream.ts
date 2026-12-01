@@ -147,6 +147,8 @@ export function useChatStream({
           const lastUser = prev.map((m) => m.role).lastIndexOf("user");
           return lastUser === -1 ? [summary, ...prev] : [...prev.slice(0, lastUser), summary, ...prev.slice(lastUser)];
         });
+      } else if (event.type === "notice") {
+        toast.info(event.data.text);
       } else if (event.type === "thread_title") {
         // The title arrives while the answer is still streaming and replaces "New thread"
         // in place. If the list was fetched again meanwhile without the thread, refetch
@@ -162,7 +164,6 @@ export function useChatStream({
           content: accumulatedRef.current,
           is_partial: false,
           reasoning: null,
-          usage: event.data.usage ?? null,
           created_at: new Date().toISOString(),
         };
 
