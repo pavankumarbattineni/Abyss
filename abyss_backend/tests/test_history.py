@@ -121,13 +121,12 @@ def test_summary_message_is_kept_and_not_mistaken_for_a_question():
     ]
 
 
-def test_threshold_is_the_smaller_of_cap_and_window_fraction(monkeypatch):
-    monkeypatch.setattr(constants, "SUMMARY_TOKEN_CAP", 40_000)
+def test_threshold_is_three_quarters_of_the_window():
     big = SimpleNamespace(profile={"max_input_tokens": 1_000_000})
     small = SimpleNamespace(profile={"max_input_tokens": 32_000})
     unknown = SimpleNamespace(profile=None, model="claude-haiku-4-5-20251001")
-    assert h.summary_threshold(big) == 40_000
-    assert h.summary_threshold(small) == int(32_000 * constants.SUMMARIZATION_TRIGGER_FRACTION)
+    assert h.summary_threshold(big) == 750_000  # e.g. Haiku 5.5: summarized at 750k
+    assert h.summary_threshold(small) == 24_000
     assert h.context_window(unknown) == 200_000
     assert h.context_window(SimpleNamespace(profile=None, model="new-model")) == constants.DEFAULT_CONTEXT_WINDOW
 
@@ -150,9 +149,38 @@ async def test_summarizes_only_at_the_start_of_a_turn(monkeypatch):
 
 def test_summarizer_reads_the_whole_history_and_counts_the_trimmed_view():
     middleware = h.TurnStartSummarization(FakeListChatModel(responses=["summary"], profile={"max_input_tokens": 1_000_000}))
-    assert middleware.trim_tokens_to_summarize == constants.SUMMARY_INPUT_TOKEN_LIMIT > 4_000
+    assert middleware.trim_tokens_to_summarize == 750_000
     full = two_turns()
     assert middleware.token_counter(full) < h.count_tokens_approximately(full)
+
+
+def test_the_last_answers_reported_usage_never_triggers_a_summary():
+    """It is the previous turn's whole working request (an artifact it re-read),
+    not what the next turn sends."""
+    middleware = h.TurnStartSummarization(FakeListChatModel(responses=["s"], profile={"max_input_tokens": 100_000}))
+    answer = AIMessage("Done.", usage_metadata={"input_tokens": 90_000, "output_tokens": 500, "total_tokens": 90_500},
+                       response_metadata={"model_provider": "fakelistchatmodel"})
+    messages = [HumanMessage("q1"), answer, HumanMessage("q2")]
+    assert not middleware._should_summarize(messages, middleware.token_counter(messages))
+
+
+def test_the_summary_is_written_from_the_conversation_not_tool_traffic():
+    middleware = h.TurnStartSummarization(FakeListChatModel(responses=["s"], profile={"max_input_tokens": 1_000_000}))
+    history = [summary("before"), *two_turns()[:4]]
+    assert contents(middleware._trim_messages_for_summary(history)) == [
+        ("HumanMessage", h.SUMMARY_PREFIX + "before"),
+        ("HumanMessage", "Create an arithmetic calculator."),
+        ("AIMessage", [{"type": "text", "text": "Here is your calculator."}]),
+    ]
+
+
+def test_too_much_for_the_summarizer_keeps_the_previous_summary_and_recent_turns():
+    middleware = h.TurnStartSummarization(FakeListChatModel(responses=["s"], profile={"max_input_tokens": 1_000_000}))
+    middleware.trim_tokens_to_summarize = 300
+    turns = [m for n in range(10) for m in (HumanMessage(f"q{n} " + "x" * 200), AIMessage(f"a{n} " + "y" * 200))]
+    kept = middleware._trim_messages_for_summary([summary("before"), *turns])
+    assert h.is_summary(kept[0]) and kept[-1].content.startswith("a9")
+    assert not any(m.content.startswith("q0") for m in kept)
 
 
 def test_a_cheaper_model_writes_the_summary_when_given():

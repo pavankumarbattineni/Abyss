@@ -85,6 +85,11 @@ async def get_stream(
     if record.status == STREAM_STATUS_AWAITING_APPROVAL:
         pending_approval = await chat_service.get_pending_approval(session, stream_id, user_id)
 
+    # Everything the stream needs is read: give the connection back now. The
+    # request's session would otherwise stay open (idle in a transaction) for the
+    # whole answer -- minutes -- until the database drops it and closing fails.
+    await session.close()
+
     return StreamingResponse(
         sse_generator(
             stream_id, record.status, full_content, resume_from,

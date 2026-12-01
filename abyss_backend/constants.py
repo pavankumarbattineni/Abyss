@@ -56,14 +56,11 @@ SKILL_INSTRUCTIONS_MAX_LENGTH = 32_000
 # specialist results or reasoning); the full history stays saved.
 TRIM_PAST_TURNS = True
 # At the start of a turn, older messages are summarized once the history the
-# model would see passes the smaller of SUMMARY_TOKEN_CAP (keeps long chats
-# affordable) and the selected model's context window x the fraction.
-SUMMARY_TOKEN_CAP = 40_000
-SUMMARIZATION_TRIGGER_FRACTION = 0.7
+# model would see passes this share of the selected model's context window
+# (750k tokens of a 1M window). The summarizer reads up to the same share of
+# its own window of the history it replaces.
+SUMMARIZATION_TRIGGER_FRACTION = 0.75
 SUMMARIZATION_KEEP_MESSAGES = 20
-# How much of the replaced history the summarizer may read (LangChain's own
-# default is only the last 4,000 tokens, which silently drops the rest).
-SUMMARY_INPUT_TOKEN_LIMIT = 120_000
 # Context window assumed for a model LangChain has no profile for and that
 # isn't in database/seed.py's KNOWN_CONTEXT_WINDOWS.
 DEFAULT_CONTEXT_WINDOW = 128_000

@@ -28,6 +28,7 @@ import {
   visibleSteps,
 } from "@/lib/reasoning";
 import { cn } from "@/lib/utils";
+import { MOBILE_QUERY, useMediaQuery } from "@/hooks";
 import type { Agent, Message, ReasoningTrace, StreamToolInterrupt, ToolApprovalPayload } from "@/types";
 import { contentForCopy } from "@/lib/interactive";
 import { agentService } from "@/services";
@@ -297,6 +298,8 @@ export function ChatPanel({
     staleTime: Infinity,
   });
 
+  // Recent artifacts aren't shown on phones: the composer comes first there.
+  const isMobile = useMediaQuery(MOBILE_QUERY);
   // The composer in the middle; what's under it (recent artifacts, suggestions)
   // centred in the space below, as far from the composer as from the bottom.
   const emptyHero = (
@@ -307,7 +310,7 @@ export function ChatPanel({
         {renderComposer(false)}
       </div>
       <div className="flex w-full flex-1 flex-col items-center justify-center gap-4 py-6">
-        {agent?.id && <RecentArtifacts agentId={agent.id} className={CHAT_COLUMN} />}
+        {agent?.id && !isMobile && <RecentArtifacts agentId={agent.id} className={CHAT_COLUMN} />}
         {sampleQuestions.length > 0 && (
           <div className={cn("w-full text-left", CHAT_COLUMN)}>
             <p className="mb-2 text-xs font-medium text-muted-foreground">Try asking</p>

@@ -10,11 +10,12 @@ Two middlewares, both on the main agent only (specialists have no history):
   so refresh-resume, tool approvals and tracing are unaffected.
 
 * `TurnStartSummarization` -- LangChain's SummarizationMiddleware, but it runs
-  only at the start of a turn (never mid-turn), measures the history the model
-  actually sees (the trimmed view), triggers at the smaller of a cost cap and
-  the selected model's context window x a fraction, reads the whole history it
-  replaces, and uses a chat-oriented prompt. Each summary is announced with a
-  custom event so the chat can save and show it.
+  only at the start of a turn (never mid-turn), triggers only when the history
+  the model actually sees (the trimmed view) passes 75% of the selected
+  model's context window, summarizes that conversation -- the previous
+  summary, each question and its answer, not tool traffic -- and uses a
+  chat-oriented prompt. Each summary is announced with a custom event so the
+  chat can save and show it.
 
 * `ContextBudgetMiddleware` -- the last line of defence (main agent and
   specialists): when one model call would still exceed its share of the
@@ -40,7 +41,7 @@ from langchain_core.messages import (
     ToolMessage,
     filter_messages,
 )
-from langchain_core.messages.utils import count_tokens_approximately
+from langchain_core.messages.utils import count_tokens_approximately, trim_messages
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 import constants
@@ -138,8 +139,13 @@ def trim_past_turns(messages: list[AnyMessage]) -> list[AnyMessage]:
     start = next((i for i in range(len(messages) - 1, -1, -1) if _is_question(messages[i])), None)
     if not start:  # first turn (or no question at all): nothing earlier to trim
         return list(messages)
+    return questions_and_answers(messages[:start]) + list(messages[start:])
 
-    past = filter_messages(messages[:start], exclude_tool_calls=True)
+
+def questions_and_answers(messages: list[AnyMessage]) -> list[AnyMessage]:
+    """Finished turns as each question and its last answer (reasoning stripped);
+    tool calls and their results left out, a summary kept as is."""
+    past = filter_messages(messages, exclude_tool_calls=True)
     trimmed: list[AnyMessage] = []
     answer: AIMessage | None = None
     for message in past:
@@ -156,7 +162,7 @@ def trim_past_turns(messages: list[AnyMessage]) -> list[AnyMessage]:
             trimmed.append(message)
     if answer is not None:
         trimmed.append(answer)
-    return trimmed + list(messages[start:])
+    return trimmed
 
 
 def _view(messages: list[AnyMessage]) -> list[AnyMessage]:
@@ -176,9 +182,9 @@ def context_window(llm: BaseChatModel) -> int:
 
 
 def summary_threshold(llm: BaseChatModel) -> int:
-    """Tokens of (trimmed) history at which a conversation is summarized."""
-    window = int(context_window(llm) * constants.SUMMARIZATION_TRIGGER_FRACTION)
-    return max(1, min(constants.SUMMARY_TOKEN_CAP, window))
+    """Tokens of (trimmed) history at which a conversation is summarized: 75% of
+    the model's context window. Also how much a summarizer model may read."""
+    return max(1, int(context_window(llm) * constants.SUMMARIZATION_TRIGGER_FRACTION))
 
 
 def _count_view(messages: list[AnyMessage]) -> int:
@@ -201,7 +207,8 @@ class TurnStartSummarization(SummarizationMiddleware):
     """Summarizes older history at the start of a turn, sized to the model.
 
     `summarizer` writes the summary (a cheaper model for this background work;
-    `llm` by default); when to summarize is set by the agent's own model `llm`.
+    `llm` by default); when to summarize is set by the agent's own model `llm`,
+    how much the summarizer reads by its own window.
     """
 
     def __init__(self, llm: BaseChatModel, summarizer: BaseChatModel | None = None) -> None:
@@ -212,8 +219,31 @@ class TurnStartSummarization(SummarizationMiddleware):
             keep=("messages", constants.SUMMARIZATION_KEEP_MESSAGES),
             token_counter=_count_view,
             summary_prompt=CHAT_SUMMARY_PROMPT,
-            trim_tokens_to_summarize=constants.SUMMARY_INPUT_TOKEN_LIMIT,
+            trim_tokens_to_summarize=summary_threshold(summarizer or llm),
         )
+
+    def _should_summarize_based_on_reported_tokens(self, messages: list[AnyMessage], threshold: float) -> bool:
+        """Never: LangChain also summarizes when the last answer's reported usage
+        passes the threshold, but that is the previous turn's whole working
+        request (an artifact it re-read, tool results) -- not what the next turn
+        sends, which is all that is measured here."""
+        return False
+
+    def _trim_messages_for_summary(self, messages: list[AnyMessage]) -> list[AnyMessage]:
+        """What the summary is written from: the conversation being replaced --
+        the previous summary, each question and its answer, never tool calls or
+        their results. When that is more than the summarizer can read, the
+        previous summary and the most recent turns that fit."""
+        conversation = questions_and_answers(messages)
+        limit = self.trim_tokens_to_summarize
+        if limit is None or count_tokens_approximately(conversation) <= limit:
+            return conversation
+        head = conversation[:1] if conversation and is_summary(conversation[0]) else []
+        recent = trim_messages(
+            conversation[len(head):], max_tokens=max(1, limit - count_tokens_approximately(head)),
+            token_counter=count_tokens_approximately, strategy="last", start_on="human", allow_partial=True,
+        )
+        return head + recent
 
     def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
         messages = state["messages"]
