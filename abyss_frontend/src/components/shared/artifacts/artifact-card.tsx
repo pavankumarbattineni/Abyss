@@ -1,8 +1,10 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 
 import { ARTIFACT_TYPE_LABELS, useArtifactViewer } from "@/lib/artifacts";
+import { cn } from "@/lib/utils";
 import type { ArtifactType } from "@/types";
 import { RelativeTime } from "../relative-time";
 import { ArtifactThumbnail } from "./artifact-thumbnail";
@@ -39,7 +41,9 @@ export function ArtifactCard({ id, title, type, version, layout, updatedAt, deta
         onClick={open}
         className="group/artifact my-3 flex w-full max-w-md items-center gap-3 rounded-xl border border-border bg-card p-2 pr-3 text-left font-sans transition-colors hover:border-foreground/20 hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
-        <ArtifactThumbnail id={id} type={type} version={version} excerpt={excerpt} className="h-16 w-24 shrink-0 rounded-lg" />
+        <ArtifactFrame type={type} className="h-16 w-24 shrink-0 rounded-lg px-2 pt-2">
+          <ArtifactThumbnail id={id} type={type} version={version} excerpt={excerpt} />
+        </ArtifactFrame>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium text-foreground">{title}</span>
           <span className="block truncate text-xs text-muted-foreground">
@@ -57,9 +61,11 @@ export function ArtifactCard({ id, title, type, version, layout, updatedAt, deta
     <button
       type="button"
       onClick={open}
-      className="group/artifact flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card text-left font-sans transition-colors hover:border-foreground/20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      className="group/artifact flex w-full min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card text-left font-sans transition-colors hover:border-foreground/20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
     >
-      <ArtifactThumbnail id={id} type={type} version={version} excerpt={excerpt} className="aspect-[16/9] w-full border-b border-border-soft" />
+      <ArtifactFrame type={type} className="aspect-[16/9] w-full border-b border-border-soft px-[12%] pt-[7%]">
+        <ArtifactThumbnail id={id} type={type} version={version} excerpt={excerpt} />
+      </ArtifactFrame>
       <span className="flex min-w-0 items-baseline justify-between gap-3 px-3.5 py-2.5">
         <span className="min-w-0">
           <span className="block truncate text-sm font-medium text-foreground">{title}</span>
@@ -68,6 +74,24 @@ export function ArtifactCard({ id, title, type, version, layout, updatedAt, deta
         {updatedAt && <RelativeTime value={updatedAt} className="shrink-0" />}
       </span>
     </button>
+  );
+}
+
+/** Each type's frame colour: a page, a component and a document tell apart at a glance. */
+const FRAME_TINT: Record<ArtifactType, string> = {
+  html: "bg-primary/20",
+  react: "bg-highlight-soft",
+  markdown: "bg-muted",
+};
+
+/** The preview as a page set in a tinted frame: space left, right and above, cut off at the bottom. */
+function ArtifactFrame({ type, className, children }: { type: ArtifactType; className: string; children: ReactNode }) {
+  return (
+    <div className={cn("overflow-hidden transition-colors", FRAME_TINT[type], className)}>
+      <div className="size-full overflow-hidden rounded-t-md border border-b-0 border-border-soft bg-card shadow-sm">
+        {children}
+      </div>
+    </div>
   );
 }
 
