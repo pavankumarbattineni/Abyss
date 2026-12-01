@@ -289,9 +289,12 @@ export function formatElapsed(ms: number | undefined): string | null {
   return rest ? `${Math.floor(seconds / 60)}m ${rest}s` : `${seconds / 60}m`;
 }
 
-/** The time a stretch of the answer spent thinking: its thoughts' durations
- *  added up (specialists' included). Null when none was timed. */
-export function thinkingTime(items: TimelineItem[]): number | undefined {
-  const total = items.reduce((sum, item) => sum + (item.kind === "thought" ? (item.durationMs ?? 0) : 0), 0);
+/** The time a stretch of the answer spent working: its thoughts' and tool
+ *  calls' durations added up (specialists' included). Null when none was timed. */
+export function workTime(items: TimelineItem[]): number | undefined {
+  const total = items.reduce(
+    (sum, item) => sum + (item.kind === "thought" || item.kind === "tool_call" ? (item.durationMs ?? 0) : 0),
+    0,
+  );
   return total || undefined;
 }

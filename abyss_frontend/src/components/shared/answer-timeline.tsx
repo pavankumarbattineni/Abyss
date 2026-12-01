@@ -12,8 +12,8 @@ import {
   groupStepsByAgent,
   humanizeIdentifier,
   mainAgentName,
-  thinkingTime,
   visibleSteps,
+  workTime,
 } from "@/lib/reasoning";
 import { cn } from "@/lib/utils";
 import type { ReasoningTrace, TimelineItem } from "@/types";
@@ -123,8 +123,8 @@ function ActivityGroup({
   const rows = groupStepsByAgent(items);
 
   const title = live ? currentActivity(items.at(-1), displayName, isMain, busyWith) : summarize(items, displayName);
-  // How long it thought, once it's done: shown on the heading, before the steps open.
-  const thought = live ? null : formatElapsed(thinkingTime(items));
+  // How long its thoughts and tool calls took, once it's done: on the heading, before the steps open.
+  const elapsed = live ? null : formatElapsed(workTime(items));
   const pulse = live && (
     <span className="relative mr-0.5 flex size-2 shrink-0" aria-hidden="true">
       <span className="absolute inline-flex size-full animate-ping rounded-full bg-highlight opacity-60" />
@@ -152,7 +152,7 @@ function ActivityGroup({
       >
         {pulse}
         <span className={cn("truncate", live && "text-foreground/80")}>{title}</span>
-        {thought && <span className="shrink-0 tabular-nums">· Thought for {thought}</span>}
+        {elapsed && <span className="shrink-0 tabular-nums">· {elapsed}</span>}
         <ChevronRight
           className={cn("size-4 shrink-0 transition-transform", open && "rotate-90")}
           aria-hidden="true"

@@ -20,7 +20,7 @@ const bundled = await build({
   platform: "node",
   logLevel: "silent",
 });
-const { answerParts, visibleSteps, backgroundActivity, groupStepsByAgent, formatElapsed, thinkingTime } = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
+const { answerParts, visibleSteps, backgroundActivity, groupStepsByAgent, formatElapsed, workTime } = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
 
 const step = (id, at) => ({ kind: "tool_call", id, agent: "agent", toolName: "search", status: "succeeded", at });
 const shape = (parts) =>
@@ -107,7 +107,7 @@ const thoughts = [
   { kind: "tool_call", durationMs: 9_000 },
   { kind: "thought", durationMs: 25_000 },
 ];
-assert.equal(formatElapsed(thinkingTime(thoughts)), "1m 5s"); // thoughts only, tools left out
-assert.equal(thinkingTime([{ kind: "tool_call", durationMs: 5_000 }]), undefined);
+assert.equal(formatElapsed(workTime(thoughts)), "1m 14s"); // thoughts and tool calls together
+assert.equal(workTime([{ kind: "delegation", durationMs: 5_000 }]), undefined);
 
 console.log(`answer layout check: all ${cases.length + background.length + grouping.length} cases pass`);
