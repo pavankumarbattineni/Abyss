@@ -319,8 +319,47 @@ _COMMON = (
 )
 
 
+# Guides for blocks that aren't visual formats, fetched the same way, so the
+# parent prompt says only when to use them (abyss_agents/prompts.py _VISUALS).
+# Not formats: never a /command, never a visual block's "format".
+GUIDES: dict[str, str] = {
+    "abyss-ui": (
+        "The ```abyss-ui block: JSON {\"version\":1,\"components\":[...]}. Every component "
+        'needs a "type": metric_cards {"items":[{"label","value","format"?}]}; table '
+        '{"columns","rows"}; bar_chart / line_chart / area_chart '
+        '{"x":[...],"series":[{"name","data"}]}; scatter_chart '
+        '{"series":[{"name","points":[[x,y],...]}],"xLabel"?,"yLabel"?,"trend"?:true}; '
+        'histogram {"values":[...],"bins"?}; box_plot {"groups":[{"name","values"}]}; '
+        'pie_chart {"items":[{"label","value"}]}; progress {"items":[{"label","value","max"}]}; '
+        'timeline {"items":[{"date","title","detail"?}]}; comparison '
+        '{"items":[{"title","points"}]}; callout {"tone":"info|warning|success","text"}; '
+        'calculator {"inputs":[{"id","label","default","min"?,"max"?,'
+        '"options"?:[{"label","value"}]}],"outputs":[{"id"?,"label","formula"}]}. Any '
+        'component may have a "title"; "format" is number, currency (with '
+        '"currency":"USD") or percent. Formulas may use numbers, input and earlier '
+        "output ids, + - * / ^ ( ), comparisons, if(cond, a, b), min, max, round, abs, "
+        "sqrt and pow."
+    ),
+    "live-preview": (
+        "A live preview: ONE runnable file -- an ```html page (inline CSS/JS) or a "
+        "```jsx React component with `export default` (Tailwind works). Libraries, "
+        "served offline: three (+ addons), gsap (+ plugins), chart.js, d3, lucide, AOS, "
+        "anime.js, Lenis, Swiper; in jsx also react, framer-motion, lucide-react. Use "
+        "these (CDN URLs or imports work), nothing else external: no network, remote "
+        "fonts or images. Shown in a ~700px chat column: responsive, no fixed pixel "
+        "widths. Leave the page background transparent (it sits on the chat, in light "
+        "or dark theme) and set colours for both with prefers-color-scheme. Multi-page: "
+        "#/page links or location.hash, never location = URL."
+    ),
+}
+_GUIDE_ALIASES = {"html": "live-preview", "jsx": "live-preview"}
+
+
 def spec_for(name: str) -> str | None:
-    fmt = FORMATS.get(name.strip().lstrip("/").lower())
+    key = name.strip().lstrip("/").lower()
+    if guide := GUIDES.get(_GUIDE_ALIASES.get(key, key)):
+        return guide
+    fmt = FORMATS.get(key)
     if not fmt:
         return None
     shared = "".join(f"\n{text}" for key, text in _SHARED.items() if key in fmt.spec)

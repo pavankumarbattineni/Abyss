@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from abyss_agents.caching import current_time_note
 from abyss_agents.prompts import build_parent_prompt, build_sub_agent_prompt
+from abyss_agents.visual_specs import requested_formats, spec_for
 from constants import (
     MAX_PARALLEL_TASKS,
     STARTER_AGENT_SUB_AGENTS,
@@ -58,8 +59,20 @@ def test_a_response_may_come_before_further_tool_calls():
 
 
 def test_live_previews_blend_into_the_chat():
+    # The live-preview rules are fetched on demand (get_visual_format), not in the prompt.
+    assert 'get_visual_format("live-preview")' in build_parent_prompt("Role.", [])
+    guide = spec_for("html")
+    assert guide == spec_for("jsx") == spec_for("live-preview")
+    assert "page background transparent" in guide and "prefers-color-scheme" in guide
+
+
+def test_abyss_ui_reference_is_fetched_on_demand_not_a_format():
     prompt = build_parent_prompt("Role.", [])
-    assert "page background transparent" in prompt and "prefers-color-scheme" in prompt
+    assert "```abyss-ui block" in prompt and 'get_visual_format("abyss-ui")' in prompt
+    assert "metric_cards" not in prompt  # the component reference moved out
+    assert "metric_cards" in spec_for("abyss-ui") and "if(cond, a, b)" in spec_for("abyss-ui")
+    # Guides are never /commands or visual formats.
+    assert requested_formats("/abyss-ui /html explain") == []
 
 
 def test_no_delegation_section_without_specialists():
@@ -112,9 +125,11 @@ def test_prompts_stay_within_their_size_budget():
     the image rule widened to films, series, books, games, products and brands.
     -~310 each with the <reasoning> prompt protocol removed (every model
     reasons natively), which was measured here although native models never
-    received it."""
-    assert len(build_parent_prompt("", [])) < 8300
-    assert len(build_parent_prompt("", SUBS)) < 9700  # + delegation rules
+    received it. -~1,470 (parent) with the abyss-ui component reference and the
+    live-preview rules fetched on demand (get_visual_format guides), and a
+    repeated parallel-calls line dropped."""
+    assert len(build_parent_prompt("", [])) < 6500
+    assert len(build_parent_prompt("", SUBS)) < 7800  # + delegation rules
     assert len(build_sub_agent_prompt("")) < 2650
 
 
@@ -145,7 +160,7 @@ def test_only_the_main_agent_gets_the_visual_formats():
     """Sub-agents report to the main agent; only it writes what users see."""
     parent = build_parent_prompt("Role.", [])
     assert "```mermaid" in parent and "```abyss-ui" in parent
-    assert '"type"' in parent  # every interactive component must declare one
+    assert '"type"' in spec_for("abyss-ui")  # every interactive component must declare one
     assert "```visual" in parent and "get_visual_format" in parent
     sub = build_sub_agent_prompt("Role.")
     assert "mermaid" not in sub and "abyss-ui" not in sub and "visual" not in sub
@@ -154,9 +169,9 @@ def test_only_the_main_agent_gets_the_visual_formats():
 def test_live_previews_switch_pages_in_place():
     """A preview runs in a sandboxed srcdoc frame: changing location to a URL
     would load another document, so multi-page previews must route in place."""
-    parent = build_parent_prompt("Role.", [])
-    assert "#/page links" in parent and "location.hash" in parent
-    assert "never location = URL" in parent
+    guide = spec_for("live-preview")
+    assert "#/page links" in guide and "location.hash" in guide
+    assert "never location = URL" in guide
 
 
 def test_starter_agent_no_longer_mentions_scheduling():
