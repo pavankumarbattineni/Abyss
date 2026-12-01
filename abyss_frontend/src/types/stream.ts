@@ -86,6 +86,12 @@ export interface StreamSummaryEvent {
   };
 }
 
+/** The code of an artifact while the agent writes it: `text` is what was added since the last event. */
+export interface StreamArtifactDraftEvent {
+  type: "artifact_draft";
+  data: { agent: string; tool: string; title: string; text: string };
+}
+
 /** Something the user should know while the answer is under way, e.g. the
  *  model provider is rate limiting and the call is tried again in 12s. */
 export interface StreamNoticeEvent {
@@ -147,6 +153,7 @@ export type StreamEvent = { id: string } & (
   | StreamThreadTitleEvent
   | StreamDoneEvent
   | StreamNoticeEvent
+  | StreamArtifactDraftEvent
   | StreamErrorEvent
   | StreamToolApprovalRequiredEvent
 );

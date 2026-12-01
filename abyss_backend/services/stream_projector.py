@@ -36,6 +36,9 @@ from collections.abc import Callable
 from langchain_core.messages import AIMessage, ToolMessage
 
 from abyss_agents.factory import PARENT_AGENT_NAME
+from langchain_core.utils.json import parse_partial_json
+
+from abyss_agents.artifacts import ARTIFACT_WRITE_TOOLS, draft_text
 from abyss_agents.tool_display import background_status, is_artifact_step, shown_input
 from abyss_agents.visual_repair import INTERNAL_TAG, REPAIR_EVENT
 from abyss_agents.middleware import (
@@ -60,6 +63,8 @@ _TOOL_RESULT_NODES = ("tools",)
 _HITL_NODE_SUFFIX = ".after_model"
 # A running tool call's input, as sent live (the full input is saved with the step).
 _INPUT_PREVIEW_CHARS = 500
+# Characters of an artifact tool's arguments between two looks at the code being written.
+_DRAFT_STEP = 300
 
 
 def _background(event: dict) -> dict:
@@ -143,6 +148,9 @@ class StreamProjector:
         self._tool_input: dict[str, str | None] = {}
         self._tool_at: dict[str, int] = {}
         self._seen_tool_call_ids: set[str] = set()
+        # An artifact tool's call while the model writes it: (run_id, call index) ->
+        # {tool, args so far, chars parsed, chars of code sent} (_on_artifact_draft).
+        self._drafts: dict[tuple[str, int], dict] = {}
 
         self._completed_sub_agents: list[str] = []
         self._awaiting_synthesis = False
@@ -359,6 +367,7 @@ class StreamProjector:
             return
 
         self._last_run[label] = run_id
+        self._on_artifact_draft(run_id, label, chunk)
         if run_id not in self._runs:
             self._runs.add(run_id)
             self._reasoning_buffers[run_id] = []
@@ -385,6 +394,31 @@ class StreamProjector:
             return
         self._close_native_reasoning(run_id, label)
         self._on_text(run_id, label, str(chunk.text))
+
+    def _on_artifact_draft(self, run_id: str, label: str, chunk) -> None:
+        """While the model writes an artifact tool's call, the code it carries
+        streams to the chat ("artifact_draft": the new text since the last one),
+        before the call runs. Parsed as partial JSON every _DRAFT_STEP characters
+        of arguments, not on every tiny chunk."""
+        for call in getattr(chunk, "tool_call_chunks", None) or []:
+            key = (run_id, call.get("index") or 0)
+            draft = self._drafts.get(key)
+            if draft is None:
+                if call.get("name") not in ARTIFACT_WRITE_TOOLS:
+                    continue
+                draft = self._drafts[key] = {"tool": call["name"], "args": "", "parsed": 0, "sent": 0}
+            draft["args"] += call.get("args") or ""
+            if len(draft["args"]) - draft["parsed"] < _DRAFT_STEP:
+                continue
+            draft["parsed"] = len(draft["args"])
+            args = parse_partial_json(draft["args"])
+            text = draft_text(args) if isinstance(args, dict) else ""
+            if len(text) > draft["sent"]:
+                self._emit("artifact_draft", {
+                    "agent": label, "tool": draft["tool"], "title": str(args.get("title") or ""),
+                    "text": text[draft["sent"]:],
+                })
+                draft["sent"] = len(text)
 
     def _separate_summary_parts(self, run_id: str, label: str, content: list) -> None:
         """Start each part of a reasoning summary on its own paragraph.

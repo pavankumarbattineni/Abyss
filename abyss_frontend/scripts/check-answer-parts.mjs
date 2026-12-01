@@ -124,10 +124,9 @@ assert.deepEqual(
   ["text", "activity", "artifact", "text"],
 );
 
-// The same artifact changed twice in one answer: one card, its latest version.
+// The same artifact changed twice in one answer: a card for each version, in order.
 const v3 = { ...write, id: "w3", at: 6, output: JSON.stringify({ ...saved, version: 3 }) };
-const once = answerParts("Intro.Done.", [write, v3]).filter((part) => part.kind === "artifact");
-assert.equal(once.length, 1);
-assert.equal(artifactCard(once[0].item).ref.version, 3);
+const both = answerParts("Intro.Done.", [write, v3]).filter((part) => part.kind === "artifact");
+assert.deepEqual(both.map((part) => artifactCard(part.item).ref.version), [2, 3]);
 
 console.log(`answer layout check: all ${cases.length + background.length + grouping.length} cases pass`);

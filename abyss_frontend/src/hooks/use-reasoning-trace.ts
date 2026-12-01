@@ -62,7 +62,34 @@ function reasoningReducer(trace: ReasoningTrace, action: ReasoningAction): Reaso
         run.isDelegated ? run : { ...run, status: "succeeded" },
       );
 
+    case "artifact_draft": {
+      const draft = trace.artifactDraft;
+      return {
+        ...trace,
+        artifactDraft: {
+          tool: action.data.tool,
+          title: action.data.title || draft?.title || "",
+          text: (draft?.text ?? "") + action.data.text,
+        },
+      };
+    }
+
     case "tool_start":
+      // An artifact tool starting means its code is written: the draft gives way to its card.
+      if (action.data.artifact) {
+        return {
+          ...startToolCallSegment(
+            trace,
+            action.data.agent_name,
+            action.data.tool_name,
+            action.data.at,
+            action.data.input,
+            action.data.background,
+            action.data.artifact,
+          ),
+          artifactDraft: null,
+        };
+      }
       return startToolCallSegment(
         trace,
         action.data.agent_name,

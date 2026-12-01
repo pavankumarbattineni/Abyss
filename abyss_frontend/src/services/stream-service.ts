@@ -42,6 +42,7 @@ function parseSseFrame(frame: string): StreamEvent | null {
     case "thread_title":
     case "done":
     case "notice":
+    case "artifact_draft":
     case "error":
     case "tool_approval_required":
       return { id, type: eventType, data: payload } as StreamEvent;

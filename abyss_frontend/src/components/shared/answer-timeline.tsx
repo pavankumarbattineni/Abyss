@@ -18,7 +18,7 @@ import {
 } from "@/lib/reasoning";
 import { cn } from "@/lib/utils";
 import type { ReasoningTrace, TimelineItem } from "@/types";
-import { ArtifactCard, ArtifactWritingCard } from "./artifacts";
+import { ArtifactCard, ArtifactDraftPanel, ArtifactWritingCard } from "./artifacts";
 import { CopyButton } from "./copy-button";
 import { MarkdownContent } from "./markdown-content";
 
@@ -83,6 +83,7 @@ export function AnswerTimeline({ content, trace, isStreaming, agentNames = {} }:
           />
         );
       })}
+      {isStreaming && trace.artifactDraft && <ArtifactDraftPanel draft={trace.artifactDraft} />}
     </div>
   );
 }

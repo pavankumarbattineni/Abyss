@@ -25,11 +25,12 @@ from services.artifact_service import ArtifactError, ArtifactService, Edit, numb
 from utils.errors import NotFoundError
 
 ArtifactType = Literal["html", "react", "markdown"]
+# The tools whose call carries an artifact's code: the chat shows it as it is written.
+ARTIFACT_WRITE_TOOLS = frozenset({"write_artifact", "edit_artifact"})
 _service = ArtifactService()
 
 
 class WriteArtifactInput(BaseModel):
-    content: str = Field(description="The full content (create, replace) or the part to add at the end (append).")
     mode: Literal["create", "replace", "append"] = Field(
         "create",
         description="create: a new artifact. replace: rewrite an existing one completely (redesigns only). "
@@ -41,6 +42,8 @@ class WriteArtifactInput(BaseModel):
     )
     artifact_id: Optional[str] = Field(None, description="The artifact to replace or append to.")
     note: Optional[str] = Field(None, description="What this version is, in a few words.")
+    # Last: the title arrives before the code, so the chat can name what it is writing.
+    content: str = Field(description="The full content (create, replace) or the part to add at the end (append).")
 
 
 class EditItem(BaseModel):
@@ -144,6 +147,15 @@ def build_artifact_tools(
         ),
     ]
     return [artifact_step(tool) for tool in tools]
+
+
+def draft_text(args: dict) -> str:
+    """The code an artifact tool's (partial) arguments carry: the page being
+    written, or the replacement text of the edits being made."""
+    if isinstance(args.get("content"), str):
+        return args["content"]
+    edits = args.get("edits") if isinstance(args.get("edits"), list) else []
+    return "\n\n".join(e["new"] for e in edits if isinstance(e, dict) and isinstance(e.get("new"), str))
 
 
 def thread_artifacts_note(artifacts: list[Artifact]) -> str:

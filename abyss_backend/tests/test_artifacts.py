@@ -75,8 +75,8 @@ def test_the_chat_gets_a_card_and_never_the_page():
     assert json.loads(steps[0]["input"])["content_chars"] == 50_006 and "xxxx" not in steps[0]["input"]
     assert steps[0]["output"] == result  # the card's data
     assert "\n" not in steps[1]["output"]  # a read keeps only its first line
-    events = [c for c in sent if c.get("type") in ("tool_start", "tool_end")]
-    assert all(c["data"]["artifact"] for c in events)
+    events = [c for c in sent if c.get("event_type") in ("tool_start", "tool_end")]
+    assert len(events) == 4 and all(c["data"]["artifact"] for c in events)
 
 
 def test_the_prompt_says_when_to_use_artifacts_and_lists_this_threads():
@@ -93,3 +93,30 @@ def test_the_prompt_says_when_to_use_artifacts_and_lists_this_threads():
     assert spec_for("live-preview") in guide  # the rules pages run under come with it
     assert prompt.endswith(note)  # last: it changes when an artifact is written
     assert "Artifacts in this conversation" not in build_parent_prompt("Role.", [])
+
+
+def test_the_code_streams_to_the_chat_while_the_call_is_written():
+    from langchain_core.messages import AIMessageChunk
+
+    sent = []
+    projector = StreamProjector(sent.append)
+    page = "<html><body>" + "<p>Hello</p>" * 200 + "</body></html>"
+    args = json.dumps({"mode": "create", "title": "Hello page", "type": "html", "content": page})
+
+    def stream(name, text, index=0):
+        pieces = [text[i:i + 37] for i in range(0, len(text), 37)]
+        for n, piece in enumerate(pieces):
+            chunk = AIMessageChunk(content="", tool_call_chunks=[
+                {"name": name if n == 0 else None, "args": piece, "id": "c1" if n == 0 else None, "index": index},
+            ])
+            projector.handle({"event": "on_chat_model_stream", "run_id": "r1", "data": {"chunk": chunk},
+                              "metadata": {"langgraph_node": "model", "langgraph_checkpoint_ns": ""}})
+
+    stream("write_artifact", args)
+    drafts = [c["data"] for c in sent if c.get("event_type") == "artifact_draft"]
+    assert drafts and drafts[0]["title"] == "Hello page" and drafts[0]["tool"] == "write_artifact"
+    shown = "".join(d["text"] for d in drafts)
+    assert page.startswith(shown) and len(shown) > len(page) * 0.8  # nearly all, in order, nothing repeated
+    sent.clear()
+    stream("search_web", json.dumps({"query": "x" * 2000}), index=1)  # other tools: never shown
+    assert not [c for c in sent if c.get("event_type") == "artifact_draft"]
