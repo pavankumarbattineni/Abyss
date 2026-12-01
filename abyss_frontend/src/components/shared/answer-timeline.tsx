@@ -7,6 +7,7 @@ import { BookOpenText, Brain, ChevronRight, Loader2, UsersRound, Wrench } from "
 
 import {
   answerParts,
+  artifactCard,
   backgroundActivity,
   formatElapsed,
   groupStepsByAgent,
@@ -17,6 +18,7 @@ import {
 } from "@/lib/reasoning";
 import { cn } from "@/lib/utils";
 import type { ReasoningTrace, TimelineItem } from "@/types";
+import { ArtifactCard, ArtifactWritingCard } from "./artifacts";
 import { CopyButton } from "./copy-button";
 import { MarkdownContent } from "./markdown-content";
 
@@ -64,6 +66,7 @@ export function AnswerTimeline({ content, trace, isStreaming, agentNames = {} }:
     <div className="flex min-w-0 flex-col">
       {parts.map((part, index) => {
         const isLast = index === parts.length - 1;
+        if (part.kind === "artifact") return <ArtifactPart key={part.item.id} item={part.item} />;
         return part.kind === "text" ? (
           <MarkdownContent key={`text-${index}`} content={part.text} isStreaming={isStreaming && isLast} />
         ) : (
@@ -81,6 +84,17 @@ export function AnswerTimeline({ content, trace, isStreaming, agentNames = {} }:
         );
       })}
     </div>
+  );
+}
+
+/** An artifact the agent wrote or changed at this point: its card (lib/reasoning artifactCard). */
+function ArtifactPart({ item }: { item: Extract<TimelineItem, { kind: "tool_call" }> }) {
+  const card = artifactCard(item);
+  if (!card) return null;
+  if (card.status === "writing") return <ArtifactWritingCard title={card.title} chars={card.chars} />;
+  const { ref } = card;
+  return (
+    <ArtifactCard id={ref.artifact_id} title={ref.title} type={ref.type} version={ref.version} note={ref.note} layout="inline" />
   );
 }
 

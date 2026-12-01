@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 
+import { artifactKeys } from "@/lib/artifacts";
 import { writeDraft } from "@/lib/drafts";
 import { forgetThread, isThreadGone, listNewThread, newThread, setThreadTitle } from "@/lib/threads";
 import { streamService, threadService } from "@/services";
@@ -110,6 +111,10 @@ export function useChatStream({
       }
 
       reasoning.dispatch(event);
+      // An artifact written or changed: lists and its viewer show the new version.
+      if (event.type === "tool_end" && event.data.artifact) {
+        void queryClient.invalidateQueries({ queryKey: artifactKeys.all });
+      }
 
       if (event.type === "token") {
         accumulatedRef.current += event.data.content;

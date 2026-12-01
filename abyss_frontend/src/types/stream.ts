@@ -17,12 +17,12 @@ export interface StreamDispatchDecisionEvent {
 export interface StreamToolStartEvent {
   type: "tool_start";
   /** `background`: the tool's running status when it declared itself a background step (backend tool_display.py). */
-  data: { tool_name: string; agent_name: string; at?: number; input?: string; background?: string };
+  data: { tool_name: string; agent_name: string; at?: number; input?: string; background?: string; artifact?: boolean };
 }
 
 export interface StreamToolEndEvent {
   type: "tool_end";
-  data: { tool_name: string; agent_name: string; output?: string; background?: string };
+  data: { tool_name: string; agent_name: string; output?: string; background?: string; artifact?: boolean };
 }
 
 export interface StreamReasoningStartEvent {
@@ -207,6 +207,8 @@ export interface ReasoningToolCallStep {
   truncated: boolean;
   /** Set for a background step: the status shown while it ran (see lib/reasoning isBackgroundStep). */
   background?: string;
+  /** Set for an artifact tool's call (see lib/reasoning artifactCard). */
+  artifact?: boolean;
   /** Length of the answer text when this step began: where it sits in the answer (see lib/reasoning answerParts). */
   at?: number;
 }

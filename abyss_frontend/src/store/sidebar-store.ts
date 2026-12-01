@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { ComponentType } from "react";
-import { Activity, BotMessageSquare, PencilRuler, ScrollText } from "lucide-react";
+import { Activity, BotMessageSquare, GalleryVerticalEnd, PencilRuler, ScrollText } from "lucide-react";
 
 import { McpLogo } from "@/components/shared/mcp-logo";
 
@@ -17,6 +17,8 @@ export const SIDEBAR_NAV_ITEMS: SidebarNavItem[] = [
   { id: "agents", label: "Agents", href: "/agents", icon: BotMessageSquare },
   // Where agents are designed and edited (create at /agents/create).
   { id: "agent-builder", label: "Agent Studio", href: "/agents/create", icon: PencilRuler },
+  // Pages, components and documents the agents wrote (components/shared/artifacts).
+  { id: "artifacts", label: "Artifacts", href: "/artifacts", icon: GalleryVerticalEnd },
   // The user's remote MCP servers, named for what they do for agents.
   { id: "mcp", label: "Connectors", href: "/mcp", icon: McpLogo },
   { id: "skills", label: "Skills", href: "/skills", icon: ScrollText },

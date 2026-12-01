@@ -34,6 +34,13 @@ interface CodePreviewProps {
   kind: PreviewKind;
   language: string;
   code: string;
+  /**
+   * block: in the chat, with its actions and full-screen toggle.
+   * fill: the whole of its container (an artifact's viewer, which has its own actions).
+   * thumbnail: a still, scaled-down page for a card -- laid out at desktop width,
+   *   not interactive, no messages.
+   */
+  variant?: "block" | "fill" | "thumbnail";
 }
 
 interface FrameState {
@@ -84,7 +91,9 @@ const freshFrame = (key: string): FrameState => ({
  * (see lib/code-preview.ts for the isolation rules). Preview shows only the
  * running page, Code only its source -- the same pattern as InteractiveBlock.
  */
-export function CodePreview({ kind, language, code }: CodePreviewProps) {
+export function CodePreview({ kind, language, code, variant = "block" }: CodePreviewProps) {
+  const embedded = variant !== "block";
+  const thumbnail = variant === "thumbnail";
   const [mode, setMode] = useState<"preview" | "code">("preview");
   // The frame follows the app's theme: a page without its own background sits on the chat.
   const { resolvedTheme } = useTheme();
@@ -253,8 +262,9 @@ export function CodePreview({ kind, language, code }: CodePreviewProps) {
     columnWidth,
     height,
     fill: frame.fill,
-    contentWidth: frame.contentWidth,
-    fullscreenHeight: fullscreen ? stageHeight : undefined,
+    // A thumbnail shows the page as a desktop browser would, scaled down to the card.
+    contentWidth: thumbnail ? Math.max(frame.contentWidth, PREVIEW_SIZES.desktopWidth) : frame.contentWidth,
+    fullscreenHeight: fullscreen || embedded ? stageHeight : undefined,
   });
 
   const actions = (
@@ -277,17 +287,16 @@ export function CodePreview({ kind, language, code }: CodePreviewProps) {
     // No header on the block itself: its actions sit under it (see BlockActions),
     // or form the header of the full-screen layer. The iframe's parents never
     // change, so switching to full screen keeps the running page.
-    <div className="group/block mb-3 last:mb-0">
-    {!fullscreen && actions}
+    <div className={embedded ? "h-full" : "group/block mb-3 last:mb-0"} aria-hidden={thumbnail || undefined}>
+    {!fullscreen && !embedded && actions}
     <div
       role={fullscreen ? "dialog" : undefined}
       aria-modal={fullscreen || undefined}
       aria-label={fullscreen ? `Live preview (${label}), full screen` : `Live preview (${label})`}
       className={cn(
         "overflow-hidden font-sans text-sm leading-normal",
-        fullscreen
-          ? FULLSCREEN_CLASS
-          : "rounded-xl",
+        fullscreen ? FULLSCREEN_CLASS : embedded ? "flex h-full min-h-0 flex-col" : "rounded-xl",
+        thumbnail && "pointer-events-none select-none",
       )}
     >
       {fullscreen && actions}
@@ -296,14 +305,14 @@ export function CodePreview({ kind, language, code }: CodePreviewProps) {
           <CodeBlock language={language} code={code} />
         </div>
       ) : (
-        <div className={cn(fullscreen && "flex min-h-0 flex-1 flex-col")}>
+        <div className={cn((fullscreen || embedded) && "flex min-h-0 flex-1 flex-col")}>
           {doc && (
             // A wide or full-screen page is laid out at its own (desktop) size
             // and scaled down to the column, so it shows whole, never clipped.
             <div
               ref={setStage}
-              className={cn("overflow-hidden", fullscreen && "min-h-0 flex-1")}
-              style={fullscreen ? undefined : { height: layout.displayHeight }}
+              className={cn("overflow-hidden", (fullscreen || embedded) && "min-h-0 flex-1")}
+              style={fullscreen || embedded ? undefined : { height: layout.displayHeight }}
             >
               <iframe
                 key={reloadKey}
@@ -314,6 +323,7 @@ export function CodePreview({ kind, language, code }: CodePreviewProps) {
                 // cookies or storage, no popups and no navigation.
                 sandbox="allow-scripts allow-forms"
                 referrerPolicy="no-referrer"
+                tabIndex={thumbnail ? -1 : undefined}
                 onLoad={() => {
                   const seen = loads.current.key === reloadKey ? loads.current.count + 1 : 1;
                   loads.current = { key: reloadKey, count: seen };
@@ -347,7 +357,7 @@ export function CodePreview({ kind, language, code }: CodePreviewProps) {
               <AppWindow className="size-4" /> Preparing preview…
             </div>
           )}
-          {notes.length > 0 && errors.length === 0 && !failed && (
+          {!thumbnail && notes.length > 0 && errors.length === 0 && !failed && (
             <div role="status" className="mt-2 flex flex-col gap-1 rounded-lg bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
               {notes.map((note) => (
                 <p key={note} className="break-words">
@@ -356,7 +366,7 @@ export function CodePreview({ kind, language, code }: CodePreviewProps) {
               ))}
             </div>
           )}
-          {(errors.length > 0 || failed) && (
+          {!thumbnail && (errors.length > 0 || failed) && (
             <div role="alert" className="mt-2 flex flex-col gap-2 rounded-lg bg-destructive/5 px-3 py-2 text-xs">
               <p className="flex items-center gap-1.5 font-medium text-destructive">
                 <TriangleAlert className="size-3.5 shrink-0" />

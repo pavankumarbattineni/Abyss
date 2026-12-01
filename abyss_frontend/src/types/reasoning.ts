@@ -28,13 +28,17 @@ export type TimelineItem =
       at?: number;
       /** A background step's running status ("Finding images…"): the chat lists no step for it. */
       background?: string;
+      /** An artifact tool's call: a write shows as the artifact's card (lib/reasoning artifactCard). */
+      artifact?: boolean;
     };
 
 /** A piece of an answer shown in order: text the agent wrote, or the steps
  * it took at that point (between the text before and after them). */
 export type AnswerPart =
   | { kind: "text"; text: string }
-  | { kind: "activity"; items: TimelineItem[] };
+  | { kind: "activity"; items: TimelineItem[] }
+  /** An artifact written or changed at this point, shown as its card. */
+  | { kind: "artifact"; item: Extract<TimelineItem, { kind: "tool_call" }> };
 
 export interface SynthesisState {
   agentsCompleted: string[];

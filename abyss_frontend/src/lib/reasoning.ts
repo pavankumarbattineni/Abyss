@@ -1,4 +1,4 @@
-import type { AgentRun, AnswerPart, ReasoningStep, ReasoningTrace, TimelineItem } from "@/types";
+import type { AgentRun, AnswerPart, ArtifactRef, ReasoningStep, ReasoningTrace, TimelineItem } from "@/types";
 
 // A turn's reasoning as one chronological timeline across all agents (main
 // agent thinks -> delegates -> the specialist thinks / calls tools -> main
@@ -90,6 +90,7 @@ export function startToolCallSegment(
   at?: number,
   input?: string,
   background?: string,
+  artifact?: boolean,
 ): ReasoningTrace {
   return push(trace, agentName, {
     kind: "tool_call",
@@ -100,6 +101,7 @@ export function startToolCallSegment(
     at,
     input: input || undefined,
     background: background || undefined,
+    artifact: artifact || undefined,
   });
 }
 
@@ -154,6 +156,7 @@ export function applyReasoningStep(trace: ReasoningTrace, step: ReasoningStep): 
         durationMs: step.duration_ms || undefined,
         at: step.at,
         background: step.background || undefined,
+        artifact: step.artifact || undefined,
       });
     default:
       return trace;
@@ -191,7 +194,8 @@ export function answerParts(content: string, timeline: TimelineItem[]): AnswerPa
       if (text.trim()) parts.push({ kind: "text", text });
     }
     const last = parts.at(-1);
-    if (last?.kind === "activity") last.items.push(item);
+    if (item.kind === "tool_call" && artifactCard(item)) parts.push({ kind: "artifact", item });
+    else if (last?.kind === "activity") last.items.push(item);
     else parts.push({ kind: "activity", items: [item] });
   }
   const rest = content.slice(cursor);
@@ -297,4 +301,31 @@ export function workTime(items: TimelineItem[]): number | undefined {
     0,
   );
   return total || undefined;
+}
+
+/**
+ * What an artifact step shows as a card, or null for one that shows as a
+ * plain step (a read, or a write the tool rejected -- its error stays visible).
+ * A write still running is a "writing" card with the title it was given; a
+ * finished one is the artifact it saved (the tool's result, ArtifactRef).
+ */
+export function artifactCard(
+  item: Extract<TimelineItem, { kind: "tool_call" }>,
+): { status: "writing"; title: string; chars: number } | { status: "saved"; ref: ArtifactRef } | null {
+  if (!item.artifact || item.toolName === "read_artifact") return null;
+  if (item.status === "running") {
+    const input = parseJson<{ title?: string; content_chars?: number }>(item.input);
+    return { status: "writing", title: input?.title || "artifact", chars: input?.content_chars ?? 0 };
+  }
+  const ref = parseJson<ArtifactRef>(item.output);
+  return ref?.artifact_id ? { status: "saved", ref } : null;
+}
+
+function parseJson<T>(text: string | undefined): T | null {
+  if (!text?.startsWith("{")) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
 }
