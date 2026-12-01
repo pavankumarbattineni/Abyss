@@ -41,7 +41,7 @@ export function ArtifactsPage() {
   const filtered = !!(filters.agent || filters.type || query);
 
   return (
-    <div className="flex flex-col gap-5 p-4 sm:p-6">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 sm:px-8 sm:py-6 lg:px-14">
       <PageHeader
         title="Artifacts"
         description="Pages, components and documents your agents wrote. Open one to see its versions, download it or continue the conversation."
