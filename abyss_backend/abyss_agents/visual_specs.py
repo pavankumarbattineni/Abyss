@@ -352,6 +352,35 @@ GUIDES: dict[str, str] = {
         "#/page links or location.hash, never location = URL."
     ),
 }
+# How to build an artifact well (abyss_agents/artifacts.py): one guide for every
+# agent, fetched before writing or changing one, with the live-preview rules
+# pages and components run under.
+GUIDES["artifact"] = (
+    "Building an artifact. For artifacts this guide comes before your role's own "
+    "style preferences; what the user asked for comes first of all.\n"
+    "- Plan first: who it is for, what it must let them do, its sections or "
+    "screens. Build all of it -- working, not a mockup or placeholder.\n"
+    "- Pages and components: define colours, spacing and radii once as CSS "
+    "variables (or one Tailwind palette) with light and dark values, and use only "
+    "those; a clear type hierarchy (one or two families, a few sizes, contrasting "
+    "weights); one consistent spacing scale. Every button, link, tab, toggle and "
+    "form does what it says; realistic content (never lorem ipsum unless asked); "
+    "empty, loading and error states where they can happen. Responsive from 375px "
+    "phones to wide desktops, no horizontal scrolling; semantic HTML, visible "
+    "focus, 4.5:1 text contrast, labelled controls, prefers-reduced-motion "
+    "respected. Draw icons and illustrations with inline SVG.\n"
+    "- Documents: a title, then headings that state each section's point; short "
+    "paragraphs, lists for steps, tables to compare; facts only from the "
+    "conversation and tools.\n"
+    "- Before saving, check it: valid syntax and closed tags, every function and "
+    "variable defined before use, ids and selectors that match, no imports or "
+    "files beyond those allowed below. Fix what fails, then save.\n"
+    "- A change: read_artifact, then edit_artifact with exact replacements of only "
+    "what must change, keeping the existing design; replace it whole only for a "
+    "redesign. If an edit is rejected, read again and retry. A long page: write "
+    "its first part, then add the rest with mode append.\n\n"
+    + GUIDES["live-preview"]
+)
 _GUIDE_ALIASES = {"html": "live-preview", "jsx": "live-preview"}
 
 

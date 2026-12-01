@@ -60,7 +60,7 @@ def test_a_response_may_come_before_further_tool_calls():
 
 def test_live_previews_blend_into_the_chat():
     # The live-preview rules are fetched on demand (get_visual_format), not in the prompt.
-    assert 'get_visual_format("live-preview")' in build_parent_prompt("Role.", [])
+    assert 'get_visual_format("artifact")' in build_parent_prompt("Role.", [])
     guide = spec_for("html")
     assert guide == spec_for("jsx") == spec_for("live-preview")
     assert "page background transparent" in guide and "prefers-color-scheme" in guide
@@ -127,9 +127,10 @@ def test_prompts_stay_within_their_size_budget():
     reasons natively), which was measured here although native models never
     received it. -~1,470 (parent) with the abyss-ui component reference and the
     live-preview rules fetched on demand (get_visual_format guides), and a
-    repeated parallel-calls line dropped."""
-    assert len(build_parent_prompt("", [])) < 6500
-    assert len(build_parent_prompt("", SUBS)) < 7800  # + delegation rules
+    repeated parallel-calls line dropped. +~690 (parent) for the Artifacts
+    section (when to write one, edit instead of rewriting, long pages in parts)."""
+    assert len(build_parent_prompt("", [])) < 7100
+    assert len(build_parent_prompt("", SUBS)) < 8450  # + delegation rules
     assert len(build_sub_agent_prompt("")) < 2650
 
 

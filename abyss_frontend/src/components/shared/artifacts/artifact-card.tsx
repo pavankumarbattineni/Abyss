@@ -1,0 +1,87 @@
+"use client";
+
+import { ChevronRight } from "lucide-react";
+
+import { ARTIFACT_TYPE_LABELS, useArtifactViewer } from "@/lib/artifacts";
+import type { ArtifactType } from "@/types";
+import { RelativeTime } from "../relative-time";
+import { ArtifactThumbnail } from "./artifact-thumbnail";
+
+interface ArtifactCardProps {
+  id: string;
+  title: string;
+  type: ArtifactType;
+  version: number;
+  /**
+   * tile: thumbnail over the title and time (a new thread's recent artifacts,
+   * the Artifacts page). inline: a row in an answer, where it was written.
+   */
+  layout: "tile" | "inline";
+  /** tile: when it last changed. */
+  updatedAt?: string;
+  /** tile: a second line, e.g. the agent and type. */
+  detail?: string;
+  /** inline: what this version changed. */
+  note?: string;
+  excerpt?: string | null;
+}
+
+/** An artifact: opens it full screen. */
+export function ArtifactCard({ id, title, type, version, layout, updatedAt, detail, note, excerpt }: ArtifactCardProps) {
+  const viewer = useArtifactViewer();
+  const label = ARTIFACT_TYPE_LABELS[type];
+  const open = () => viewer.open(id, layout === "inline" ? version : undefined);
+
+  if (layout === "inline") {
+    return (
+      <button
+        type="button"
+        onClick={open}
+        className="group/artifact my-3 flex w-full max-w-md items-center gap-3 rounded-xl border border-border bg-card p-2 pr-3 text-left font-sans transition-colors hover:border-foreground/20 hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      >
+        <ArtifactThumbnail id={id} type={type} version={version} excerpt={excerpt} className="h-16 w-24 shrink-0 rounded-lg" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium text-foreground">{title}</span>
+          <span className="block truncate text-xs text-muted-foreground">
+            {label} · v{version}
+            {note ? ` · ${note}` : ""}
+          </span>
+        </span>
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover/artifact:translate-x-0.5" aria-hidden="true" />
+        <span className="sr-only">Open</span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={open}
+      className="group/artifact flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card text-left font-sans transition-colors hover:border-foreground/20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      <ArtifactThumbnail id={id} type={type} version={version} excerpt={excerpt} className="aspect-[16/9] w-full border-b border-border-soft" />
+      <span className="flex min-w-0 items-baseline justify-between gap-3 px-3.5 py-2.5">
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-medium text-foreground">{title}</span>
+          {detail && <span className="block truncate text-xs text-muted-foreground">{detail}</span>}
+        </span>
+        {updatedAt && <RelativeTime value={updatedAt} className="shrink-0" />}
+      </span>
+    </button>
+  );
+}
+
+/** An answer's card while its artifact is being saved. */
+export function ArtifactWritingCard({ title, chars }: { title: string; chars: number }) {
+  return (
+    <div className="my-3 flex w-full max-w-md items-center gap-3 rounded-xl border border-border bg-card p-2 pr-3 font-sans">
+      <div className="h-16 w-24 shrink-0 animate-pulse rounded-lg bg-muted/50" />
+      <span className="min-w-0 text-sm">
+        <span className="block truncate font-medium text-foreground">Writing {title}…</span>
+        {chars > 0 && (
+          <span className="block text-xs text-muted-foreground tabular-nums">{chars.toLocaleString()} characters</span>
+        )}
+      </span>
+    </div>
+  );
+}

@@ -159,9 +159,20 @@ _VISUALS = (
     "- Every number must come from the user or a tool result. For a value "
     "computed from a formula, give a calculator rather than doing the "
     "arithmetic yourself.\n"
-    "- An app or UI these components can't express: ONE runnable file, shown as "
-    "a live preview -- an ```html page or a ```jsx React component; get its "
-    'rules with get_visual_format("live-preview").'
+    "- An app or UI these components can't express: an artifact (below), an "
+    "html page or a react component."
+)
+
+# Pages, components and documents the user keeps and refines (abyss_agents/artifacts.py).
+_ARTIFACTS = (
+    "## Artifacts\n"
+    "- A web page, app or React component, or a standalone document the user "
+    "asked you to write (a report, plan, spec, letter, guide), is an artifact: "
+    "create it with write_artifact (type html, react or markdown) and never put "
+    "its code or text in the answer -- the answer says in a sentence or two "
+    "what you made or changed. Diagrams, visual blocks, abyss-ui blocks, "
+    "explanations and short code snippets stay in the answer as before.\n"
+    '- Before writing or changing one, get the guide: get_visual_format("artifact").'
 )
 
 _SUB_AGENT_OUTPUT = (
@@ -246,6 +257,7 @@ def build_parent_prompt(
     sub_agent_options: list[dict],
     has_skills: bool = False,
     user_context: str = "",
+    thread_artifacts: str = "",
 ) -> str:
     """Compose the full system prompt for the parent agent.
 
@@ -257,6 +269,8 @@ def build_parent_prompt(
         user_context: The user's Personalization (about_the_user); placed last,
             after the static sections, so they stay a cacheable prefix. The
             current time isn't here: it rides on the question (caching.py).
+        thread_artifacts: This conversation's artifacts (artifacts.py
+            thread_artifacts_note); last, as it changes when one is written.
     """
     return _join(
         system_prompt,
@@ -267,7 +281,9 @@ def build_parent_prompt(
         SKILLS_RULE if has_skills else "",
         _ANSWER_FORMAT,
         _VISUALS,
+        _ARTIFACTS,
         user_context,
+        thread_artifacts,
     )
 
 

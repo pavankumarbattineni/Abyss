@@ -1,0 +1,95 @@
+"""Artifacts: exact edits, how the agent reads them, and what the chat keeps of
+their calls (abyss_agents/artifacts.py, services/artifact_service.py)."""
+import json
+from types import SimpleNamespace
+
+import pytest
+from langchain_core.messages import ToolMessage
+
+from abyss_agents.artifacts import build_artifact_tools, thread_artifacts_note
+from abyss_agents.prompts import build_parent_prompt
+from abyss_agents.tool_display import ARTIFACT, is_artifact_step, shown_input
+from abyss_agents.visual_specs import spec_for
+from services.artifact_service import ArtifactError, Edit, apply_edits, numbered
+from services.stream_projector import StreamProjector
+
+PAGE = "<h1 style='color:red'>Hi</h1>\n<p>One</p>\n<p>Two</p>\n"
+
+
+def test_edits_apply_in_order_as_one_change():
+    edited = apply_edits(PAGE, [Edit("color:red", "color:blue"), Edit("<p>One</p>", "<p>First</p>")])
+    assert edited == "<h1 style='color:blue'>Hi</h1>\n<p>First</p>\n<p>Two</p>\n"
+
+
+@pytest.mark.parametrize(
+    ("edits", "why"),
+    [
+        ([Edit("color:green", "x")], "wasn't found"),
+        ([Edit("<p>", "<div>")], "appears 2 times"),
+        ([Edit("", "x")], "is empty"),
+        ([], "No edits"),
+        # The second edit is checked against the text after the first: nothing is applied.
+        ([Edit("<p>One</p>", "<p>Two</p>"), Edit("<p>Two</p>", "x")], "appears 2 times"),
+    ],
+)
+def test_an_edit_that_doesnt_match_exactly_once_changes_nothing(edits, why):
+    with pytest.raises(ArtifactError, match=why):
+        apply_edits(PAGE, edits)
+
+
+def test_the_agent_reads_with_line_numbers():
+    assert numbered("a\nb") == "1| a\n2| b"
+    assert numbered("\n".join("x" * 12)).splitlines()[11] == "12| x"
+
+
+def test_artifact_tools_are_marked_and_their_large_arguments_never_kept():
+    tools = build_artifact_tools("u", "a", lambda: None)
+    assert [t.name for t in tools] == ["write_artifact", "edit_artifact", "read_artifact"]
+    assert all(is_artifact_step(t.metadata) for t in tools)
+    meta = {ARTIFACT: True}
+    assert shown_input({"mode": "create", "title": "T", "content": "x" * 500}, meta) == {
+        "mode": "create", "title": "T", "content_chars": 500,
+    }
+    assert shown_input({"artifact_id": "1", "edits": [{"old": "a", "new": "b"}] * 3, "note": "n"}, meta) == {
+        "artifact_id": "1", "note": "n", "edits_count": 3,
+    }
+    assert shown_input({"content": "kept"}, {}) == {"content": "kept"}  # other tools: as they are
+
+
+def test_the_chat_gets_a_card_and_never_the_page():
+    sent = []
+    projector = StreamProjector(sent.append)
+    meta = {ARTIFACT: True, "langgraph_checkpoint_ns": ""}
+    result = json.dumps({"artifact_id": "a1", "title": "Pricing", "type": "html", "version": 2, "note": "Blue header"})
+
+    def run(run_id, args, output):
+        projector.handle({"event": "on_tool_start", "name": "write_artifact", "run_id": run_id,
+                          "metadata": meta, "data": {"input": args}})
+        projector.handle({"event": "on_tool_end", "name": "write_artifact", "run_id": run_id,
+                          "metadata": meta, "data": {"output": ToolMessage(output, tool_call_id=run_id)}})
+
+    run("r1", {"mode": "create", "title": "Pricing", "type": "html", "content": "<html>" + "x" * 50_000}, result)
+    run("r2", {"artifact_id": "a1"}, '"Pricing" (html), version 2 of 2, 50,006 characters. Line numbers...:\n1| <html>xxx')
+    steps = [s for s in projector.reasoning_steps if s["step"] == "tool_call"]
+    assert all(s["artifact"] for s in steps)
+    assert json.loads(steps[0]["input"])["content_chars"] == 50_006 and "xxxx" not in steps[0]["input"]
+    assert steps[0]["output"] == result  # the card's data
+    assert "\n" not in steps[1]["output"]  # a read keeps only its first line
+    events = [c for c in sent if c.get("type") in ("tool_start", "tool_end")]
+    assert all(c["data"]["artifact"] for c in events)
+
+
+def test_the_prompt_says_when_to_use_artifacts_and_lists_this_threads():
+    rows = [SimpleNamespace(id="a1", title="Pricing page", type="html", current_version=3)]
+    note = thread_artifacts_note(rows)
+    assert note == '## Artifacts in this conversation\n- a1: "Pricing page" (html, version 3)'
+    assert thread_artifacts_note([]) == ""
+    prompt = build_parent_prompt("Role.", [], thread_artifacts=note)
+    assert "## Artifacts\n" in prompt and "write_artifact" in prompt
+    # How to build one well is the central guide, fetched before writing or changing one.
+    assert 'get_visual_format("artifact")' in prompt and "edit_artifact" not in prompt
+    guide = spec_for("artifact")
+    assert "Before saving, check it" in guide and "edit_artifact" in guide
+    assert spec_for("live-preview") in guide  # the rules pages run under come with it
+    assert prompt.endswith(note)  # last: it changes when an artifact is written
+    assert "Artifacts in this conversation" not in build_parent_prompt("Role.", [])

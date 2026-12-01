@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 
+import { artifactKeys } from "@/lib/artifacts";
 import { writeDraft } from "@/lib/drafts";
 import { forgetThread, isThreadGone, listNewThread, newThread, setThreadTitle } from "@/lib/threads";
 import { streamService, threadService } from "@/services";
@@ -110,6 +111,10 @@ export function useChatStream({
       }
 
       reasoning.dispatch(event);
+      // An artifact written or changed: lists and its viewer show the new version.
+      if (event.type === "tool_end" && event.data.artifact) {
+        void queryClient.invalidateQueries({ queryKey: artifactKeys.all });
+      }
 
       if (event.type === "token") {
         accumulatedRef.current += event.data.content;
@@ -188,6 +193,9 @@ export function useChatStream({
         } else {
           setStreamIdParam(null);
         }
+        // "done" comes once the answer is saved: the saved copy (with its steps and
+        // artifact cards) replaces the local one, so it keeps them once it's no longer last.
+        void queryClient.invalidateQueries({ queryKey: ["thread-messages", resolvedThreadId] });
       } else if (event.type === "error") {
         // The run failed (e.g. the model provider was unreachable): keep any partial
         // answer and show the backend's friendly notice in the conversation itself --

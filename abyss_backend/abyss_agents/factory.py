@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 from langchain.agents import create_agent
 import constants
+from abyss_agents.artifacts import build_artifact_tools, thread_artifacts_note
 from abyss_agents.caching import ClaudeCacheMiddleware, CurrentTimeMiddleware
 from abyss_agents.history import ContextBudgetMiddleware, PastTurnTrimMiddleware, TurnStartSummarization
 from langchain.agents.middleware import (
@@ -46,6 +47,7 @@ from abyss_agents.visual_repair import VisualRepairMiddleware
 from abyss_agents.visual_formats import VisualFormatMiddleware, get_visual_format
 from abyss_agents.skills import LOAD_SKILL_TOOL_NAME, build_skill_tool, load_skill_catalogs
 from abyss_agents.subagent import build_sub_agent_tool
+from services.artifact_service import ArtifactService
 from constants import (
     LLM_CALL_MAX_RETRIES,
     LLM_CALL_RETRY_BACKOFF_SECONDS,
@@ -129,6 +131,7 @@ async def build_agent(
     specialist_llm: BaseChatModel | None = None,
     background_llm: BaseChatModel | None = None,
     fallback: tuple[BaseChatModel, str] | None = None,
+    thread_id: str | None = None,
 ) -> BuiltAgent:
     """Build and compile the parent agent graph for `agent_record`.
 
@@ -142,6 +145,7 @@ async def build_agent(
             summaries and visual repair; `llm` by default.
         fallback: (model, its name) to answer with when the provider stays
             down after the retries (the free Default models only); None: no switch.
+        thread_id: The conversation, whose artifacts the prompt lists.
         checkpointer: LangGraph checkpointer for conversation persistence. Sub-
             agents inherit it from the parent run, so an approval pause inside
             a sub-agent checkpoints and resumes on the same thread.
@@ -253,14 +257,21 @@ async def build_agent(
     # Last, so it marks the request exactly as sent: Claude's cache breakpoints.
     middleware.append(ClaudeCacheMiddleware())
 
+    # Pages, components and documents the user keeps: written once, then edited in place.
+    artifact_tools = build_artifact_tools(agent_record.user_id, agent_record.id, async_session_maker)
+    thread_artifacts = thread_artifacts_note(
+        await ArtifactService().for_thread(session, thread_id) if thread_id else []
+    )
+
     graph = create_agent(
         llm,
         # get_visual_format / load_skill: a visual format's spec or a skill's
         # instructions, looked up on demand; search_images: real images for
         # the `image` visual.
-        [*parent_tools, get_visual_format, search_images, *skill_tools, *sub_tools],
+        [*parent_tools, get_visual_format, search_images, *artifact_tools, *skill_tools, *sub_tools],
         system_prompt=build_parent_prompt(
             agent_record.system_prompt, sub_options, has_skills=bool(skill_tools), user_context=user_context,
+            thread_artifacts=thread_artifacts,
         ),
         middleware=middleware,
         checkpointer=checkpointer,

@@ -7,16 +7,18 @@ import { BookOpenText, Brain, ChevronRight, Loader2, UsersRound, Wrench } from "
 
 import {
   answerParts,
+  artifactCard,
   backgroundActivity,
   formatElapsed,
   groupStepsByAgent,
   humanizeIdentifier,
   mainAgentName,
-  thinkingTime,
   visibleSteps,
+  workTime,
 } from "@/lib/reasoning";
 import { cn } from "@/lib/utils";
 import type { ReasoningTrace, TimelineItem } from "@/types";
+import { ArtifactCard, ArtifactWritingCard } from "./artifacts";
 import { CopyButton } from "./copy-button";
 import { MarkdownContent } from "./markdown-content";
 
@@ -64,6 +66,7 @@ export function AnswerTimeline({ content, trace, isStreaming, agentNames = {} }:
     <div className="flex min-w-0 flex-col">
       {parts.map((part, index) => {
         const isLast = index === parts.length - 1;
+        if (part.kind === "artifact") return <ArtifactPart key={part.item.id} item={part.item} />;
         return part.kind === "text" ? (
           <MarkdownContent key={`text-${index}`} content={part.text} isStreaming={isStreaming && isLast} />
         ) : (
@@ -81,6 +84,17 @@ export function AnswerTimeline({ content, trace, isStreaming, agentNames = {} }:
         );
       })}
     </div>
+  );
+}
+
+/** An artifact the agent wrote or changed at this point: its card (lib/reasoning artifactCard). */
+function ArtifactPart({ item }: { item: Extract<TimelineItem, { kind: "tool_call" }> }) {
+  const card = artifactCard(item);
+  if (!card) return null;
+  if (card.status === "writing") return <ArtifactWritingCard title={card.title} chars={card.chars} />;
+  const { ref } = card;
+  return (
+    <ArtifactCard id={ref.artifact_id} title={ref.title} type={ref.type} version={ref.version} note={ref.note} layout="inline" />
   );
 }
 
@@ -123,8 +137,8 @@ function ActivityGroup({
   const rows = groupStepsByAgent(items);
 
   const title = live ? currentActivity(items.at(-1), displayName, isMain, busyWith) : summarize(items, displayName);
-  // How long it thought, once it's done: shown on the heading, before the steps open.
-  const thought = live ? null : formatElapsed(thinkingTime(items));
+  // How long its thoughts and tool calls took, once it's done: on the heading, before the steps open.
+  const elapsed = live ? null : formatElapsed(workTime(items));
   const pulse = live && (
     <span className="relative mr-0.5 flex size-2 shrink-0" aria-hidden="true">
       <span className="absolute inline-flex size-full animate-ping rounded-full bg-highlight opacity-60" />
@@ -152,7 +166,7 @@ function ActivityGroup({
       >
         {pulse}
         <span className={cn("truncate", live && "text-foreground/80")}>{title}</span>
-        {thought && <span className="shrink-0 tabular-nums">· Thought for {thought}</span>}
+        {elapsed && <span className="shrink-0 tabular-nums">· {elapsed}</span>}
         <ChevronRight
           className={cn("size-4 shrink-0 transition-transform", open && "rotate-90")}
           aria-hidden="true"

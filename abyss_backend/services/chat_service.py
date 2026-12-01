@@ -254,7 +254,10 @@ async def _load_pending_interrupts(
 
     llm_resolution = await resolve_llm_for_agent(session, agent_record)
     checkpointer = get_checkpointer()
-    built = await build_agent(session, agent_record, llm_resolution.llm, checkpointer, **llm_resolution.agent_models())
+    built = await build_agent(
+        session, agent_record, llm_resolution.llm, checkpointer,
+        **llm_resolution.agent_models(), thread_id=stream_record.thread_id,
+    )
     thread_config = {"configurable": {"thread_id": thread.id}}
     state_snapshot = await built.graph.aget_state(thread_config)
     return stream_record, thread, list(state_snapshot.interrupts)
@@ -761,7 +764,8 @@ async def _run_generation(
             projector.usage.run_model = (llm_provider_value, llm_model_value)
             checkpointer = get_checkpointer()
             built = await build_agent(
-                session, agent_record, llm_resolution.llm, checkpointer, **llm_resolution.agent_models(),
+                session, agent_record, llm_resolution.llm, checkpointer,
+                **llm_resolution.agent_models(), thread_id=thread_id,
             )
             graph = built.graph
             projector.sub_agent_names = built.sub_agent_names
@@ -887,7 +891,6 @@ async def _run_generation(
             # The title, started with the answer, is normally ready by now; its
             # event must come before "done" (SSE consumers stop on done).
             await _await_title(title_task)
-            projector._emit("done", {"message_id": assistant_msg.id, "total_chunks": projector.chunk_index})
 
             cost_usd = run_cost_usd()
             run_usage = usage_values()
@@ -899,7 +902,7 @@ async def _run_generation(
                     assistant_message_id=assistant_msg.id,
                     partial_content=None,
                     reasoning=json.dumps({"steps": projector.reasoning_steps}) if projector.reasoning_steps else None,
-                    total_chunks=projector.chunk_index,
+                    total_chunks=projector.chunk_index + 1,  # with the "done" chunk sent below
                     cost_usd=cost_usd,
                     completed_at=utcnow(),
                     updated_at=utcnow(),
@@ -912,6 +915,9 @@ async def _run_generation(
                 stream_manager.signal_done(stream_id)
                 return
             await session.commit()
+            # "done" only once the answer and its steps are saved: a client that
+            # fetches the thread on "done" gets them.
+            projector._emit("done", {"message_id": assistant_msg.id, "total_chunks": projector.chunk_index})
             stream_manager.signal_done(stream_id)
             logger.info("Stream %s completed (%d chunks)", stream_id, projector.chunk_index)
 

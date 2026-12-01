@@ -1,0 +1,141 @@
+"""Artifacts: list, view, rename, restore and delete what the agent wrote.
+
+Artifacts are written by the agent (abyss_agents/artifacts.py); the user
+manages them here. Every route is scoped to the caller's own artifacts
+(services/artifact_service.py), and a version's content never changes, so
+clients may cache it for good.
+"""
+import base64
+from datetime import datetime
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from database.models import Artifact
+from database.session import get_async_session
+from schemas.artifact import (
+    ArtifactContent,
+    ArtifactDetail,
+    ArtifactListResponse,
+    ArtifactRename,
+    ArtifactRestore,
+    ArtifactSummary,
+    ArtifactType,
+)
+from services.artifact_service import ArtifactService
+from utils.auth import get_current_user
+
+router = APIRouter(prefix="/artifacts", tags=["artifacts"])
+artifact_service = ArtifactService()
+
+
+def _encode_cursor(artifact: Artifact) -> str:
+    return base64.urlsafe_b64encode(f"{artifact.updated_at.isoformat()}|{artifact.id}".encode()).decode()
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, str]:
+    try:
+        updated_at, artifact_id = base64.urlsafe_b64decode(cursor.encode()).decode().split("|", 1)
+        return datetime.fromisoformat(updated_at), artifact_id
+    except Exception as exc:
+        raise ValueError("Invalid cursor") from exc
+
+
+def _summary(artifact: Artifact, agent_name: str, size: int, excerpt: Optional[str]) -> ArtifactSummary:
+    return ArtifactSummary(
+        id=artifact.id, title=artifact.title, type=artifact.type, agent_id=artifact.agent_id,
+        agent_name=agent_name, thread_id=artifact.thread_id, current_version=artifact.current_version,
+        size=size, excerpt=excerpt, created_at=artifact.created_at, updated_at=artifact.updated_at,
+    )
+
+
+async def _detail(session: AsyncSession, artifact: Artifact) -> ArtifactDetail:
+    versions = await artifact_service.versions(session, artifact.id)
+    return ArtifactDetail(
+        id=artifact.id, title=artifact.title, type=artifact.type, agent_id=artifact.agent_id,
+        thread_id=artifact.thread_id, current_version=artifact.current_version,
+        created_at=artifact.created_at, updated_at=artifact.updated_at,
+        versions=[dict(v._mapping) for v in versions],
+    )
+
+
+@router.get("", response_model=ArtifactListResponse)
+async def list_artifacts(
+    agent_id: Optional[str] = Query(default=None, description="Only this agent's artifacts."),
+    type: Optional[ArtifactType] = Query(default=None),
+    q: Optional[str] = Query(default=None, max_length=100, description="Words in the title."),
+    cursor: Optional[str] = Query(default=None, description="next_cursor of the previous page."),
+    limit: int = Query(default=24, ge=1, le=60),
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """The caller's artifacts, most recently changed first, a page at a time."""
+    items, more = await artifact_service.page(
+        session, user_id, agent_id=agent_id, type=type, query=q,
+        before=_decode_cursor(cursor) if cursor else None, limit=limit,
+    )
+    return ArtifactListResponse(
+        items=[_summary(*item) for item in items],
+        next_cursor=_encode_cursor(items[-1][0]) if more and items else None,
+    )
+
+
+@router.get("/{artifact_id}", response_model=ArtifactDetail)
+async def get_artifact(
+    artifact_id: str,
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """An artifact and its version history (without content)."""
+    return await _detail(session, await artifact_service.get(session, user_id, artifact_id))
+
+
+@router.get("/{artifact_id}/versions/{version}", response_model=ArtifactContent)
+async def get_artifact_version(
+    artifact_id: str,
+    version: int,
+    response: Response,
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """One version's content. Versions never change, so the browser may keep it."""
+    _, row = await artifact_service.version(session, user_id, artifact_id, version)
+    response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+    return ArtifactContent(version=row.version, content=row.content, note=row.note, size=row.size, created_at=row.created_at)
+
+
+@router.patch("/{artifact_id}", response_model=ArtifactDetail)
+async def rename_artifact(
+    artifact_id: str,
+    request: ArtifactRename,
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    artifact = await artifact_service.rename(session, user_id, artifact_id, request.title)
+    await session.commit()
+    return await _detail(session, artifact)
+
+
+@router.post("/{artifact_id}/restore", response_model=ArtifactDetail)
+async def restore_artifact_version(
+    artifact_id: str,
+    request: ArtifactRestore,
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Saves an earlier version again as the newest one (history is kept)."""
+    artifact = await artifact_service.restore(session, user_id, artifact_id, request.version)
+    await session.commit()
+    return await _detail(session, artifact)
+
+
+@router.delete("/{artifact_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_artifact(
+    artifact_id: str,
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Deletes the artifact and every version of it."""
+    await artifact_service.delete(session, user_id, artifact_id)
+    await session.commit()

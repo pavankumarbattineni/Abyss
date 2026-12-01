@@ -28,3 +28,34 @@ def background_status(metadata: dict | None) -> str | None:
     """The running status of a background step, from a stream event's metadata; None for any other tool."""
     status = (metadata or {}).get(BACKGROUND)
     return status if isinstance(status, str) and status.strip() else None
+
+
+# An artifact tool (abyss_agents/artifacts.py): the chat shows its call as the
+# artifact's card, not as a step. Its large arguments -- the whole page, the
+# edits -- are written to the artifact, so the run's steps (live and saved)
+# carry only their size.
+ARTIFACT = "abyss_artifact"
+_LARGE_ARGS = ("content", "edits")
+
+
+def artifact_step(tool: BaseTool) -> BaseTool:
+    """Marks `tool` as an artifact tool."""
+    tool.metadata = {**(tool.metadata or {}), ARTIFACT: True}
+    return tool
+
+
+def is_artifact_step(metadata: dict | None) -> bool:
+    return bool((metadata or {}).get(ARTIFACT))
+
+
+def shown_input(args: dict, metadata: dict | None) -> dict:
+    """A tool call's arguments as the chat keeps them: an artifact tool's large
+    ones replaced by their size ("content_chars": 12034, "edits_count": 3)."""
+    if not is_artifact_step(metadata):
+        return args
+    shown = {k: v for k, v in args.items() if k not in _LARGE_ARGS}
+    if isinstance(args.get("content"), str):
+        shown["content_chars"] = len(args["content"])
+    if isinstance(args.get("edits"), list):
+        shown["edits_count"] = len(args["edits"])
+    return shown

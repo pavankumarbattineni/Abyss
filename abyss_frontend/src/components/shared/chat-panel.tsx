@@ -40,6 +40,7 @@ import { MarkdownContent } from "./markdown-content";
 import { RelativeTime } from "./relative-time";
 import { AnswerTimeline } from "./answer-timeline";
 import { ChatGreeting } from "./chat-greeting";
+import { RecentArtifacts } from "./artifacts";
 import { COMPOSE_EVENT } from "./code-preview";
 import { useFormatMenu } from "./format-menu";
 import { readDraft, writeDraft } from "@/lib/drafts";
@@ -300,6 +301,7 @@ export function ChatPanel({
     <div className="flex w-full flex-col items-center gap-4">
       <ChatGreeting agentId={agent?.id} agentName={agent?.name} />
       {renderComposer(false)}
+      {agent?.id && <RecentArtifacts agentId={agent.id} className={CHAT_COLUMN} />}
       {sampleQuestions.length > 0 && (
         <div className={cn("w-full text-left", CHAT_COLUMN)}>
           <p className="mb-2 text-xs font-medium text-muted-foreground">Try asking</p>

@@ -5,7 +5,8 @@ from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, Nume
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database.session import Base
 from constants import (
-    MCP_CONNECTION_STATUS_CONNECTED, MCP_DEFAULT_TRANSPORT, SKILL_NAME_MAX_LENGTH, STREAM_STATUS_PENDING,
+    ARTIFACT_TITLE_MAX_LENGTH, MCP_CONNECTION_STATUS_CONNECTED, MCP_DEFAULT_TRANSPORT, SKILL_NAME_MAX_LENGTH,
+    STREAM_STATUS_PENDING,
 )
 
 def utcnow() -> datetime:
@@ -391,6 +392,50 @@ class TraceSpan(Base):
     inputs_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     outputs_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     meta: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+
+
+class Artifact(BasicModel):
+    """A page, React component or document the agent wrote (abyss_agents/artifacts.py):
+    edited in place, each change an ArtifactVersion. It belongs to the thread
+    (and agent) it was written in; deleting either removes it."""
+
+    __tablename__ = "artifacts"
+
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    agent_id: Mapped[str] = mapped_column(String(36), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    thread_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("threads.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    title: Mapped[str] = mapped_column(String(ARTIFACT_TITLE_MAX_LENGTH), nullable=False)
+    type: Mapped[str] = mapped_column(String(20), nullable=False)  # constants.ARTIFACT_TYPES
+    current_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+    __table_args__ = (
+        Index("ix_artifacts_user_updated", "user_id", "updated_at"),
+        Index("ix_artifacts_agent_updated", "agent_id", "updated_at"),
+    )
+
+
+class ArtifactVersion(Base):
+    """One saved state of an artifact: never changed once written."""
+
+    __tablename__ = "artifact_versions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    note: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    # The run that wrote it (null for a restore from the Artifacts screen).
+    stream_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("stream_records.id", ondelete="SET NULL"), nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    __table_args__ = (UniqueConstraint("artifact_id", "version", name="uq_artifact_versions_artifact_version"),)
 
 
 class ImageSite(Base):

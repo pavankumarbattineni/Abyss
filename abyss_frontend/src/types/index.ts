@@ -10,3 +10,4 @@ export * from "./usage";
 export * from "./profile";
 export * from "./trace";
 export * from "./skill";
+export * from "./artifact";

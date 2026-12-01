@@ -20,7 +20,7 @@ const bundled = await build({
   platform: "node",
   logLevel: "silent",
 });
-const { answerParts, visibleSteps, backgroundActivity, groupStepsByAgent, formatElapsed, thinkingTime } = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
+const { answerParts, visibleSteps, backgroundActivity, groupStepsByAgent, formatElapsed, workTime, artifactCard } = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
 
 const step = (id, at) => ({ kind: "tool_call", id, agent: "agent", toolName: "search", status: "succeeded", at });
 const shape = (parts) =>
@@ -107,7 +107,27 @@ const thoughts = [
   { kind: "tool_call", durationMs: 9_000 },
   { kind: "thought", durationMs: 25_000 },
 ];
-assert.equal(formatElapsed(thinkingTime(thoughts)), "1m 5s"); // thoughts only, tools left out
-assert.equal(thinkingTime([{ kind: "tool_call", durationMs: 5_000 }]), undefined);
+assert.equal(formatElapsed(workTime(thoughts)), "1m 14s"); // thoughts and tool calls together
+assert.equal(workTime([{ kind: "delegation", durationMs: 5_000 }]), undefined);
+
+// Artifacts: a saved write is its own card part, where it was written; a running
+// write is a "writing" card; a read or a rejected write stays an ordinary step.
+const saved = { artifact_id: "a1", title: "Pricing", type: "html", version: 2, note: "Blue header" };
+const write = { kind: "tool_call", id: "w", agent: "agent", toolName: "edit_artifact", status: "succeeded", artifact: true, at: 6, output: JSON.stringify(saved) };
+const read = { kind: "tool_call", id: "r", agent: "agent", toolName: "read_artifact", status: "succeeded", artifact: true, at: 6, output: '"Pricing" (html), version 1 of 1' };
+assert.deepEqual(artifactCard(write), { status: "saved", ref: saved });
+assert.equal(artifactCard(read), null);
+assert.equal(artifactCard({ ...write, output: "Error: Edit 1: the text to replace wasn't found." }), null);
+assert.deepEqual(artifactCard({ ...write, status: "running", output: undefined, input: '{"title":"Pricing","content_chars":1200}' }), { status: "writing", title: "Pricing", chars: 1200 });
+assert.deepEqual(
+  answerParts("Intro.Done.", [read, write]).map((part) => part.kind),
+  ["text", "activity", "artifact", "text"],
+);
+
+// The same artifact changed twice in one answer: one card, its latest version.
+const v3 = { ...write, id: "w3", at: 6, output: JSON.stringify({ ...saved, version: 3 }) };
+const once = answerParts("Intro.Done.", [write, v3]).filter((part) => part.kind === "artifact");
+assert.equal(once.length, 1);
+assert.equal(artifactCard(once[0].item).ref.version, 3);
 
 console.log(`answer layout check: all ${cases.length + background.length + grouping.length} cases pass`);

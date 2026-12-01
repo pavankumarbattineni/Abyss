@@ -70,6 +70,7 @@ function reasoningReducer(trace: ReasoningTrace, action: ReasoningAction): Reaso
         action.data.at,
         action.data.input,
         action.data.background,
+        action.data.artifact,
       );
 
     case "tool_end":
