@@ -13,12 +13,14 @@ export default function DashboardLayout({
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <MobileTopBar />
-        <main className="min-h-0 flex-1 overflow-y-auto">{children}</main>
+        <div className="relative min-h-0 flex-1">
+          <main className="h-full overflow-y-auto">{children}</main>
+          {/* Any artifact card opens it here, over the page beside the sidebar (?artifact=<id>). */}
+          <Suspense>
+            <ArtifactViewerHost />
+          </Suspense>
+        </div>
       </div>
-      {/* Any artifact card opens it full screen, over whatever page is open (?artifact=<id>). */}
-      <Suspense>
-        <ArtifactViewerHost />
-      </Suspense>
     </div>
   );
 }

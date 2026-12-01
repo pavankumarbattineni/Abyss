@@ -5,6 +5,7 @@ export * from "./collapsible";
 export * from "./data-table";
 export * from "./dialog";
 export * from "./drawer";
+export * from "./dropdown-menu";
 export * from "./form-error";
 export * from "./heading";
 export * from "./input";
