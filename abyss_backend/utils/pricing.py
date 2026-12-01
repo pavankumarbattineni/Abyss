@@ -36,20 +36,6 @@ def _lookup(provider: str, model: str) -> list[float | None] | None:
 CACHE_WRITE_PRICE_FACTOR = 1.25
 
 
-def cache_usage(usage: dict) -> tuple[int, int]:
-    """(tokens read from cache, tokens written to it) in a LangChain usage_metadata.
-
-    Both are part of its input_tokens. Writes come as `cache_creation`, or split
-    by cache length (LangChain then zeroes `cache_creation`)."""
-    details = usage.get("input_token_details") or {}
-    read = details.get("cache_read") or 0
-    written = sum(
-        details.get(key) or 0
-        for key in ("cache_creation", "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
-    )
-    return read, written
-
-
 def compute_cost_usd(
     provider: str | None,
     model: str | None,

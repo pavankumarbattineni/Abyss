@@ -4,7 +4,7 @@ import json
 import pytest
 
 from database.seed import CATALOG
-from utils.pricing import _PRICES_FILE, cache_savings_usd, cache_usage, compute_cost_usd
+from utils.pricing import _PRICES_FILE, cache_savings_usd, compute_cost_usd
 
 
 @pytest.mark.parametrize(
@@ -48,12 +48,3 @@ def test_claude_cache_writes_cost_more_and_reads_less():
     # A first turn only writes: it costs more than no cache (paid back on later hits).
     assert cache_savings_usd("anthropic", "claude-sonnet-4-6", 10_000, 0, 1_000, 8_000) == pytest.approx(-0.006)
 
-
-def test_cache_tokens_are_read_however_langchain_reports_them():
-    def usage(**details):
-        return {"input_token_details": details}
-
-    assert cache_usage(usage(cache_read=5, cache_creation=3)) == (5, 3)
-    # Split by cache length (LangChain then zeroes cache_creation).
-    assert cache_usage(usage(cache_read=5, cache_creation=0, ephemeral_5m_input_tokens=7)) == (5, 7)
-    assert cache_usage(usage(cache_read=None)) == (0, 0) and cache_usage({}) == (0, 0)

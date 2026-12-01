@@ -24,6 +24,8 @@ class UsageRunItem(BaseModel):
     cache_read_tokens: Optional[int] = None
     cache_write_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
+    # Output tokens spent reasoning (part of output_tokens).
+    reasoning_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
     cost_usd: Optional[float] = None
     cache_saved_usd: Optional[float] = None

@@ -21,6 +21,8 @@ class TraceSummary(BaseModel):
     # Prompt tokens read from / written to the provider's cache (part of prompt_tokens).
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    # Output tokens spent reasoning (part of completion_tokens).
+    reasoning_tokens: int = 0
     total_cost: Optional[float] = None
     span_count: int
     llm_calls: int
@@ -62,6 +64,8 @@ class TraceSpanOut(BaseModel):
     # Prompt tokens read from / written to the provider's cache (part of prompt_tokens).
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    # Output tokens spent reasoning (part of completion_tokens).
+    reasoning_tokens: int = 0
     total_cost: Optional[float] = None
     model: Optional[str] = None
     inputs: Optional[Any] = None
@@ -111,6 +115,8 @@ class TraceStats(BaseModel):
     prompt_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    # Output tokens spent reasoning (part of completion_tokens).
+    reasoning_tokens: int = 0
     by_day: list[TraceDayStat]
     by_model: list[TraceModelStat]
 

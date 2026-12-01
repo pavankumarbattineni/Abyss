@@ -3,6 +3,7 @@ import asyncio
 import inspect
 
 from services import chat_service
+from utils.token_usage import UsageLedger
 
 
 class _Result:
@@ -46,7 +47,7 @@ def _patch(monkeypatch, *, title="Kyoto Travel Plan", rowcount=1):
 async def test_the_title_is_saved_and_sent_to_the_stream(monkeypatch):
     log = _patch(monkeypatch)
     sent = []
-    await chat_service._title_thread("t1", "Plan a trip to Kyoto", None, [], chat_service.TitleUsage(), sent.append)
+    await chat_service._title_thread("t1", "Plan a trip to Kyoto", None, [], UsageLedger(), sent.append)
     assert sent == ["Kyoto Travel Plan"]
     assert {"title": "Kyoto Travel Plan"}.items() <= log[0].items() and log[-1] == "commit"
 
@@ -54,13 +55,13 @@ async def test_the_title_is_saved_and_sent_to_the_stream(monkeypatch):
 async def test_a_title_the_user_set_meanwhile_is_kept(monkeypatch):
     _patch(monkeypatch, rowcount=0)  # the update only touches an untitled thread
     sent = []
-    await chat_service._title_thread("t1", "Plan a trip", None, [], chat_service.TitleUsage(), sent.append)
+    await chat_service._title_thread("t1", "Plan a trip", None, [], UsageLedger(), sent.append)
     assert sent == []
 
 
 async def test_no_title_no_write(monkeypatch):
     log = _patch(monkeypatch, title=None)  # the model call failed
-    await chat_service._title_thread("t1", "Plan a trip", None, [], chat_service.TitleUsage(), lambda _t: None)
+    await chat_service._title_thread("t1", "Plan a trip", None, [], UsageLedger(), lambda _t: None)
     assert log == []
 
 

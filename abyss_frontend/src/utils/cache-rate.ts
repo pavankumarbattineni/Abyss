@@ -28,9 +28,15 @@ export function formatSaved(usd: number | null | undefined): string {
   return `${sign}$${Math.abs(usd).toFixed(4)}`;
 }
 
-/** "12K in · 800 out · 85% cached" for a trace or one model call. */
-export function tokenDetail(t: { prompt_tokens: number; completion_tokens: number; cache_read_tokens?: number }): string {
-  const parts = [`${formatTokens(t.prompt_tokens)} in`, `${formatTokens(t.completion_tokens)} out`];
+/** "12K in · 800 out (600 reasoning) · 85% cached" for a trace or one model call. */
+export function tokenDetail(t: {
+  prompt_tokens: number;
+  completion_tokens: number;
+  cache_read_tokens?: number;
+  reasoning_tokens?: number;
+}): string {
+  const out = `${formatTokens(t.completion_tokens)} out${t.reasoning_tokens ? ` (${formatTokens(t.reasoning_tokens)} reasoning)` : ""}`;
+  const parts = [`${formatTokens(t.prompt_tokens)} in`, out];
   const cached = cachedHint(t.cache_read_tokens, t.prompt_tokens);
   return (cached ? [...parts, cached] : parts).join(" · ");
 }

@@ -25,7 +25,7 @@ MAX_EXPORT_ROWS = 50_000
 # the app. They're still present in the JSON list response for the UI.
 _CSV_COLUMNS = (
     "agent_name", "status",
-    "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "total_tokens",
+    "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens", "total_tokens",
     "cost_usd", "cache_saved_usd", "llm_source", "provider", "model", "created_at", "completed_at",
 )
 
@@ -86,6 +86,7 @@ class UsageService:
             cache_read_tokens=record.cache_read_tokens,
             cache_write_tokens=record.cache_write_tokens,
             output_tokens=record.output_tokens,
+            reasoning_tokens=record.reasoning_tokens,
             total_tokens=total_tokens,
             cost_usd=float(record.cost_usd) if record.cost_usd is not None else None,
             cache_saved_usd=(
@@ -262,7 +263,7 @@ class UsageService:
     def _row_values(self, item: UsageRunItem) -> list:
         return [
             item.agent_name, item.status,
-            item.input_tokens, item.cache_read_tokens, item.cache_write_tokens, item.output_tokens, item.total_tokens,
+            item.input_tokens, item.cache_read_tokens, item.cache_write_tokens, item.output_tokens, item.reasoning_tokens, item.total_tokens,
             item.cost_usd, item.cache_saved_usd, item.llm_source, item.provider, item.model,
             item.created_at.isoformat() if item.created_at else None,
             item.completed_at.isoformat() if item.completed_at else None,
