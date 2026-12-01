@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { type ReactElement, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CodeXml, Copy, Download, Eye, MessageSquare, RotateCcw, Trash2, X } from "lucide-react";
@@ -17,6 +17,9 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from "@/components/ui";
 import { ARTIFACT_TYPE_LABELS, artifactFile, artifactKeys, artifactLanguage, artifactPreviewKind, useArtifactViewer } from "@/lib/artifacts";
 import { formatRelativeTime } from "@/lib/relative-time";
@@ -113,9 +116,11 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
   return (
     <>
       <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-3 py-2.5 font-sans sm:px-4">
-        <Button variant="ghost" size="icon-sm" onClick={viewer.close} aria-label="Close">
-          <X className="size-4" />
-        </Button>
+        <Hint label="Close">
+          <Button variant="ghost" size="icon-sm" onClick={viewer.close} aria-label="Close">
+            <X className="size-4" />
+          </Button>
+        </Hint>
         <div className="flex min-w-0 flex-1 flex-col">
           {renaming !== null ? (
             <form
@@ -136,16 +141,17 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
               />
             </form>
           ) : (
-            <DialogTitle asChild>
-              <button
-                type="button"
-                onClick={() => detail && setRenaming(detail.title)}
-                title="Rename"
-                className="max-w-full truncate rounded text-left text-base font-semibold text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                {detail?.title ?? "Loading…"}
-              </button>
-            </DialogTitle>
+            <Hint label="Rename">
+              <DialogTitle asChild>
+                <button
+                  type="button"
+                  onClick={() => detail && setRenaming(detail.title)}
+                  className="max-w-full truncate rounded text-left text-base font-semibold text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  {detail?.title ?? "Loading…"}
+                </button>
+              </DialogTitle>
+            </Hint>
           )}
           {detail && (
             <span className="truncate text-xs text-muted-foreground">
@@ -191,42 +197,52 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
 
         <div className="flex items-center gap-1">
           {detail && !isCurrent && shown !== null && (
-            <Button variant="outline" size="sm" onClick={() => restore.mutate(shown)} disabled={restore.isPending}>
-              <RotateCcw className="size-3.5" /> Restore
-            </Button>
+            <Hint label="Make this version the current one (saved as a new version)">
+              <Button variant="outline" size="sm" onClick={() => restore.mutate(shown)} disabled={restore.isPending}>
+                <RotateCcw className="size-3.5" /> Restore
+              </Button>
+            </Hint>
           )}
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Copy"
-            disabled={!content}
-            onClick={() => content && copyText(content.content, detail?.type === "markdown" ? "Document" : "Code")}
-          >
-            <Copy className="size-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Download"
-            disabled={!content || !detail}
-            onClick={() => {
-              if (!content || !detail) return;
-              const file = artifactFile(detail.title, detail.type, content.content);
-              downloadBlob(file.blob, file.name);
-            }}
-          >
-            <Download className="size-4" />
-          </Button>
+          <Hint label="Copy">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Copy"
+              disabled={!content}
+              onClick={() => content && copyText(content.content, detail?.type === "markdown" ? "Document" : "Code")}
+            >
+              <Copy className="size-4" />
+            </Button>
+          </Hint>
+          <Hint label="Download">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Download"
+              disabled={!content || !detail}
+              onClick={() => {
+                if (!content || !detail) return;
+                const file = artifactFile(detail.title, detail.type, content.content);
+                downloadBlob(file.blob, file.name);
+              }}
+            >
+              <Download className="size-4" />
+            </Button>
+          </Hint>
           {detail && (
-            <Button variant="ghost" size="icon-sm" aria-label="Open conversation" asChild>
-              <Link href={`/agents/${detail.agent_id}/threads/${detail.thread_id}`}>
-                <MessageSquare className="size-4" />
-              </Link>
-            </Button>
+            <Hint label="Open the conversation it was made in">
+              <Button variant="ghost" size="icon-sm" aria-label="Open conversation" asChild>
+                <Link href={`/agents/${detail.agent_id}/threads/${detail.thread_id}`}>
+                  <MessageSquare className="size-4" />
+                </Link>
+              </Button>
+            </Hint>
           )}
-          <Button variant="ghost" size="icon-sm" aria-label="Delete" onClick={() => setConfirmDelete(true)}>
-            <Trash2 className="size-4" />
-          </Button>
+          <Hint label="Delete the artifact and all its versions">
+            <Button variant="ghost" size="icon-sm" aria-label="Delete" onClick={() => setConfirmDelete(true)}>
+              <Trash2 className="size-4" />
+            </Button>
+          </Hint>
         </div>
       </header>
 
@@ -260,5 +276,15 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
         onConfirm={() => remove.mutate()}
       />
     </>
+  );
+}
+
+/** Names a control on hover and keyboard focus. */
+function Hint({ label, children }: { label: string; children: ReactElement }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
   );
 }

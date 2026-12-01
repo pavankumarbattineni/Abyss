@@ -50,4 +50,12 @@ export interface ReasoningTrace {
   order: string[];
   timeline: TimelineItem[];
   synthesis: SynthesisState | null;
+  /** An artifact's code while the agent writes it, until its tool call starts (then its card shows). */
+  artifactDraft?: ArtifactDraft | null;
+}
+
+export interface ArtifactDraft {
+  tool: string;
+  title: string;
+  text: string;
 }
