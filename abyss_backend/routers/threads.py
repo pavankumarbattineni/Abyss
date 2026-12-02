@@ -10,12 +10,23 @@ from schemas.thread import ThreadCreate, ThreadCreateResponse, ThreadResponse, T
 from services.chat_service import ChatService
 from services.thread_service import ThreadService
 from utils.auth import get_current_user, get_current_user_flexible
+from utils.idempotency import idempotency_key, run_once
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/threads", tags=["threads"])
 thread_service = ThreadService()
 chat_service = ChatService()
+
+
+def _message_text(message: str) -> str:
+    """The message as sent, without surrounding whitespace; empty is refused."""
+    if not message.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="message cannot be empty",
+        )
+    return message.strip()
 
 
 # Thread CRUD
@@ -25,22 +36,37 @@ async def create_thread(
     request: ThreadCreate,
     user_id: str = Depends(get_current_user_flexible),
     session: AsyncSession = Depends(get_async_session),
+    key: str | None = Depends(idempotency_key),
 ):
-    """Create a new conversation thread.
+    """Create a new conversation thread, optionally with its first message.
+
+    With ``message``, the thread, the message and its run are saved in one
+    transaction (a failed send leaves no empty thread) and the run starts
+    like POST /threads/{thread_id}/messages.
 
     Args:
-        request: Thread creation payload with agent_id.
+        request: agent_id, and optionally the first message and its client_id.
         user_id: The authenticated user's ID.
         session: Async database session.
 
     Returns:
-        ThreadCreateResponse with the new thread's ID.
+        ThreadCreateResponse with the new thread's ID (and the first message's run).
 
     Raises:
-        HTTPException: 422 if the agent is not found or not owned by the user.
+        HTTPException: 422 if the agent is not found or not owned by the user,
+            or the message is empty.
     """
-    thread = await thread_service.create(session, user_id, request)
-    return ThreadCreateResponse(thread_id=thread.id)
+    message = _message_text(request.message) if request.message is not None else None
+
+    async def create() -> ThreadCreateResponse:
+        thread = await thread_service.create(session, user_id, request)
+        if message is None:
+            return ThreadCreateResponse(thread_id=thread.id)
+        stream = await chat_service.send_message(session, thread.id, user_id, message, request.client_id)
+        return ThreadCreateResponse(thread_id=thread.id, stream=stream)
+
+    # A retried new chat (same Idempotency-Key) returns the same thread and run.
+    return await run_once(session, user_id, key, "threads.create", create, status.HTTP_201_CREATED)
 
 
 @router.get("/{thread_id}", response_model=ThreadResponse)
@@ -144,12 +170,9 @@ async def send_message(
         HTTPException: 422 if the message is empty or the agent is unavailable;
             404 if the thread doesn't exist (e.g. deleted while open).
     """
-    if not request.message.strip():
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="message cannot be empty",
-        )
-    return await chat_service.send_message(session, thread_id, user_id, request.message.strip())
+    return await chat_service.send_message(
+        session, thread_id, user_id, _message_text(request.message), request.client_id,
+    )
 
 
 @router.get("/{thread_id}/messages", response_model=list[MessageResponse])

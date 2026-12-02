@@ -1,7 +1,8 @@
 import logging
 from collections import defaultdict
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from constants import MAX_SUB_AGENTS_PER_AGENT, MCP_CONNECTION_STATUS_CONNECTED
@@ -12,6 +13,7 @@ from schemas.agent import (
     AgentCreate, AgentResponse, AgentSkillInfo, AgentToolInfo, AgentUpdate, SubAgentCreate, SubAgentInfo,
 )
 from services.skill_service import SkillService, link_skills
+from utils.db import unique_violation
 from utils.errors import ConflictError
 
 logger = logging.getLogger(__name__)
@@ -168,20 +170,40 @@ def ensure_unique_sub_agent_names(names: list[str]) -> None:
         seen[key] = name
 
 
+def _name_taken(name: str) -> ConflictError:
+    return ConflictError(f"An agent named '{name}' already exists")
+
+
+async def _commit_agent(session: AsyncSession, name: str) -> None:
+    """Commit an agent's changes; a name another request took meanwhile (the
+    database's unique rule caught it) is the same 409 as the check before."""
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        if unique_violation(exc) == "uq_agents_user_name":
+            raise _name_taken(name) from exc
+        raise
+
+
 class AgentService:
 
     async def _get_agent_orm(
-        self, session: AsyncSession, agent_id: str, user_id: str
+        self, session: AsyncSession, agent_id: str, user_id: str, *, lock: bool = False
     ) -> Agent:
-        """Load a top-level Agent ORM instance, scoped to the requesting user."""
-        result = await session.execute(
-            select(Agent).where(
-                Agent.id == agent_id,
-                Agent.user_id == user_id,
-                Agent.is_active == True,
-                Agent.parent_id.is_(None),
-            )
+        """Load a top-level Agent ORM instance, scoped to the requesting user.
+
+        lock: hold the agent's row until the transaction ends, so changes to its
+        sub-agents (the limit, unique names) from requests at the same moment
+        take turns instead of both passing the checks.
+        """
+        query = select(Agent).where(
+            Agent.id == agent_id,
+            Agent.user_id == user_id,
+            Agent.is_active == True,
+            Agent.parent_id.is_(None),
         )
+        result = await session.execute(query.with_for_update() if lock else query)
         agent = result.scalar_one_or_none()
         if not agent:
             raise ValueError("Agent not found")
@@ -280,13 +302,13 @@ class AgentService:
         existing = await session.execute(
             select(Agent.id).where(
                 Agent.user_id == user_id,
-                Agent.name == data.name,
+                func.lower(Agent.name) == data.name.lower(),
                 Agent.is_active == True,
                 Agent.parent_id.is_(None),
             )
         )
         if existing.scalar_one_or_none():
-            raise ConflictError(f"An agent named '{data.name}' already exists")
+            raise _name_taken(data.name)
 
         ensure_unique_sub_agent_names([s.name for s in data.sub_agents])
 
@@ -317,7 +339,7 @@ class AgentService:
             await _set_agent_tools(session, sub.id, sub_data.tools, user_id)
             sub_registrations.append((sub.id, sub_data.tools))
 
-        await session.commit()
+        await _commit_agent(session, data.name)
         await session.refresh(agent)
 
         # Batch-resolve tool IDs → names for the registry (one query covers all agents).
@@ -501,21 +523,21 @@ class AgentService:
             agent = await self._get_agent_orm(session, agent_id, user_id)
             return await _build_agent_response(session, agent)
 
-        agent = await self._get_agent_orm(session, agent_id, user_id)
+        agent = await self._get_agent_orm(session, agent_id, user_id, lock=bool(data.sub_agents))
 
         if data.name is not None:
             if data.name != agent.name:
                 conflict = await session.execute(
                     select(Agent.id).where(
                         Agent.user_id == user_id,
-                        Agent.name == data.name,
+                        func.lower(Agent.name) == data.name.lower(),
                         Agent.is_active == True,
                         Agent.parent_id.is_(None),
                         Agent.id != agent_id,
                     )
                 )
                 if conflict.scalar_one_or_none():
-                    raise ConflictError(f"An agent named '{data.name}' already exists")
+                    raise _name_taken(data.name)
             agent.name = data.name
 
         if data.description is not None:
@@ -559,7 +581,7 @@ class AgentService:
                     subs_by_id[row.id].name if row.id in subs_by_id else row.name for row in siblings
                 ])
 
-        await session.commit()
+        await _commit_agent(session, agent.name)
         await session.refresh(agent)
 
         # Batch-resolve tool IDs → names for registry (one query, all agents).
@@ -629,7 +651,7 @@ class AgentService:
         """
         from utils.mcp_client import register_tools_for_id
 
-        agent = await self._get_agent_orm(session, agent_id, user_id)
+        agent = await self._get_agent_orm(session, agent_id, user_id, lock=True)
 
         # Check for node name collision with existing active sub-agents
         existing_result = await session.execute(

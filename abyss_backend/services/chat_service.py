@@ -11,6 +11,7 @@ from datetime import timedelta
 from langchain_core.language_models import BaseChatModel
 from langgraph.types import Command
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import config
@@ -55,6 +56,7 @@ from utils.reasoning_effort import DEFAULT_EFFORT, specialist_effort, to_provide
 from utils.reasoning_steps import normalize_reasoning
 from utils.structured_output import ask_structured
 from utils.thread_title import TITLE_SYSTEM_PROMPT, ThreadTitle, clean_title, fallback_title, title_request
+from utils.db import unique_violation
 from utils.errors import NotFoundError
 import utils.stream_manager as stream_manager
 
@@ -1034,6 +1036,24 @@ def _is_left_over(record: StreamRecord) -> bool:
     return updated is None or (utcnow() - updated).total_seconds() > ORPHANED_STREAM_SECONDS
 
 
+_IN_PROGRESS = (
+    "A generation is already in progress for this thread "
+    "(it may be waiting on a tool approval decision)"
+)
+
+
+async def _sent_before(session: AsyncSession, thread_id: str, client_id: str | None) -> StreamStartResponse | None:
+    """The run a message with this client id already started in this thread, if any."""
+    if not client_id:
+        return None
+    row = (await session.execute(
+        select(Message.id, StreamRecord.id)
+        .join(StreamRecord, StreamRecord.user_message_id == Message.id)
+        .where(Message.thread_id == thread_id, Message.client_id == client_id)
+    )).first()
+    return StreamStartResponse(message_id=row[0], stream_id=row[1]) if row else None
+
+
 class ChatService:
 
     async def send_message(
@@ -1042,6 +1062,7 @@ class ChatService:
         thread_id: str,
         user_id: str,
         user_message: str,
+        client_id: str | None = None,
     ) -> StreamStartResponse:
         """Validate, persist user message, create StreamRecord, start generation.
 
@@ -1053,6 +1074,9 @@ class ChatService:
             thread_id: The thread to send the message to.
             user_id: The authenticated user's ID.
             user_message: The raw user message text.
+            client_id: The id the browser gave this message. Sent again (a retry,
+                a double click), it returns the first send's run instead of
+                starting another.
 
         Returns:
             StreamStartResponse with message_id, stream_id, and status="PENDING".
@@ -1077,6 +1101,9 @@ class ChatService:
         if not agent_result.scalar_one_or_none():
             raise ValueError("Agent not found")
 
+        if client_id and (sent := await _sent_before(session, thread_id, client_id)):
+            return sent
+
         # Block concurrent messages — one active stream per thread at a time
         active = await session.execute(
             select(StreamRecord).where(
@@ -1096,27 +1123,34 @@ class ChatService:
             if existing.status not in (*_ACTIVE_STATUSES, STREAM_STATUS_AWAITING_APPROVAL):
                 existing = None
         if existing is not None:
-            raise ValueError(
-                "A generation is already in progress for this thread "
-                "(it may be waiting on a tool approval decision)"
-            )
+            raise ValueError(_IN_PROGRESS)
 
-        user_msg = Message(thread_id=thread_id, role="user", content=user_message)
+        user_msg = Message(thread_id=thread_id, role="user", content=user_message, client_id=client_id)
         session.add(user_msg)
         # Sending a message is "using" the thread and its agent: both lists are
         # ordered by updated_at, so they move to the top. created_at is unchanged.
         used_at = utcnow()
         thread.updated_at = used_at
         await session.execute(update(Agent).where(Agent.id == thread.agent_id).values(updated_at=used_at))
-        await session.flush()
-
-        stream_record = StreamRecord(
-            thread_id=thread_id,
-            user_message_id=user_msg.id,
-            status=STREAM_STATUS_PENDING,
-        )
-        session.add(stream_record)
-        await session.commit()
+        try:
+            await session.flush()
+            stream_record = StreamRecord(
+                thread_id=thread_id,
+                user_message_id=user_msg.id,
+                status=STREAM_STATUS_PENDING,
+            )
+            session.add(stream_record)
+            await session.commit()
+        except IntegrityError as exc:
+            # Another send got in first (the checks above passed for both): the
+            # database's unique rules decide which one runs.
+            await session.rollback()
+            rule = unique_violation(exc)
+            if rule == "uq_messages_thread_client" and (sent := await _sent_before(session, thread_id, client_id)):
+                return sent
+            if rule == "uq_stream_records_thread_active":
+                raise ValueError(_IN_PROGRESS) from exc
+            raise
 
         task = asyncio.create_task(
             _run_generation(

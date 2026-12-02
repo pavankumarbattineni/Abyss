@@ -56,6 +56,10 @@ class ThreadService:
             agent_id=data.agent_id,
         )
         session.add(thread)
+        # With a first message, the caller saves the thread together with it.
+        if data.message:
+            await session.flush()
+            return thread
         await session.commit()
         await session.refresh(thread)
         return thread

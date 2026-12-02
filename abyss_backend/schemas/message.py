@@ -6,6 +6,9 @@ from pydantic import BaseModel, Field
 
 class MessageCreate(BaseModel):
     message: str = Field(min_length=1)
+    # The id the browser gives a message it sends: sent again (a retry, a
+    # double click), it returns the first send's run instead of a new one.
+    client_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
 
 
 class MessageResponse(BaseModel):

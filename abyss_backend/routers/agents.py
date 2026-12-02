@@ -9,6 +9,7 @@ from services.agent_service import AgentService
 from services.skill_service import SkillService
 from services.thread_service import ThreadService
 from utils.auth import get_current_user, get_current_user_flexible
+from utils.idempotency import idempotency_key, run_once
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 agent_service = AgentService()
@@ -21,6 +22,7 @@ async def create_agent(
     request: AgentCreate,
     user_id: str = Depends(get_current_user_flexible),
     session: AsyncSession = Depends(get_async_session),
+    key: str | None = Depends(idempotency_key),
 ):
     """Create a new agent with optional sub-agents.
 
@@ -42,7 +44,10 @@ async def create_agent(
         HTTPException 409: If the name, or a sub-agent's name, is already taken.
         HTTPException 422: If another constraint is violated.
     """
-    return await agent_service.create(session, user_id, request)
+    return await run_once(
+        session, user_id, key, "agents.create",
+        lambda: agent_service.create(session, user_id, request), status.HTTP_201_CREATED,
+    )
 
 
 @router.get("", response_model=list[AgentResponse])

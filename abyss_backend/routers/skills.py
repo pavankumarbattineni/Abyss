@@ -5,6 +5,7 @@ from database.session import get_async_session
 from schemas.skill import SkillResponse, SkillUpsert
 from services.skill_service import SkillService
 from utils.auth import get_current_user, get_current_user_flexible
+from utils.idempotency import idempotency_key, run_once
 
 router = APIRouter(prefix="/skills", tags=["skills"])
 skill_service = SkillService()
@@ -16,6 +17,7 @@ async def upsert_skill(
     response: Response,
     user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_async_session),
+    key: str | None = Depends(idempotency_key),
 ):
     """Create a skill, or update one when `id` is given.
 
@@ -38,11 +40,18 @@ async def upsert_skill(
         HTTPException 422: Invalid fields, unknown skill or agent, a name
             already used by this user, or the per-user skill limit reached.
     """
-    skill, created = await skill_service.upsert_skill(db, user_id, request)
-    if not created:
-        response.status_code = status.HTTP_200_OK
-    count = await skill_service.agent_count(db, skill.id)
-    return SkillResponse.model_validate(skill).model_copy(update={"agent_count": count})
+    async def save() -> SkillResponse:
+        skill, created = await skill_service.upsert_skill(db, user_id, request)
+        if not created:
+            response.status_code = status.HTTP_200_OK
+        count = await skill_service.agent_count(db, skill.id)
+        return SkillResponse.model_validate(skill).model_copy(update={"agent_count": count})
+
+    # Only a create needs a key (an update is the same however often it's sent):
+    # a retried create (same Idempotency-Key) returns the same skill.
+    if request.id:
+        return await save()
+    return await run_once(db, user_id, key, "skills.create", save, status.HTTP_201_CREATED)
 
 
 @router.get("", response_model=list[SkillResponse])
