@@ -249,7 +249,7 @@ class Thread(BasicModel):
     title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     # An agent's thread list, most recently used first.
-    __table_args__ = (Index("ix_threads_agent_user_updated", "agent_id", "user_id", text("updated_at DESC")),)
+    __table_args__ = (Index("ix_threads_agent_user_updated", "agent_id", "user_id", text("updated_at DESC"), text("id DESC")),)
 
 
 class Message(BasicModel):
@@ -266,7 +266,7 @@ class Message(BasicModel):
     client_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
-        Index("ix_messages_thread_created", "thread_id", "created_at"),
+        Index("ix_messages_thread_created", "thread_id", "created_at", "id"),
         Index("uq_messages_thread_client", "thread_id", "client_id", unique=True,
               postgresql_where=text("client_id IS NOT NULL")),
     )

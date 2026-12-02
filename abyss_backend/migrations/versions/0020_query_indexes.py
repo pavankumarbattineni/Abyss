@@ -1,7 +1,9 @@
 """Indexes for the queries the app runs most, and for deletes that cascade
 
-messages (thread_id, created_at): a chat's messages, in order.
-threads (agent_id, user_id, updated_at): an agent's thread list, newest first.
+messages (thread_id, created_at, id): a chat's messages, a page at a time.
+threads (agent_id, user_id, updated_at, id): an agent's thread list, newest
+first, a page at a time (id: the order's tie-break, so a page reads straight
+off the index).
 stream_records (thread_id, created_at): a thread's runs, the active one first.
 stream_records user_message_id / assistant_message_id, artifact_versions
 stream_id: deleting a message or a run checks these references.
@@ -26,8 +28,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 # name, table, columns, partial-index condition
 INDEXES = (
-    ("ix_messages_thread_created", "messages", "(thread_id, created_at)", None),
-    ("ix_threads_agent_user_updated", "threads", "(agent_id, user_id, updated_at DESC)", None),
+    ("ix_messages_thread_created", "messages", "(thread_id, created_at, id)", None),
+    ("ix_threads_agent_user_updated", "threads", "(agent_id, user_id, updated_at DESC, id DESC)", None),
     ("ix_stream_records_thread_created", "stream_records", "(thread_id, created_at DESC)", None),
     ("ix_stream_records_user_message_id", "stream_records", "(user_message_id)", None),
     ("ix_stream_records_assistant_message_id", "stream_records", "(assistant_message_id)", None),
