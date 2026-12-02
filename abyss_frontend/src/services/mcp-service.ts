@@ -1,4 +1,4 @@
-import { api } from "@/lib/axios";
+import { api, idempotent } from "@/lib/axios";
 import type {
   McpConnection,
   McpConnectionRequest,
@@ -15,7 +15,7 @@ class McpService {
   }
 
   async createConnection(payload: McpConnectionRequest): Promise<McpConnection> {
-    const { data } = await api.post<McpConnection>("/mcp-connections", payload);
+    const { data } = await api.post<McpConnection>("/mcp-connections", payload, idempotent());
     return data;
   }
 

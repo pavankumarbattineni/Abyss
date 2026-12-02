@@ -57,6 +57,7 @@ from utils.reasoning_steps import normalize_reasoning
 from utils.structured_output import ask_structured
 from utils.thread_title import TITLE_SYSTEM_PROMPT, ThreadTitle, clean_title, fallback_title, title_request
 from utils.db import unique_violation
+from utils.pagination import newest_first, older_than, split_page
 from utils.errors import NotFoundError
 import utils.stream_manager as stream_manager
 
@@ -1403,13 +1404,14 @@ class ChatService:
         return ActiveStreamResponse(stream_id=record.id, status=record.status)
 
     async def get_messages(
-        self, session: AsyncSession, thread_id: str, user_id: str
-    ) -> list[dict]:
-        """Return all messages in a thread ordered by creation time.
+        self, session: AsyncSession, thread_id: str, user_id: str, before: str | None = None, limit: int = 20,
+    ) -> dict:
+        """One page of a thread's messages: the newest `limit` (or the ones before
+        `before`, a previous page's next_cursor), oldest first within the page.
 
         Assistant messages include the reasoning dict from the associated
         StreamRecord so the UI can show query → reasoning → final response
-        in one API call.
+        in one API call -- loaded for this page's answers only.
         """
         thread_result = await session.execute(
             select(Thread).where(
@@ -1423,19 +1425,21 @@ class ChatService:
 
         msg_result = await session.execute(
             select(Message)
-            .where(Message.thread_id == thread_id)
-            .order_by(Message.created_at.asc())
+            .where(Message.thread_id == thread_id, *older_than(Message.created_at, Message.id, before))
+            .order_by(*newest_first(Message.created_at, Message.id))
+            .limit(limit + 1)
         )
-        messages = msg_result.scalars().all()
+        newest, next_cursor = split_page(msg_result.scalars().all(), limit, lambda m: (m.created_at, m.id))
+        messages = list(reversed(newest))
 
         # Each answer's reasoning steps, from its run.
+        answer_ids = [m.id for m in messages if m.role == "assistant"]
         stream_result = await session.execute(
             select(StreamRecord.assistant_message_id, StreamRecord.reasoning).where(
-                StreamRecord.thread_id == thread_id,
-                StreamRecord.assistant_message_id.isnot(None),
+                StreamRecord.assistant_message_id.in_(answer_ids),
                 StreamRecord.reasoning.isnot(None),
             )
-        )
+        ) if answer_ids else []
         reasoning_map = {msg_id: normalize_reasoning(raw) for msg_id, raw in stream_result}
 
         result = []
@@ -1451,4 +1455,4 @@ class ChatService:
             }
             result.append(entry)
 
-        return result
+        return {"items": result, "next_cursor": next_cursor}

@@ -41,6 +41,7 @@ import { MarkdownContent } from "./markdown-content";
 import { RelativeTime } from "./relative-time";
 import { AnswerTimeline } from "./answer-timeline";
 import { ChatGreeting } from "./chat-greeting";
+import { LoadMore } from "./load-more";
 import { RecentArtifacts } from "./artifacts";
 import { COMPOSE_EVENT } from "./code-preview";
 import { useFormatMenu } from "./format-menu";
@@ -54,6 +55,10 @@ interface ChatPanelProps {
   disabled?: boolean;
   messages?: Message[];
   isMessagesLoading?: boolean;
+  /** Older messages exist: scrolling to the top loads them (onLoadEarlier). */
+  hasEarlier?: boolean;
+  isLoadingEarlier?: boolean;
+  onLoadEarlier?: () => void;
   onNewThread?: () => void;
   /** Phones: opens the thread list (there's no side rail there). */
   onOpenThreads?: () => void;
@@ -92,6 +97,9 @@ export function ChatPanel({
   disabled = false,
   messages,
   isMessagesLoading = false,
+  hasEarlier = false,
+  isLoadingEarlier = false,
+  onLoadEarlier,
   onNewThread,
   onOpenThreads,
   onSendMessage,
@@ -133,6 +141,22 @@ export function ChatPanel({
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [isMessagesLoading]);
+
+  // Earlier messages go above what's on screen: keep it where it is (the page
+  // grows upward by exactly their height) instead of jumping to them.
+  const heightBeforeEarlier = useRef<number | null>(null);
+  const loadEarlier = () => {
+    if (!scrollRef.current || !onLoadEarlier) return;
+    heightBeforeEarlier.current = scrollRef.current.scrollHeight;
+    onLoadEarlier();
+  };
+  const firstMessageId = messages?.[0]?.id;
+  useLayoutEffect(() => {
+    const container = scrollRef.current;
+    if (!container || heightBeforeEarlier.current === null) return;
+    container.scrollTop += container.scrollHeight - heightBeforeEarlier.current;
+    heightBeforeEarlier.current = null;
+  }, [firstMessageId]);
 
   useEffect(() => {
     if (!messages || messages.length === 0) return;
@@ -417,6 +441,12 @@ export function ChatPanel({
               className="relative flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-6 @lg:px-6"
             >
               <div ref={columnRef} className={cn("mx-auto flex w-full flex-col gap-4 sm:gap-6", CONVERSATION_COLUMN)}>
+                {hasEarlier && <LoadMore onLoad={loadEarlier} active={!isLoadingEarlier} />}
+                {isLoadingEarlier && (
+                  <p className="text-center text-xs text-muted-foreground" role="status">
+                    Loading earlier messages…
+                  </p>
+                )}
                 {messages.map((message, index) => message.role === "summary" ? (
                   <ConversationSummary key={message.id} content={message.content} />
                 ) : message.role === "error" ? (

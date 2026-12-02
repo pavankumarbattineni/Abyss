@@ -35,8 +35,8 @@ export interface TraceSummary {
 export interface TraceListResponse {
   items: TraceSummary[];
   total: number;
-  page: number;
-  page_size: number;
+  /** The next (older) page's cursor; null on the last page. */
+  next_cursor: string | null;
   /** False when LangSmith tracing isn't configured on the server. */
   enabled: boolean;
   last_synced_at: string | null;
@@ -47,8 +47,8 @@ export interface TraceListQuery {
   status?: TraceStatus;
   kind?: TraceKind;
   q?: string;
-  page?: number;
-  page_size?: number;
+  cursor?: string;
+  limit?: number;
 }
 
 /** A message as stored for LLM spans (normalised from LangChain's formats). */

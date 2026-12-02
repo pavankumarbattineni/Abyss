@@ -6,6 +6,7 @@ import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 
 import { artifactKeys } from "@/lib/artifacts";
+import { messagesKey, messagesOf, seedMessages, type MessagePages } from "@/lib/chat-messages";
 import { writeDraft } from "@/lib/drafts";
 import { forgetThread, isThreadGone, listNewThread, newThread, setThreadTitle } from "@/lib/threads";
 import { streamService, threadService } from "@/services";
@@ -137,7 +138,7 @@ export function useChatStream({
       } else if (event.type === "summary") {
         // Show it just before the question that triggered it -- unless it's already listed
         // (a reconnect replays events, and after a reload it comes from the saved messages).
-        const saved = queryClient.getQueryData<Message[]>(["thread-messages", resolvedThreadId]) ?? [];
+        const saved = messagesOf(queryClient.getQueryData<MessagePages>(messagesKey(resolvedThreadId))) ?? [];
         const summary: Message = {
           id: event.data.message_id,
           thread_id: resolvedThreadId,
@@ -174,9 +175,7 @@ export function useChatStream({
 
         setPendingMessages((prev) => {
           const next = [...prev, assistantMessage];
-          if (isNewThread) {
-            queryClient.setQueryData<Message[]>(["thread-messages", resolvedThreadId], next);
-          }
+          if (isNewThread) seedMessages(queryClient, resolvedThreadId, next);
           return next;
         });
         streamIdRef.current = null;
@@ -195,7 +194,7 @@ export function useChatStream({
         }
         // "done" comes once the answer is saved: the saved copy (with its steps and
         // artifact cards) replaces the local one, so it keeps them once it's no longer last.
-        void queryClient.invalidateQueries({ queryKey: ["thread-messages", resolvedThreadId] });
+        void queryClient.invalidateQueries({ queryKey: messagesKey(resolvedThreadId) });
       } else if (event.type === "error") {
         // The run failed (e.g. the model provider was unreachable): keep any partial
         // answer and show the backend's friendly notice in the conversation itself --
@@ -291,7 +290,7 @@ export function useChatStream({
         // (messages fetched before it finished would otherwise stay without it).
         setStreamIdParam(null);
         setIsStreaming(false);
-        queryClient.invalidateQueries({ queryKey: ["thread-messages", resolvedThreadId] });
+        queryClient.invalidateQueries({ queryKey: messagesKey(resolvedThreadId) });
         return;
       }
 
@@ -382,19 +381,24 @@ export function useChatStream({
     setIsSending(true);
 
     try {
-      let activeThreadId = threadId;
-      if (!activeThreadId) {
-        const created = await threadService.createThread({ agent_id: agentId });
-        activeThreadId = created.thread_id;
+      // The message's own id: sent again (a retry after a dropped connection), it
+      // returns this send's run instead of starting a second one.
+      const clientId = crypto.randomUUID();
+      let resolvedThreadId = threadId;
+      let started;
+      if (!resolvedThreadId) {
+        // A new chat in one request: the thread, this message and its run are saved
+        // together, so a failed send never leaves an empty thread behind.
+        const created = await threadService.createThread({ agent_id: agentId, message: text, client_id: clientId });
+        resolvedThreadId = created.thread_id;
+        started = created.stream!;
         // Listed at once as a new thread; its title streams in (thread_title) a moment later.
-        listNewThread(queryClient, newThread(activeThreadId, agentId));
+        listNewThread(queryClient, newThread(resolvedThreadId, agentId));
+      } else {
+        started = await threadService.sendMessage(resolvedThreadId, { message: text, client_id: clientId });
       }
-      const resolvedThreadId = activeThreadId;
       activeThreadIdRef.current = resolvedThreadId;
-
-      const { stream_id, message_id } = await threadService.sendMessage(resolvedThreadId, {
-        message: text,
-      });
+      const { stream_id, message_id } = started;
       // From here on the question carries its saved id, so a refetch of the saved messages
       // that already includes it doesn't show it twice (see mergeMessages).
       const savedUserMessage: Message = { ...userMessage, id: message_id, thread_id: resolvedThreadId };
@@ -406,7 +410,7 @@ export function useChatStream({
       if (isNewThread && onThreadStarted) {
         // Hand the stream to the thread's own page. Seed its messages with this one so it shows
         // instantly (the page refetches the saved copy), and list the thread in the sidebar now.
-        queryClient.setQueryData<Message[]>(["thread-messages", resolvedThreadId], [savedUserMessage]);
+        seedMessages(queryClient, resolvedThreadId, [savedUserMessage]);
         queryClient.invalidateQueries({ queryKey: ["threads", agentId] });
         onThreadStarted(resolvedThreadId, stream_id);
         return;
@@ -484,7 +488,7 @@ export function useChatStream({
     streamService
       .cancelStream(streamId)
       .then(() => {
-        if (resolvedThreadId) void queryClient.invalidateQueries({ queryKey: ["thread-messages", resolvedThreadId] });
+        if (resolvedThreadId) void queryClient.invalidateQueries({ queryKey: messagesKey(resolvedThreadId) });
       })
       .catch(() => {
         toast.error("Failed to stop the response cleanly, but generation has been halted locally.");

@@ -91,21 +91,23 @@ class _Session:
 
 
 async def test_create_saves_a_new_skill():
-    db = _Session(0, None)  # skill count, then "name taken?"
+    db = _Session(0, None, executes=[_Rows([])])  # the user row lock; skill count, then "name taken?"
     skill, created = await SkillService().upsert_skill(db, "user-1", _upsert())
     assert created and db.added == [skill] and db.commits == 1
+    # Creates hold the user's row while counting, so two at once can't both pass the limit.
+    assert "FOR UPDATE" in str(db.statements[0].compile())
     assert (skill.user_id, skill.name) == ("user-1", "Release notes")
 
 
 async def test_create_stops_at_the_per_user_limit():
-    db = _Session(MAX_SKILLS_PER_USER)
+    db = _Session(MAX_SKILLS_PER_USER, executes=[_Rows([])])
     with pytest.raises(ValueError, match=f"up to {MAX_SKILLS_PER_USER} skills"):
         await SkillService().upsert_skill(db, "user-1", _upsert())
     assert db.commits == 0
 
 
 async def test_a_name_is_used_once_per_user():
-    db = _Session(3, "other-skill-id")
+    db = _Session(3, "other-skill-id", executes=[_Rows([])])
     with pytest.raises(ValueError, match="already have a skill named 'Release notes'"):
         await SkillService().upsert_skill(db, "user-1", _upsert())
     assert db.commits == 0 and not db.added
@@ -120,7 +122,7 @@ async def test_update_changes_the_users_own_skill():
 
 
 async def test_created_in_the_agent_builder_it_is_assigned_to_that_agent_only():
-    db = _Session("agent-1", 0, None, executes=[_Rows([])])  # agent ok, count, name free; no links yet
+    db = _Session("agent-1", 0, None, executes=[_Rows([]), _Rows([])])  # agent ok, lock, count, name free; no links yet
     skill, created = await SkillService().upsert_skill(db, "user-1", _upsert(agent_id="agent-1"))
     links = [o for o in db.added if isinstance(o, AgentSkill)]
     assert created and [(l.agent_id, l.skill_id) for l in links] == [("agent-1", skill.id)]

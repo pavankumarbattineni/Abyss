@@ -1,4 +1,24 @@
-import type { Message } from "@/types";
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
+
+import type { CursorPage, Message } from "@/types";
+
+/** A thread's messages as loaded: pages[0] is the newest page, each oldest first (hooks/useThreadMessages). */
+export type MessagePages = InfiniteData<CursorPage<Message>, unknown>;
+
+export const messagesKey = (threadId: string | undefined) => ["thread-messages", threadId] as const;
+
+/** The loaded pages as one conversation, oldest first. */
+export function messagesOf(data: MessagePages | undefined): Message[] | undefined {
+  return data ? [...data.pages].reverse().flatMap((page) => page.items) : undefined;
+}
+
+/** A new thread's messages, seeded with what this page already shows, so its own page opens at once. */
+export function seedMessages(queryClient: QueryClient, threadId: string, messages: Message[]): void {
+  queryClient.setQueryData<MessagePages>(messagesKey(threadId), {
+    pages: [{ items: messages, next_cursor: null }],
+    pageParams: [undefined],
+  });
+}
 
 const LOCAL_ASSISTANT_PREFIX = "local-assistant-";
 

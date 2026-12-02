@@ -39,8 +39,8 @@ class TraceSummary(BaseModel):
 class TraceListResponse(BaseModel):
     items: list[TraceSummary]
     total: int
-    page: int
-    page_size: int
+    # Pass back as `cursor` for the next (older) page; null on the last page.
+    next_cursor: Optional[str] = None
     # False when LangSmith tracing isn't configured for this deployment.
     enabled: bool
     last_synced_at: Optional[datetime] = None

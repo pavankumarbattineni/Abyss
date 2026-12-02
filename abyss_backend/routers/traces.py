@@ -12,6 +12,8 @@ from langsmith.utils import (
     LangSmithRateLimitError,
 )
 from sqlalchemy import Date, cast, func, or_, select
+
+from utils.pagination import newest_first, older_than, split_page
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import Trace, TraceSpan, utcnow
@@ -44,8 +46,8 @@ async def list_traces(
     status_filter: Optional[Literal["success", "error", "pending"]] = Query(None, alias="status"),
     kind: Optional[Literal["agent_turn", "thread_title"]] = None,
     q: Optional[str] = Query(None, max_length=200),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(25, ge=1, le=100),
+    cursor: Optional[str] = Query(None, max_length=200),
+    limit: int = Query(25, ge=1, le=100),
     user_id: str = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
@@ -60,16 +62,16 @@ async def list_traces(
         filters.append(or_(Trace.name.ilike(like), Trace.input_preview.ilike(like), Trace.output_preview.ilike(like)))
 
     total = (await session.execute(select(func.count()).select_from(Trace).where(*filters))).scalar_one()
-    rows = (await session.execute(
-        select(Trace).where(*filters).order_by(Trace.start_time.desc())
-        .offset((page - 1) * page_size).limit(page_size)
-    )).scalars().all()
+    rows, next_cursor = split_page((await session.execute(
+        select(Trace).where(*filters, *older_than(Trace.start_time, Trace.id, cursor))
+        .order_by(*newest_first(Trace.start_time, Trace.id)).limit(limit + 1)
+    )).scalars().all(), limit, lambda t: (t.start_time, t.id))
     last_synced = (await session.execute(
         select(func.max(Trace.synced_at)).where(Trace.user_id == user_id)
     )).scalar_one_or_none()
     return TraceListResponse(
         items=[TraceSummary.model_validate(r) for r in rows],
-        total=total, page=page, page_size=page_size,
+        total=total, next_cursor=next_cursor,
         enabled=langsmith_client.tracing_enabled(), last_synced_at=last_synced,
     )
 

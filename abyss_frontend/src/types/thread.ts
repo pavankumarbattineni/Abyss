@@ -11,12 +11,23 @@ export interface Thread {
   updated_at: string;
 }
 
+/** One page of a cursor-paginated list: pass next_cursor back for the next (older) page; null at the end. */
+export interface CursorPage<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+
 export interface ThreadCreateRequest {
   agent_id: string;
+  /** A new chat's first message: thread, message and run are saved together. */
+  message?: string;
+  client_id?: string;
 }
 
 export interface ThreadCreateResponse {
   thread_id: string;
+  /** The first message's run, when one was sent with the thread. */
+  stream?: SendMessageResponse | null;
 }
 
 export interface ThreadUpdateRequest {
@@ -39,6 +50,8 @@ export interface Message {
 
 export interface SendMessageRequest {
   message: string;
+  /** Sent again (a retry), the same id returns the first send's run instead of a new one. */
+  client_id?: string;
 }
 
 export type SendMessageStatus = "PENDING";

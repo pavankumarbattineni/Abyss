@@ -1,9 +1,12 @@
-from fastapi import APIRouter, Depends, status
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.session import get_async_session
 from schemas.agent import AgentCreate, AgentResponse, AgentSampleQuestionsResponse, AgentUpdate, SubAgentCreate
 from schemas.skill import AgentSkillsAssign
+from schemas.pagination import CursorPage
 from schemas.thread import ThreadResponse
 from services.agent_service import AgentService
 from services.skill_service import SkillService
@@ -254,9 +257,11 @@ async def unassign_skill(
     return await agent_service.get_by_id(session, agent_id, user_id)
 
 
-@router.get("/{agent_id}/threads", response_model=list[ThreadResponse])
+@router.get("/{agent_id}/threads", response_model=CursorPage[ThreadResponse])
 async def list_threads_for_agent(
     agent_id: str,
+    cursor: Optional[str] = Query(None, max_length=200),
+    limit: int = Query(30, ge=1, le=100),
     user_id: str = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
@@ -270,13 +275,14 @@ async def list_threads_for_agent(
         session: Async database session (injected by dependency).
 
     Returns:
-        List of ThreadResponse objects for the given agent.
+        A CursorPage of the agent's threads, most recently used first.
 
     Raises:
         HTTPException 422: If not found or not owned by the user.
     """
     await agent_service.verify_agent_ownership(session, agent_id, user_id)
-    return await thread_service.get_by_agent(session, agent_id, user_id)
+    threads, next_cursor = await thread_service.get_by_agent(session, agent_id, user_id, cursor, limit)
+    return CursorPage[ThreadResponse](items=threads, next_cursor=next_cursor)
 
 
 @router.get("/{agent_id}/sample-questions", response_model=AgentSampleQuestionsResponse)

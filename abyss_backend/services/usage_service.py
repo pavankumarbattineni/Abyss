@@ -5,6 +5,8 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import Select, desc, func, select
+
+from utils.pagination import newest_first, older_than, split_page
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
@@ -218,8 +220,8 @@ class UsageService:
         provider: Optional[str] = None,
         model: Optional[str] = None,
         status: Optional[str] = None,
-        page: int = 1,
-        page_size: int = 20,
+        cursor: Optional[str] = None,
+        limit: int = 20,
     ) -> UsageRunListResponse:
         """Paginated, filtered list of agent runs for the usage/cost page.
 
@@ -232,12 +234,12 @@ class UsageService:
                 already folded into that same run's totals).
             start_date / end_date: Inclusive range on StreamRecord.created_at.
             provider / model / status: Exact-match filters.
-            page: 1-indexed page number.
-            page_size: Rows per page.
+            cursor: The previous page's next_cursor (None: the first page).
+            limit: Rows per page.
 
         Returns:
-            UsageRunListResponse with items, total matching count, and the
-            echoed page/page_size. Always ordered newest-first.
+            UsageRunListResponse with items, the total matching count and the
+            next page's cursor. Always ordered newest-first.
         """
         base_stmt = self._build_filtered_query(
             user_id, agent_id, start_date, end_date, provider, model, status,
@@ -248,14 +250,13 @@ class UsageService:
 
         stmt = (
             base_stmt
-            .order_by(desc(StreamRecord.created_at))
-            .limit(page_size)
-            .offset((page - 1) * page_size)
+            .where(*older_than(StreamRecord.created_at, StreamRecord.id, cursor))
+            .order_by(*newest_first(StreamRecord.created_at, StreamRecord.id))
+            .limit(limit + 1)
         )
-        result = await session.execute(stmt)
-        items = [self._row_to_item(record, aid, aname) for record, aid, aname in result.all()]
-
-        return UsageRunListResponse(items=items, total=total, page=page, page_size=page_size)
+        rows, next_cursor = split_page((await session.execute(stmt)).all(), limit, lambda row: (row[0].created_at, row[0].id))
+        items = [self._row_to_item(record, aid, aname) for record, aid, aname in rows]
+        return UsageRunListResponse(items=items, total=total, next_cursor=next_cursor)
 
     async def download_runs(
         self,

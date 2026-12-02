@@ -4,12 +4,13 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { parseAsInteger, parseAsStringLiteral, useQueryState } from "nuqs";
-import { Activity, ChevronLeft, ChevronRight, RefreshCw, Search } from "lucide-react";
+import { Activity, RefreshCw, Search } from "lucide-react";
 import { toast } from "sonner";
 
+import { CursorPager } from "@/components/shared/cursor-pager";
 import { RelativeTime } from "@/components/shared/relative-time";
 import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from "@/components/ui";
-import { useDebounce } from "@/hooks";
+import { useCursorPages, useDebounce } from "@/hooks";
 import { cn } from "@/lib/utils";
 import { traceService } from "@/services";
 import type { TraceListResponse, TraceStats } from "@/types";
@@ -31,7 +32,8 @@ export const TracingPage = () => {
   const [days, setDays] = useQueryState("days", parseAsInteger.withDefault(7));
   const [status, setStatus] = useQueryState("status", parseAsStringLiteral(STATUSES).withDefault("all"));
   const [kind, setKind] = useQueryState("kind", parseAsStringLiteral(KINDS).withDefault("agent_turn"));
-  const [page, setPage] = useQueryState("page", parseAsInteger.withDefault(1));
+  const pages = useCursorPages();
+  const resetPage = pages.reset;
   const [q, setQ] = useQueryState("q", { defaultValue: "" });
   const [search, setSearch] = useState<string>(q);
   const debouncedSearch = useDebounce(search, 300);
@@ -39,20 +41,20 @@ export const TracingPage = () => {
   useEffect(() => {
     if (debouncedSearch !== q) {
       void setQ(debouncedSearch || null);
-      void setPage(1);
+      resetPage();
     }
-  }, [debouncedSearch, q, setQ, setPage]);
+  }, [debouncedSearch, q, setQ, resetPage]);
 
   const listQuery = useQuery<TraceListResponse>({
-    queryKey: ["traces", "list", days, status, kind, q, page],
+    queryKey: ["traces", "list", days, status, kind, q, pages.cursor],
     queryFn: () =>
       traceService.list({
         days,
         status: status === "all" ? undefined : status,
         kind: kind === "all" ? undefined : kind,
         q: q || undefined,
-        page,
-        page_size: PAGE_SIZE,
+        cursor: pages.cursor,
+        limit: PAGE_SIZE,
       }),
     placeholderData: (previous) => previous,
   });
@@ -74,8 +76,6 @@ export const TracingPage = () => {
 
   const data = listQuery.data;
   const filtersActive = status !== "all" || kind !== "agent_turn" || !!q;
-  const from = data && data.total ? (data.page - 1) * data.page_size + 1 : 0;
-  const to = data ? Math.min(data.page * data.page_size, data.total) : 0;
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 p-4 sm:p-6">
@@ -97,7 +97,7 @@ export const TracingPage = () => {
                 aria-selected={days === period.days}
                 onClick={() => {
                   void setDays(period.days);
-                  void setPage(1);
+                  resetPage();
                 }}
                 className={cn(
                   "rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
@@ -142,7 +142,7 @@ export const TracingPage = () => {
                 className="pl-9"
               />
             </div>
-            <Select value={status} onValueChange={(value) => { void setStatus(value as (typeof STATUSES)[number]); void setPage(1); }}>
+            <Select value={status} onValueChange={(value) => { void setStatus(value as (typeof STATUSES)[number]); resetPage(); }}>
               <SelectTrigger className="min-w-0 flex-1 sm:w-36 sm:flex-none" aria-label="Status">
                 <SelectValue />
               </SelectTrigger>
@@ -152,7 +152,7 @@ export const TracingPage = () => {
                 <SelectItem value="error">Failed</SelectItem>
               </SelectContent>
             </Select>
-            <Select value={kind} onValueChange={(value) => { void setKind(value as (typeof KINDS)[number]); void setPage(1); }}>
+            <Select value={kind} onValueChange={(value) => { void setKind(value as (typeof KINDS)[number]); resetPage(); }}>
               <SelectTrigger className="min-w-0 flex-1 sm:w-40 sm:flex-none" aria-label="Run type">
                 <SelectValue />
               </SelectTrigger>
@@ -176,20 +176,16 @@ export const TracingPage = () => {
           ) : data && data.items.length > 0 ? (
             <>
               <TraceTable traces={data.items} />
-              {data.total > data.page_size && (
-                <nav aria-label="Pages" className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
-                  <span className="tabular-nums">
-                    {from}–{to} of {data.total}
-                  </span>
-                  <span className="flex gap-1">
-                    <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => void setPage(page - 1)}>
-                      <ChevronLeft className="size-4" aria-hidden="true" /> Newer
-                    </Button>
-                    <Button variant="outline" size="sm" disabled={to >= data.total} onClick={() => void setPage(page + 1)}>
-                      Older <ChevronRight className="size-4" aria-hidden="true" />
-                    </Button>
-                  </span>
-                </nav>
+              {(pages.pageIndex > 0 || data.next_cursor) && (
+                <CursorPager
+                  pageIndex={pages.pageIndex}
+                  pageSize={PAGE_SIZE}
+                  shown={data.items.length}
+                  total={data.total}
+                  nextCursor={data.next_cursor}
+                  onNewer={pages.newer}
+                  onOlder={pages.older}
+                />
               )}
             </>
           ) : filtersActive ? (

@@ -1,4 +1,4 @@
-import { api } from "@/lib/axios";
+import { api, idempotent } from "@/lib/axios";
 import type { Agent, AgentRequest, AgentUpdateRequest, SubAgentRequest, Tool } from "@/types";
 
 class AgentService {
@@ -8,7 +8,7 @@ class AgentService {
   }
 
   async createAgent(payload: AgentRequest): Promise<Agent> {
-    const { data } = await api.post<Agent>("/agents", payload);
+    const { data } = await api.post<Agent>("/agents", payload, idempotent());
     return data;
   }
 

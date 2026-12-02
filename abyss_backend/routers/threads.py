@@ -1,10 +1,13 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.session import get_async_session
 from schemas.message import MessageCreate, MessageResponse
+from schemas.pagination import CursorPage
 from schemas.stream import ActiveStreamResponse, StreamStartResponse
 from schemas.thread import ThreadCreate, ThreadCreateResponse, ThreadResponse, ThreadUpdate
 from services.chat_service import ChatService
@@ -179,26 +182,31 @@ async def send_message(
     )
 
 
-@router.get("/{thread_id}/messages", response_model=list[MessageResponse])
+@router.get("/{thread_id}/messages", response_model=CursorPage[MessageResponse])
 async def get_messages(
     thread_id: str,
+    before: Optional[str] = Query(None, max_length=200),
+    limit: int = Query(20, ge=1, le=100),
     user_id: str = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    """Retrieve all messages in a thread ordered by creation time.
+    """One page of a thread's messages: the newest ``limit``, or those before
+    ``before`` (a page's next_cursor), oldest first within the page.
 
     Args:
         thread_id: The thread to query.
+        before: The page after which older messages are wanted (its next_cursor).
+        limit: Messages per page.
         user_id: The authenticated user's ID.
         session: Async database session.
 
     Returns:
-        List of MessageResponse objects.
+        CursorPage of MessageResponse objects; next_cursor is null at the start of the thread.
 
     Raises:
         HTTPException: 422 if thread not found or not owned by user.
     """
-    return await chat_service.get_messages(session, thread_id, user_id)
+    return await chat_service.get_messages(session, thread_id, user_id, before, limit)
 
 
 @router.get("/{thread_id}/active-stream", response_model=ActiveStreamResponse)

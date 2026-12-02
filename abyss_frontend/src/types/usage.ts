@@ -63,13 +63,13 @@ export interface UsageRunsQuery {
   provider?: string;
   model?: string;
   status?: UsageRunStatus;
-  page?: number;
-  page_size?: number;
+  cursor?: string;
+  limit?: number;
 }
 
 export interface UsageRunsResponse {
   items: UsageRun[];
   total: number;
-  page: number;
-  page_size: number;
+  /** The next (older) page's cursor; null on the last page. */
+  next_cursor: string | null;
 }
