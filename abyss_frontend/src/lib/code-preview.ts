@@ -732,16 +732,24 @@ export const PREVIEW_BASE = '<base href="about:srcdoc">';
 
 /**
  * The preview sits on the chat like the rest of the answer (as in Claude): its
- * frame is transparent and follows the app's theme (the frame's color-scheme
- * is set from it, see components/shared/code-preview.tsx). The page starts as
- * "light dark", so one that leaves its background unset is transparent, with
- * default text in the theme's colour and prefers-color-scheme matching the app.
- * A page that paints its own background (a white page, a dark hero filling the
- * screen) is switched to that background's scheme once it has rendered, so its
- * default text stays readable on it in either app theme.
+ * frame is transparent and the page follows the app's theme. A page inside a
+ * frame sees the browser's own light/dark setting, not the frame's
+ * color-scheme, so the app sends its theme in ("theme" message,
+ * components/shared/code-preview.tsx) and it is set on the page's root:
+ * - a page that leaves its background unset, or whose background follows the
+ *   scheme (light-dark(), like a themed page), shows in the app's theme;
+ * - a page that paints its own fixed background (a white page, a dark hero
+ *   filling the screen) keeps that background's scheme, so its default text
+ *   stays readable on it in either app theme.
+ * Settled once the page has rendered, and again whenever the app's theme changes.
+ * Until the app has said, the browser's setting stands in. (A page styled only
+ * with @media (prefers-color-scheme) still follows the browser's setting: a
+ * page can't be told otherwise.)
  */
-function previewColorScheme(): string {
+function previewColorScheme(channel: string): string {
   return `(function () {
+  var CHANNEL = ${JSON.stringify(channel)};
+  var appTheme = null; // "light" | "dark", from the app
   function rgba(color) {
     var m = /rgba?\\(([^)]+)\\)/.exec(color || "");
     if (!m) return null;
@@ -762,14 +770,36 @@ function previewColorScheme(): string {
     }
     return null;
   }
-  function settle() {
-    var bg = pageBackground();
-    if (!bg) return;
-    var light = (0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b) / 255 > 0.5;
-    document.documentElement.style.colorScheme = light ? "light" : "dark";
+  function same(a, b) {
+    return a && b && a.r === b.r && a.g === b.g && a.b === b.b;
   }
+  function scheme(value) {
+    // Important: it wins over the page's own ":root { color-scheme: light dark }".
+    document.documentElement.style.setProperty("color-scheme", value, "important");
+  }
+  function settle() {
+    var wanted = appTheme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    scheme(wanted);
+    if (!document.body) return;
+    var bg = pageBackground();
+    if (!bg) return; // transparent: shows the chat, its text in the app's theme
+    // Does the background follow the scheme? Seen in the other one, it changes.
+    scheme(wanted === "dark" ? "light" : "dark");
+    var other = pageBackground();
+    if (!same(bg, other)) return scheme(wanted); // it adapts: the app's theme
+    var light = (0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b) / 255 > 0.5;
+    scheme(light ? "light" : "dark"); // a fixed background: its own scheme
+  }
+  addEventListener("message", function (event) {
+    var data = event.data;
+    if (event.source !== parent || !data || data.channel !== CHANNEL || data.type !== "theme") return;
+    if (data.data !== "light" && data.data !== "dark") return;
+    appTheme = data.data;
+    settle();
+  });
   document.addEventListener("DOMContentLoaded", settle);
   addEventListener("load", function () { settle(); setTimeout(settle, 300); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", settle);
 })();`;
 }
 
@@ -782,7 +812,7 @@ function head(channel: string, runtimeBase: string): string {
     `<meta http-equiv="Content-Security-Policy" content="${policy(runtimeBase)}">`,
     `<script>${inlineScript(bridge(channel))}</script>`,
     `<script>${inlineScript(tailwindV3Shim())}</script>`,
-    `<script>${inlineScript(previewColorScheme())}</script>`,
+    `<script>${inlineScript(previewColorScheme(channel))}</script>`,
   ].join("\n");
 }
 
