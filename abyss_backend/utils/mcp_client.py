@@ -251,7 +251,8 @@ async def register_tools_for_id(
         name for name in tools_filter
         if permission_by_name.get(name) != TOOL_PERMISSION_BLOCKED
     }
-    tools = [t for t in all_tools if t.name in allowed]
+    # By name: the same order on every load, so requests keep a cacheable prefix.
+    tools = sorted((t for t in all_tools if t.name in allowed), key=lambda t: t.name)
     if tools:
         _agent_tool_registry[registry_id] = tools
         _agent_tool_permissions[registry_id] = {

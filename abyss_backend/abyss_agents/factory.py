@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from langchain.agents import create_agent
 import constants
 from abyss_agents.artifacts import build_artifact_tools, thread_artifacts_note
-from abyss_agents.caching import ClaudeCacheMiddleware, CurrentTimeMiddleware
+from abyss_agents.caching import ClaudeCacheMiddleware, CurrentTimeMiddleware, OpenAICacheKeyMiddleware, cache_key
 from abyss_agents.history import ContextBudgetMiddleware, PastTurnTrimMiddleware, TurnStartSummarization
 from langchain.agents.middleware import (
     ModelCallLimitMiddleware,
@@ -155,8 +155,12 @@ async def build_agent(
     """
     specialist_llm = specialist_llm or llm
     background_llm = background_llm or llm
+    # In a fixed order: the tools come first in every request, so the same
+    # order keeps the cached prefix the same.
     result = await session.execute(
-        select(Agent).where(Agent.parent_id == agent_record.id, Agent.is_active == True)
+        select(Agent)
+        .where(Agent.parent_id == agent_record.id, Agent.is_active == True)
+        .order_by(Agent.created_at, Agent.id)
     )
     sub_agents = result.scalars().all()
     # One time for the whole request, so every model call of the turn sends the same question.
@@ -212,6 +216,7 @@ async def build_agent(
                 ModelCallLimitMiddleware(run_limit=_SUB_AGENT_MODEL_CALL_LIMIT),
                 CurrentTimeMiddleware(now),
                 ContextBudgetMiddleware(specialist_llm),
+                OpenAICacheKeyMiddleware(cache_key(sub.id)),
                 ClaudeCacheMiddleware(),
             ],
             name=tool_name,
@@ -254,7 +259,8 @@ async def build_agent(
     middleware.append(CurrentTimeMiddleware(now))
     # Whatever the history and this turn hold, the call fits the model.
     middleware.append(ContextBudgetMiddleware(llm))
-    # Last, so it marks the request exactly as sent: Claude's cache breakpoints.
+    # Last, so they see the request exactly as sent: OpenAI's cache routing, Claude's breakpoints.
+    middleware.append(OpenAICacheKeyMiddleware(cache_key(agent_record.id)))
     middleware.append(ClaudeCacheMiddleware())
 
     # Pages, components and documents the user keeps: written once, then edited in place.

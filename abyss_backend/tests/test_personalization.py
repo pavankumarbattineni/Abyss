@@ -21,6 +21,13 @@ def test_section_only_with_something_set():
     assert "Call them" not in about_the_user(None, "Teacher")
 
 
+def test_a_name_in_capitals_is_written_as_a_name():
+    assert "Call them: Pavan Kumar\n" in about_the_user("PAVAN KUMAR", None)
+    assert "Call them: AJ Smith\n" in about_the_user("AJ SMITH", None)  # initials stay
+    assert "Call them: McDonald\n" in about_the_user("McDonald", None)  # typed with care: as typed
+    assert "Call them: pavan\n" in about_the_user("pavan", None)
+
+
 def test_section_comes_last_after_the_static_rules():
     base = build_parent_prompt("You are helpful.", [])
     personal = build_parent_prompt("You are helpful.", [], user_context=about_the_user("Pavan", None))

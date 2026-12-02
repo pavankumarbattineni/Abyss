@@ -16,6 +16,11 @@ after turn:
   last block that stays the same into the next turn, since the current turn
   is sent differently once it is past (tool calls left out, reasoning
   stripped). Four breakpoints, Anthropic's limit.
+- OpenAICacheKeyMiddleware: OpenAI keeps a prefix cached on the machine that
+  served it and routes by a hash of the prefix's start; a `prompt_cache_key`
+  (https://platform.openai.com/docs/guides/prompt-caching) joins that hash, so
+  one agent's calls -- its tools and system prompt are the same every time --
+  keep landing where its prefix is cached.
 """
 from __future__ import annotations
 
@@ -26,6 +31,7 @@ from typing import Any
 from langchain.agents.middleware import AgentMiddleware
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.messages import AnyMessage
+from langchain_openai import ChatOpenAI
 
 from abyss_agents.history import _is_question
 
@@ -95,6 +101,32 @@ class CurrentTimeMiddleware(AgentMiddleware):
 
     async def awrap_model_call(self, request: Any, handler: Callable[[Any], Awaitable[Any]]) -> Any:
         return await handler(self._with_time(request))
+
+
+class OpenAICacheKeyMiddleware(AgentMiddleware):
+    """Sends `key` as OpenAI's prompt_cache_key; other providers' requests pass
+    unchanged. Inside any model switch (a fallback), so it sees the model the
+    request goes to."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__()
+        self.key = key
+
+    def _keyed(self, request: Any) -> Any:
+        if not isinstance(request.model, ChatOpenAI):
+            return request
+        return request.override(model_settings={**request.model_settings, "prompt_cache_key": self.key})
+
+    def wrap_model_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
+        return handler(self._keyed(request))
+
+    async def awrap_model_call(self, request: Any, handler: Callable[[Any], Awaitable[Any]]) -> Any:
+        return await handler(self._keyed(request))
+
+
+def cache_key(agent_id: Any) -> str:
+    """An agent's prompt_cache_key: its own, as its prefix is its own."""
+    return f"abyss-agent-{agent_id}"
 
 
 class ClaudeCacheMiddleware(AnthropicPromptCachingMiddleware):

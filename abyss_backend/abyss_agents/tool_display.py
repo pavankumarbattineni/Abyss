@@ -13,6 +13,8 @@ calling background_step(); nothing else needs to know its name.
 """
 from __future__ import annotations
 
+import json
+
 from langchain_core.tools import BaseTool
 
 BACKGROUND = "abyss_background"
@@ -33,9 +35,11 @@ def background_status(metadata: dict | None) -> str | None:
 # An artifact tool (abyss_agents/artifacts.py): the chat shows its call as the
 # artifact's card, not as a step. Its large arguments -- the whole page, the
 # edits -- are written to the artifact, so the run's steps (live and saved)
-# carry only their size.
+# carry only their size; and of its result, only what the card shows.
 ARTIFACT = "abyss_artifact"
 _LARGE_ARGS = ("content", "edits")
+# For the agent only: an edit's changed lines (abyss_agents/artifacts.py).
+_AGENT_ONLY_RESULT = ("changed_lines",)
 
 
 def artifact_step(tool: BaseTool) -> BaseTool:
@@ -59,3 +63,20 @@ def shown_input(args: dict, metadata: dict | None) -> dict:
     if isinstance(args.get("edits"), list):
         shown["edits_count"] = len(args["edits"])
     return shown
+
+
+def shown_output(output: str, metadata: dict | None) -> str:
+    """A tool's result as the chat keeps it: an artifact tool's saved artifact
+    (the card's JSON) without what only the agent needs, or the first line of
+    a read or an error."""
+    if not is_artifact_step(metadata):
+        return output
+    if not output.startswith("{"):
+        return output.split("\n", 1)[0]
+    try:
+        result = json.loads(output)
+    except ValueError:
+        return output
+    if not isinstance(result, dict) or not any(key in result for key in _AGENT_ONLY_RESULT):
+        return output
+    return json.dumps({k: v for k, v in result.items() if k not in _AGENT_ONLY_RESULT})

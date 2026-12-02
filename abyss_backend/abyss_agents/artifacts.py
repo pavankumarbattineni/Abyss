@@ -21,13 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from abyss_agents.tool_display import artifact_step
 from database.models import Artifact
-from services.artifact_service import ArtifactError, ArtifactService, Edit, numbered
+from services.artifact_service import ArtifactError, ArtifactService, Edit, find_lines, numbered, outline
 from utils.errors import NotFoundError
 
 ArtifactType = Literal["html", "react", "markdown"]
 # The tools whose call carries an artifact's code: the chat shows it as it is written.
 ARTIFACT_WRITE_TOOLS = frozenset({"write_artifact", "edit_artifact"})
 _service = ArtifactService()
+_NUMBERS_NOTE = "Line numbers are for reference only, not part of the text:"
 
 
 class WriteArtifactInput(BaseModel):
@@ -47,19 +48,27 @@ class WriteArtifactInput(BaseModel):
 
 
 class EditItem(BaseModel):
-    old: str = Field(description="Exact text to replace, copied from read_artifact; it must appear exactly once.")
+    old: str = Field(
+        description="Exact text to replace, copied from read_artifact without the line numbers; it must appear "
+        "exactly once.",
+    )
     new: str = Field(description="The text to put in its place.")
 
 
 class EditArtifactInput(BaseModel):
     artifact_id: str
-    edits: list[EditItem] = Field(description="Applied in order, together, as one change.")
+    edits: list[EditItem] = Field(description="Every change the request needs, applied in order as one change.")
     note: str = Field(description="What changed, in a few words.")
 
 
 class ReadArtifactInput(BaseModel):
     artifact_id: str
     version: Optional[int] = Field(None, description="A past version; the current one if left out.")
+    start_line: Optional[int] = Field(None, ge=1, description="First line to read (from the outline); 1 if left out.")
+    end_line: Optional[int] = Field(None, ge=1, description="Last line to read; the end if left out.")
+    find: Optional[str] = Field(
+        None, description="Text to look for (any case): returns each line containing it, with the lines around it.",
+    )
 
 
 def _run(config: RunnableConfig | None) -> tuple[str | None, str | None]:
@@ -68,12 +77,16 @@ def _run(config: RunnableConfig | None) -> tuple[str | None, str | None]:
     return (config.get("configurable") or {}).get("thread_id"), (config.get("metadata") or {}).get("stream_id")
 
 
-def _result(artifact: Artifact, note: str | None) -> str:
-    """What the agent (and the chat's card) gets back from a write."""
-    return json.dumps({
+def _result(artifact: Artifact, note: str | None, changed: str = "") -> str:
+    """What the agent (and the chat's card) gets back from a write; an edit's
+    also has the lines it changed, numbered, so the next edit needs no read."""
+    result = {
         "artifact_id": artifact.id, "title": artifact.title, "type": artifact.type,
         "version": artifact.current_version, "note": note or "",
-    })
+    }
+    if changed:
+        result["changed_lines"] = changed
+    return json.dumps(result)
 
 
 def build_artifact_tools(
@@ -111,25 +124,38 @@ def build_artifact_tools(
         _, stream_id = _run(config)
         try:
             async with session_factory() as session:
-                artifact = await _service.edit(
+                artifact, changed = await _service.edit(
                     session, user_id, artifact_id, [Edit(e.old, e.new) for e in edits], note=note, stream_id=stream_id,
                 )
                 await session.commit()
-                return _result(artifact, note)
+                return _result(artifact, note, changed)
         except (ArtifactError, NotFoundError) as exc:
             return f"Error: {exc}"
 
-    async def read_artifact(artifact_id: str, version: int | None = None) -> str:
+    async def read_artifact(
+        artifact_id: str, version: int | None = None, start_line: int | None = None, end_line: int | None = None,
+        find: str | None = None,
+    ) -> str:
         try:
             async with session_factory() as session:
                 artifact, row = await _service.version(session, user_id, artifact_id, version)
         except NotFoundError as exc:
             return f"Error: {exc}"
-        return (
+        total = row.content.count("\n") + 1
+        about = (
             f'"{artifact.title}" ({artifact.type}), version {row.version} of {artifact.current_version}, '
-            f"{row.size:,} characters. Line numbers are for reference only, not part of the text:\n"
-            + numbered(row.content)
+            f"{row.size:,} characters, {total:,} lines."
         )
+        if find and find.strip():
+            found, count = find_lines(row.content, find)
+            if not count:
+                return f"{about} No line contains {find.strip()!r}."
+            return f"{about} {count} line(s) contain {find.strip()!r}. {_NUMBERS_NOTE}\n{found}"
+        start, end = start_line or 1, min(end_line or total, total)
+        if start > end:
+            return f"{about} No lines {start}-{end_line}: give a range within 1-{total}."
+        shown = "" if (start, end) == (1, total) else f" Lines {start}-{end}."
+        return f"{about}{shown} {_NUMBERS_NOTE}\n{numbered(row.content, start, end)}"
 
     tools = [
         StructuredTool.from_function(
@@ -139,11 +165,16 @@ def build_artifact_tools(
         ),
         StructuredTool.from_function(
             coroutine=edit_artifact, name="edit_artifact", args_schema=EditArtifactInput,
-            description="Change an artifact with exact-text replacements: the way to make any change short of a redesign.",
+            description="Change an artifact with exact-text replacements: the way to make any change short of a "
+            "redesign, keeping its existing design. Put every change the request needs in one call. Copy each `old` "
+            "from what read_artifact (or an earlier edit's changed_lines) showed, without the line numbers. The "
+            "result's changed_lines show the new text with its line numbers -- use them for a further edit instead "
+            "of reading again. A rejected edit changes nothing and shows the closest text: retry from that.",
         ),
         StructuredTool.from_function(
             coroutine=read_artifact, name="read_artifact", args_schema=ReadArtifactInput,
-            description="Read an artifact's current (or a past) version with line numbers, before editing it.",
+            description="Read an artifact with line numbers before changing it: only the part you need (start_line "
+            "and end_line from its outline, or find), or all of it for a change throughout.",
         ),
     ]
     return [artifact_step(tool) for tool in tools]
@@ -158,12 +189,25 @@ def draft_text(args: dict) -> str:
     return "\n\n".join(e["new"] for e in edits if isinstance(e, dict) and isinstance(e.get("new"), str))
 
 
-def thread_artifacts_note(artifacts: list[Artifact]) -> str:
-    """The system prompt's list of this conversation's artifacts (no content):
-    what a follow-up can refer to. Empty when there are none."""
+# Artifacts whose outline the conversation's list shows: the most recently changed.
+_OUTLINED_ARTIFACTS = 3
+
+
+def thread_artifacts_note(artifacts: list[tuple[Artifact, str]]) -> str:
+    """The system prompt's list of this conversation's artifacts, given with
+    their current content (not shown): what a follow-up can refer to, and for
+    the latest ones an outline with line numbers -- where to read and edit.
+    Empty when there are none."""
     if not artifacts:
         return ""
-    rows = "\n".join(
-        f'- {a.id}: "{a.title}" ({a.type}, version {a.current_version})' for a in artifacts
-    )
-    return "## Artifacts in this conversation\n" + rows
+    recent = {a.id for a, _ in sorted(artifacts, key=lambda pair: pair[0].updated_at, reverse=True)[:_OUTLINED_ARTIFACTS]}
+    rows = []
+    for artifact, content in artifacts:
+        lines = content.count("\n") + 1
+        rows.append(
+            f'- {artifact.id}: "{artifact.title}" ({artifact.type}, version {artifact.current_version}, '
+            f"{lines:,} lines)"
+        )
+        parts = outline(artifact.type, content) if artifact.id in recent else []
+        rows += [f"  {n}: {label}" for n, label in parts]
+    return "## Artifacts in this conversation\nOutlines: line number, then the part that starts there.\n" + "\n".join(rows)
