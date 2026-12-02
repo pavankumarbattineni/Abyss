@@ -11,6 +11,7 @@ from services.chat_service import ChatService
 from services.thread_service import ThreadService
 from utils.auth import get_current_user, get_current_user_flexible
 from utils.idempotency import idempotency_key, run_once
+from utils.rate_limit import CHAT, enforce, per_user
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,8 @@ async def create_thread(
             or the message is empty.
     """
     message = _message_text(request.message) if request.message is not None else None
+    if message is not None:
+        enforce(CHAT, user_id)  # a new chat with its first message is a send
 
     async def create() -> ThreadCreateResponse:
         thread = await thread_service.create(session, user_id, request)
@@ -145,6 +148,7 @@ async def delete_thread(
     "/{thread_id}/messages",
     response_model=StreamStartResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(per_user(CHAT))],
 )
 async def send_message(
     thread_id: str,

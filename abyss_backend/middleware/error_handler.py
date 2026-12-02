@@ -52,7 +52,8 @@ class GlobalErrorHandlerMiddleware(BaseHTTPMiddleware):
             )
             return JSONResponse(
                 status_code=http_exc.status_code,
-                content=error_response.model_dump()
+                content=error_response.model_dump(),
+                headers=getattr(http_exc, "headers", None),  # e.g. Retry-After on a 429
             )
 
         except ValueError as e:

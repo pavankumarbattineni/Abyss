@@ -15,11 +15,12 @@ import socket
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
 from abyss_agents import image_sites
 from utils.http_client import http_client
+from utils.rate_limit import IMAGE_PROXY, per_ip
 
 from abyss_agents.web_images import image_token_targets
 
@@ -76,7 +77,7 @@ async def fetch_image(url: str) -> tuple[bytes, str]:
     raise HTTPException(status_code=508, detail="Too many redirects")
 
 
-@router.get("/proxy")
+@router.get("/proxy", dependencies=[Depends(per_ip(IMAGE_PROXY))])
 async def image_proxy(t: str = Query(min_length=10, max_length=4096)) -> Response:
     targets = image_token_targets(t)
     if not targets:
