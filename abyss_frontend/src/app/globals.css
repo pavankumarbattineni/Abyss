@@ -330,15 +330,6 @@
   }
 }
 
-.react-flow__controls {
-  --xy-controls-button-background-color: var(--card);
-  --xy-controls-button-background-color-hover: var(--muted);
-  --xy-controls-button-color: var(--foreground);
-  --xy-controls-button-color-hover: var(--foreground);
-  --xy-controls-button-border-color: var(--border);
-  --xy-controls-box-shadow: none;
-}
-
 /* ── Syntax highlighting (lib/highlight.ts, highlight.js token classes) ───── */
 :root {
   --code-keyword: #b3305e;

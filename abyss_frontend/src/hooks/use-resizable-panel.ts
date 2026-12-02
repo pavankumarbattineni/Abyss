@@ -6,6 +6,8 @@ interface UseResizablePanelOptions {
   initialWidth: number;
   minWidth: number;
   maxWidth: number;
+  /** Where the drag handle sits: right of the panel (the default) or left of it (a panel on the right). */
+  handleSide?: "left" | "right";
 }
 
 interface UseResizablePanelResult {
@@ -18,6 +20,7 @@ export function useResizablePanel({
   initialWidth,
   minWidth,
   maxWidth,
+  handleSide = "right",
 }: UseResizablePanelOptions): UseResizablePanelResult {
   const [width, setWidth] = useState<number>(initialWidth);
   const [isDragging, setIsDragging] = useState<boolean>(false);
@@ -35,7 +38,7 @@ export function useResizablePanel({
       const handlePointerMove = (moveEvent: PointerEvent) => {
         const nextWidth = Math.min(
           maxWidth,
-          Math.max(minWidth, startWidth + (moveEvent.clientX - startX)),
+          Math.max(minWidth, startWidth + (moveEvent.clientX - startX) * (handleSide === "left" ? -1 : 1)),
         );
         widthRef.current = nextWidth;
         setWidth(nextWidth);
@@ -52,7 +55,7 @@ export function useResizablePanel({
       window.addEventListener("pointermove", handlePointerMove);
       window.addEventListener("pointerup", handlePointerUp);
     },
-    [minWidth, maxWidth],
+    [minWidth, maxWidth, handleSide],
   );
 
   return { width, isDragging, handlePointerDown };

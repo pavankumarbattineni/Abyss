@@ -1,24 +1,19 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
 
 import { ChatPanel } from "@/components/shared/chat-panel";
 import { Button } from "@/components/ui";
-import { useResizablePanel } from "@/hooks";
-import { cn } from "@/lib/utils";
 import { agentService } from "@/services";
 import type { Agent, AgentSkillRef, AgentToolRef, Skill, SubAgent, Tool } from "@/types";
 import { AGENT_TEXT_LIMITS } from "@/lib/agent-limits";
-import { AgentIdentityDrawer } from "../agent-builder/agent-identity-drawer";
-import { BuilderCanvas } from "../agent-builder/builder-canvas";
+import { BuilderWorkbench, type BuilderSkills } from "../agent-builder/builder-workbench";
 import { SubAgentDrawer, type SubAgentFormValues } from "../agent-builder/sub-agent-drawer";
 
 const createAgentSchema = z.object({
@@ -36,19 +31,12 @@ type CreateAgentValues = z.infer<typeof createAgentSchema>;
 export const AgentCreatePage = () => {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const [showChat, setShowChat] = useState<boolean>(false);
-  const [agentDrawerOpen, setAgentDrawerOpen] = useState<boolean>(false);
   const [subAgentDrawerOpen, setSubAgentDrawerOpen] = useState<boolean>(false);
   const [editingSubAgent, setEditingSubAgent] = useState<SubAgent | null>(null);
   const [subAgents, setSubAgents] = useState<SubAgent[]>([]);
   const [selectedTools, setSelectedTools] = useState<AgentToolRef[]>([]);
   // The agent doesn't exist yet, so its skills are kept here and saved with it.
   const [selectedSkills, setSelectedSkills] = useState<AgentSkillRef[]>([]);
-  const { width, isDragging, handlePointerDown } = useResizablePanel({
-    initialWidth: 380,
-    minWidth: 300,
-    maxWidth: 560,
-  });
 
   const form = useForm<CreateAgentValues>({
     resolver: zodResolver(createAgentSchema),
@@ -82,7 +70,7 @@ export const AgentCreatePage = () => {
       created ? [...prev, ref] : prev.map((item) => (item.id === skill.id ? ref : item)),
     );
   }, []);
-  const skillsNodeData = useMemo(
+  const skillsData = useMemo<BuilderSkills>(
     () => ({ skills: selectedSkills, onAdd: addSkills, onRemove: removeSkill, onSaved: onSkillSaved }),
     [selectedSkills, addSkills, removeSkill, onSkillSaved],
   );
@@ -175,100 +163,40 @@ export const AgentCreatePage = () => {
   };
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center gap-3 border-b border-border-soft px-4 py-3">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Back to agents"
-          className="text-muted-foreground hover:text-foreground"
-          asChild
-        >
-          <Link href="/agents">
-            <ArrowLeft className="size-4" />
-          </Link>
-        </Button>
-        <div className="min-w-0">
-          <p className="truncate text-sm font-semibold">{draftAgent.name}</p>
-          <p className="truncate text-xs text-muted-foreground">
-            {draftAgent.description || "Agent description..."}
-          </p>
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          className="ml-auto"
-          disabled={!form.formState.isValid}
-          loading={isCreating}
-          onClick={() => createAgent()}
-        >
-          Create Agent
-        </Button>
-      </div>
-
-      <div className="flex min-h-0 flex-1">
-        {showChat && (
-          <>
-            <div style={{ width }} className="flex h-full shrink-0">
-              <ChatPanel
-                agent={draftAgent}
-                isLoading={false}
-                showHeader={false}
-                disabled
-              />
-            </div>
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              onPointerDown={handlePointerDown}
-              className="group relative shrink-0 cursor-col-resize px-1.5"
-            >
-              <div
-                className={cn(
-                  "h-full w-px bg-border transition-colors group-hover:bg-ring",
-                  isDragging && "bg-ring",
-                )}
-              />
-            </div>
-          </>
-        )}
-
-        <div className="relative min-w-0 flex-1">
-          <BuilderCanvas
-            agent={draftAgent}
-            isLoading={false}
-            showChat={showChat}
-            onToggleChat={() => setShowChat((prev) => !prev)}
-            onAgentClick={() => setAgentDrawerOpen(true)}
-            onAddSubAgent={handleAddSubAgentClick}
-            onEditSubAgent={handleEditSubAgentClick}
-            onDeleteSubAgent={handleDeleteSubAgent}
-            selectedTools={selectedTools}
-            onToggleTool={handleToggleTool}
-            onRemoveTool={handleRemoveTool}
-            skills={skillsNodeData}
-          />
-        </div>
-      </div>
-
-      <AgentIdentityDrawer
-        agent={draftAgent}
-        open={agentDrawerOpen}
-        onOpenChange={setAgentDrawerOpen}
-        editable
-        nameValue={values.name}
-        descriptionValue={values.description ?? ""}
-        instructionsValue={values.system_prompt}
-        onNameChange={(value) =>
-          form.setValue("name", value, { shouldValidate: true })
+    <>
+      <BuilderWorkbench
+        back={{ href: "/agents", label: "Back to agents" }}
+        title={draftAgent.name}
+        subtitle={draftAgent.description || "No description yet"}
+        action={
+          <Button
+            type="button"
+            size="sm"
+            disabled={!form.formState.isValid}
+            loading={isCreating}
+            onClick={() => createAgent()}
+          >
+            Create Agent
+          </Button>
         }
-        onDescriptionChange={(value) =>
-          form.setValue("description", value, { shouldValidate: true })
-        }
-        onInstructionsChange={(value) =>
-          form.setValue("system_prompt", value, { shouldValidate: true })
-        }
+        identity={{
+          name: values.name,
+          description: values.description ?? "",
+          instructions: values.system_prompt,
+          onNameChange: (value) => form.setValue("name", value, { shouldValidate: true }),
+          onDescriptionChange: (value) => form.setValue("description", value, { shouldValidate: true }),
+          onInstructionsChange: (value) => form.setValue("system_prompt", value, { shouldValidate: true }),
+        }}
+        tools={{ selected: selectedTools, onToggle: handleToggleTool, onRemove: handleRemoveTool }}
+        subAgents={{
+          items: subAgents,
+          onAdd: handleAddSubAgentClick,
+          onEdit: handleEditSubAgentClick,
+          onDelete: handleDeleteSubAgent,
+        }}
+        skills={skillsData}
+        // The agent doesn't exist yet: the chat shows, but it can't be used before Create Agent.
+        chat={<ChatPanel agent={draftAgent} isLoading={false} showHeader={false} disabled />}
       />
 
       <SubAgentDrawer
@@ -277,6 +205,6 @@ export const AgentCreatePage = () => {
         subAgent={editingSubAgent}
         onSubmit={handleSubmitSubAgent}
       />
-    </div>
+    </>
   );
 };
