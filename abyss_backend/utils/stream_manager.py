@@ -1,8 +1,15 @@
+"""A live generation's state in the process running it: its chunks (for
+listeners that reconnect), the queues of its live listeners, its task and its
+live state -- what this process serves its own listeners from, with no network
+in between. Each chunk and the run's end also go to Redis (utils/stream_relay.py),
+so listeners on other servers, and replays after a restart, get the same.
+"""
 import asyncio
 import logging
 from typing import Any
 
 from constants import STREAM_CLEANUP_DELAY_SECONDS
+from utils import stream_relay
 
 logger = logging.getLogger(__name__)
 
@@ -37,12 +44,14 @@ def append_chunk(stream_id: str, chunk: dict) -> None:
     _chunk_buffers[stream_id].append(chunk)
     for q in _sse_queues.get(stream_id, []):
         q.put_nowait(chunk)
+    stream_relay.relay(stream_id, chunk)
 
 
 def signal_done(stream_id: str) -> None:
-    """Push the done sentinel to every live SSE queue."""
+    """Push the done sentinel to every live SSE queue (and end the run's relay)."""
     for q in _sse_queues.get(stream_id, []):
         q.put_nowait(_DONE_SENTINEL)
+    stream_relay.end(stream_id)
 
 
 # SSE subscriptions
@@ -69,6 +78,7 @@ def unsubscribe(stream_id: str, q: asyncio.Queue) -> None:
 
 def register_task(stream_id: str, task: asyncio.Task) -> None:
     _running_tasks[stream_id] = task
+    stream_relay.track(stream_id, task)
 
 
 def get_task(stream_id: str) -> asyncio.Task | None:
@@ -116,6 +126,7 @@ def cleanup_stream(stream_id: str) -> None:
 
 
 async def _sleep_then_cleanup(stream_id: str, delay: float) -> None:
+    await stream_relay.keep_for(stream_id, delay)  # the Redis copy lasts as long as this buffer
     await asyncio.sleep(delay)
     cleanup_stream(stream_id)
     _cleanup_tasks.pop(stream_id, None)

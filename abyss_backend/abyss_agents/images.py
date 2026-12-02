@@ -31,7 +31,6 @@ import asyncio
 import json
 import logging
 import re
-import time
 from urllib.parse import urlsplit
 
 import httpx
@@ -45,6 +44,8 @@ from abyss_agents.image_sources.base import ImageSource
 from abyss_agents.image_sources.mediawiki import clean_url as _clean_url  # noqa: F401  (re-exported)
 from abyss_agents.image_sources.mediawiki import parse_files as parse_results  # noqa: F401  (re-exported)
 from abyss_agents.tool_display import background_step
+from utils import cache
+from utils.redis_client import key as redis_key
 
 logger = logging.getLogger(__name__)
 
@@ -54,10 +55,11 @@ MAX_RESULTS = 8
 _TOP_UP_BELOW = 2
 # Smaller images (when the size is known) are icons or thumbnails, unreadable in a gallery.
 _MIN_WIDTH, _MIN_HEIGHT = 300, 200
-# Successful searches are reused for a while (the same subjects come up again).
+# Successful searches are reused for a while (the same subjects come up again):
+# in this process, and in Redis for every server (utils/cache.py).
 _CACHE_SECONDS = 6 * 3600
 _CACHE_MAX = 500
-_cache: dict[tuple[str, int], tuple[float, list[dict]]] = {}
+_cache: cache.LocalCache[list[dict]] = cache.LocalCache(_CACHE_MAX, _CACHE_SECONDS)
 
 
 # --- Relevance -----------------------------------------------------------------
@@ -170,32 +172,39 @@ def pick(query: str, per_source: list[list[dict]], limit: int, skipped: set[str]
 # --- Searching -------------------------------------------------------------------
 
 
-def _remember(key: tuple[str, int], results: list[dict]) -> None:
-    """Cache a search, keeping at most _CACHE_MAX: expired entries go first, then the oldest."""
-    if len(_cache) >= _CACHE_MAX:
-        now = time.monotonic()
-        for stale in [k for k, (expires, _) in _cache.items() if expires <= now]:
-            del _cache[stale]
-        while len(_cache) >= _CACHE_MAX:
-            del _cache[next(iter(_cache))]
-    _cache[key] = (time.monotonic() + _CACHE_SECONDS, results)
+def _cache_key(source: ImageSource, query: str, limit: int) -> str:
+    return f"{source.name}:{limit}:{query.lower()}"
+
+
+async def _load_shared(searches: list[tuple[ImageSource, str, int]]) -> None:
+    """Searches another server (or an earlier run) already did, from Redis into
+    this process's cache: one command for a whole turn's searches."""
+    missing = list(dict.fromkeys(
+        _cache_key(*search) for search in searches if _cache.get(_cache_key(*search)) is None
+    ))
+    stored = await cache.get_many_json([redis_key("img", name) for name in missing])
+    for name, results in zip(missing, stored):
+        if isinstance(results, list):
+            _cache.set(name, results)
 
 
 async def _cached(source: ImageSource, client: httpx.AsyncClient, gate: asyncio.Semaphore,
                   query: str, limit: int) -> list[dict] | None:
     """One source's results for one subject: from the cache, or searched under the
-    source's concurrency gate. None when the source failed (logged, never raised)."""
-    key = (f"{source.name}:{query.lower()}", limit)
-    hit = _cache.get(key)
-    if hit and hit[0] > time.monotonic():
-        return hit[1]
+    source's concurrency gate (then cached here and in Redis). None when the
+    source failed (logged, never raised)."""
+    name = _cache_key(source, query, limit)
+    hit = _cache.get(name)
+    if hit is not None:
+        return hit
     async with gate:
         try:
             results = await source.search(client, query, limit)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             logger.warning("%s image search failed (%s) for a %d-word query", source.name, describe(exc), len(query.split()))
             return None
-    _remember(key, results)
+    _cache.set(name, results)
+    await cache.set_json(redis_key("img", name), results, _CACHE_SECONDS)
     return results
 
 
@@ -213,6 +222,7 @@ async def find_images(searches: list[tuple[str, list[str]]], limit: int = 3) -> 
     gates = {name: asyncio.Semaphore(s.concurrency) for name, s in image_sources.CHOOSABLE.items()}
     gates[fallback.name] = asyncio.Semaphore(fallback.concurrency)
     # Every subject x chosen source at once.
+    await _load_shared([(s, query, limit) for query, sources in plans for s in sources])
     runs = [[_cached(s, client, gates[s.name], query, limit) for s in sources] for query, sources in plans]
     flat = iter(await asyncio.gather(*(r for row in runs for r in row)))
     found = [[next(flat) for _ in row] for row in runs]
@@ -223,6 +233,7 @@ async def find_images(searches: list[tuple[str, list[str]]], limit: int = 3) -> 
     short = [i for i, p in enumerate(picked) if len(p) < min(limit, _TOP_UP_BELOW)]
     extra: dict[int, list[dict] | None] = {}
     if short and fallback.available():
+        await _load_shared([(fallback, plans[i][0], limit) for i in short])
         more = await asyncio.gather(*(_cached(fallback, client, gates[fallback.name], plans[i][0], limit) for i in short))
         extra = dict(zip(short, more))
     out: list[list[dict] | None] = []

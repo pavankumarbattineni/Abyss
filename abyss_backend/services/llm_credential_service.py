@@ -1,6 +1,7 @@
 import logging
 from typing import Optional
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,11 +13,27 @@ from schemas.llm_credential import (
     ProviderCatalogEntry,
     ProviderInfo,
 )
+from utils import cache
 from utils.encryption import decrypt_value, encrypt_value
 from utils.llm_providers import get_provider_spec
 from utils.reasoning_effort import supports_effort
+from utils.redis_client import key
 
 logger = logging.getLogger(__name__)
+
+# The model catalog changes only when it is seeded (at startup): cached briefly
+# here and longer in Redis, and dropped after each seed (forget_catalog).
+_CATALOG_KEY = key("catalog", "v1")
+_CATALOG_LOCAL_SECONDS = 60
+_CATALOG_SHARED_SECONDS = 600
+_catalog_local: cache.LocalCache[list[ProviderCatalogEntry]] = cache.LocalCache(1, _CATALOG_LOCAL_SECONDS)
+_catalog_json = TypeAdapter(list[ProviderCatalogEntry])
+
+
+async def forget_catalog() -> None:
+    """The catalog changed (seeded): read it from the database next time."""
+    _catalog_local.clear()
+    await cache.delete(_CATALOG_KEY)
 
 
 def _mask_key(raw_key: str) -> str:
@@ -104,6 +121,23 @@ class LlmCredentialService:
         ]
 
     async def list_catalog(self, session: AsyncSession) -> list[ProviderCatalogEntry]:
+        """The provider/model catalog: from this process, else Redis, else the database."""
+        entries = _catalog_local.get("catalog")
+        if entries is not None:
+            return entries
+        stored = await cache.get_json(_CATALOG_KEY)
+        if not cache.missing(stored):
+            try:
+                entries = _catalog_json.validate_python(stored)
+            except ValidationError:
+                entries = None
+        if entries is None:
+            entries = await self._load_catalog(session)
+            await cache.set_json(_CATALOG_KEY, _catalog_json.dump_python(entries, mode="json"), _CATALOG_SHARED_SECONDS)
+        _catalog_local.set("catalog", entries)
+        return entries
+
+    async def _load_catalog(self, session: AsyncSession) -> list[ProviderCatalogEntry]:
         result = await session.execute(
             select(Provider, ProviderModel)
             .join(ProviderModel, ProviderModel.provider_id == Provider.id)

@@ -47,7 +47,7 @@ async def _resolve_api_key(token: str, session: AsyncSession) -> str:
             detail="Invalid or revoked API key",
         )
     # The public API: every request made with a key counts toward its limit.
-    enforce(API_KEY, record.id)
+    await enforce(API_KEY, record.id)
     return record.user_id
 
 

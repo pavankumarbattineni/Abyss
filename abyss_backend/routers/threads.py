@@ -62,7 +62,7 @@ async def create_thread(
     """
     message = _message_text(request.message) if request.message is not None else None
     if message is not None:
-        enforce(CHAT, user_id)  # a new chat with its first message is a send
+        await enforce(CHAT, user_id)  # a new chat with its first message is a send
 
     async def create() -> ThreadCreateResponse:
         thread = await thread_service.create(session, user_id, request)

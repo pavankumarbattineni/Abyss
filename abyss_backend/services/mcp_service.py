@@ -1,15 +1,16 @@
 import logging
-from collections import defaultdict
 from typing import Optional
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from constants import MCP_CONNECTION_STATUS_CONNECTED, MCP_CONNECTION_STATUS_DISCONNECTED
-from database.models import Agent, AgentTool, MCPConnection, MCPTool
+from database.models import AgentTool, MCPConnection, MCPTool
 from schemas.mcp import MCPConnectionCreate, MCPConnectionUpdate, MCPToolResponse
 from utils.encryption import encrypt_value
-from utils.mcp_client import mcp_headers
+from utils.mcp_client import (
+    connection_config, forget_connection, list_server_tools, mcp_headers, remember_tools, server_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -24,22 +25,13 @@ class MCPService:
         """Validate a new MCP server by fetching its tool list before any DB write.
 
         Takes the raw (unencrypted) API key so it can be called before the
-        MCPConnection record exists. Returns the tool list on success.
+        MCPConnection record exists. Returns the tool definitions on success.
 
         Raises:
             ValueError: Auth failure (401/403) or server unreachable (all others).
         """
-        from langchain_mcp_adapters.client import MultiServerMCPClient
-
-        client = MultiServerMCPClient({
-            name: {
-                "url": url,
-                "transport": transport,
-                "headers": mcp_headers(raw_api_key=raw_api_key),
-            }
-        })
         try:
-            return await client.get_tools()
+            return await list_server_tools(server_config(url, transport, mcp_headers(raw_api_key=raw_api_key)))
         except Exception as exc:
             real = (
                 exc.exceptions[0]
@@ -59,28 +51,15 @@ class MCPService:
                 "Verify the URL is correct and the server is running."
             )
 
-    async def _fetch_remote_tools(
-        self, name: str, url: str, api_key_encrypted: str, transport: str
-    ) -> Optional[list]:
-        """HTTP-only: fetch the tool list from the MCP server. No DB session touched.
-
-        Used by refresh_mcp_connection_tools. Keeping this separate from DB
-        work ensures no connection is held in the pool while the external
-        HTTP call is in flight.
-        """
-        from langchain_mcp_adapters.client import MultiServerMCPClient
-
-        client = MultiServerMCPClient({
-            name: {
-                "url": url,
-                "transport": transport,
-                "headers": mcp_headers(api_key_encrypted),
-            }
-        })
+    async def _fetch_remote_tools(self, conn: MCPConnection) -> Optional[list]:
+        """HTTP-only: the server's tool definitions, or None when it can't be
+        reached. No DB session is touched, so no connection is held from the
+        pool while the call is in flight."""
         try:
-            return await client.get_tools()
+            return await list_server_tools(connection_config(conn))
         except Exception as exc:
-            logger.warning("Could not fetch tools from MCP server '%s': %s", name, exc)
+            real = exc.exceptions[0] if getattr(exc, "exceptions", None) else exc
+            logger.warning("Could not fetch tools from MCP server '%s': %s", conn.name, type(real).__name__)
             return None
 
     async def _persist_synced_tools(
@@ -132,43 +111,6 @@ class MCPService:
         if not conn:
             raise ValueError("MCP connection not found")
         return conn
-
-    async def _collect_affected_agents_and_parents(
-        self, db: AsyncSession, tool_ids: list[str]
-    ) -> tuple[list[str], list[str]]:
-        """Find every agent with an (active) tool link to any of tool_ids,
-        plus the parent agent of any of those that are sub-agents.
-
-        Shared by delete/disconnect/connect — all three need the exact same
-        "who does this affect" query before touching in-memory state.
-
-        Returns:
-            (affected_agent_ids, parent_ids) — parent_ids may overlap with
-            affected_agent_ids and is not deduplicated against it; callers
-            already union the two into a set before invalidating caches.
-        """
-        if not tool_ids:
-            return [], []
-
-        agent_ids_result = await db.execute(
-            select(AgentTool.agent_id).distinct().where(
-                AgentTool.tool_id.in_(tool_ids),
-                AgentTool.is_active == True,
-            )
-        )
-        affected_agent_ids = list(agent_ids_result.scalars().all())
-
-        parent_ids: list[str] = []
-        if affected_agent_ids:
-            parent_result = await db.execute(
-                select(Agent.parent_id).where(
-                    Agent.id.in_(affected_agent_ids),
-                    Agent.parent_id.is_not(None),
-                )
-            )
-            parent_ids = list(parent_result.scalars().all())
-
-        return affected_agent_ids, parent_ids
 
     # MCPConnection CRUD
 
@@ -230,6 +172,7 @@ class MCPService:
 
         await db.commit()
         await db.refresh(conn)
+        await remember_tools(conn.id, connection_config(conn), remote_tools)
         return conn, len(remote_tools)
 
     async def get_mcp_connections(
@@ -279,9 +222,9 @@ class MCPService:
     ) -> str:
         """Soft-delete an MCP connection with full cleanup.
 
-        Clears the in-memory tool registry for every agent that used tools
-        from this connection. Bulk-deactivates AgentTool junction records and
-        MCPTool records. Returns the connection name for the response message.
+        Bulk-deactivates AgentTool junction records and MCPTool records, and
+        drops the connection's cached tools. Returns the connection name for
+        the response message.
 
         Args:
             db: Active async database session.
@@ -294,8 +237,6 @@ class MCPService:
         Raises:
             ValueError: If not found or not owned by the user.
         """
-        from utils.mcp_client import evict_connection_from_registry, remove_connection_client
-
         conn = await self._get_connection(db, user_id, connection_id)
         conn_name = conn.name
 
@@ -304,10 +245,6 @@ class MCPService:
             select(MCPTool.id).where(MCPTool.connection_id == conn.id)
         )
         tool_ids = list(tool_ids_result.scalars().all())
-
-        # Collect affected agent IDs BEFORE any mutations so we can update
-        # the in-memory state AFTER the commit succeeds.
-        affected_agent_ids, _ = await self._collect_affected_agents_and_parents(db, tool_ids)
 
         if tool_ids:
             # Bulk-deactivate AgentTool junction records
@@ -325,15 +262,8 @@ class MCPService:
         )
 
         conn.is_active = False
-
-        # Commit DB changes BEFORE touching in-memory state.
         await db.commit()
-
-        # Surgically remove only this connection's tool objects from each
-        # affected agent — tools from other connections are preserved.
-        evict_connection_from_registry(connection_id, affected_agent_ids)
-        remove_connection_client(connection_id)
-
+        await forget_connection(connection_id)
         return conn_name
 
     async def set_connection_status(
@@ -371,9 +301,9 @@ class MCPService:
         """Temporarily pause an MCP connection without deleting anything.
 
         Unlike delete, this leaves MCPTool rows and AgentTool assignments
-        untouched — only the connection's status flips, and its tools are
-        evicted from the live in-memory registry so agents stop invoking
-        them. Reconnecting restores everything exactly as it was, with no
+        untouched — only the connection's status flips (agents stop getting
+        its tools from the next run) and its cached tools are dropped.
+        Reconnecting restores everything exactly as it was, with no
         reassignment needed.
 
         Args:
@@ -388,8 +318,6 @@ class MCPService:
         Raises:
             ValueError: If not found, not owned by the user, or already disconnected.
         """
-        from utils.mcp_client import evict_connection_from_registry, remove_connection_client
-
         conn = await self._get_connection(db, user_id, connection_id)
         if conn.status == MCP_CONNECTION_STATUS_DISCONNECTED:
             raise ValueError(f"'{conn.name}' is already disconnected")
@@ -398,14 +326,10 @@ class MCPService:
             select(MCPTool.id).where(MCPTool.connection_id == conn.id, MCPTool.is_active == True)
         )
         tool_ids = list(tool_ids_result.scalars().all())
-        affected_agent_ids, _ = await self._collect_affected_agents_and_parents(db, tool_ids)
 
         conn.status = MCP_CONNECTION_STATUS_DISCONNECTED
         await db.commit()
-
-        evict_connection_from_registry(connection_id, affected_agent_ids)
-        remove_connection_client(connection_id)
-
+        await forget_connection(connection_id)
         return conn, len(tool_ids)
 
     async def _connect_mcp_connection(
@@ -414,11 +338,10 @@ class MCPService:
         """Reconnect a previously-disconnected MCP connection.
 
         Re-validates reachability and re-syncs the tool list (same as
-        refresh_mcp_connection_tools) before flipping status back, then
-        re-registers this connection's tools for every agent that still
-        has an active AgentTool link to one of them — since disconnect
-        never touched those links, this restores exactly what was assigned
-        before, with no manual reassignment required.
+        refresh_mcp_connection_tools) before flipping status back. Disconnect
+        never touched the agents' AgentTool links, so every agent gets
+        exactly what was assigned before from its next run, with no manual
+        reassignment required.
 
         Args:
             db: Active async database session.
@@ -432,57 +355,18 @@ class MCPService:
             ValueError: If not found, not owned by the user, already
                 connected, or the MCP server is unreachable.
         """
-        from utils.mcp_client import sync_connection_tools_in_registry
-
         conn = await self._get_connection(db, user_id, connection_id)
         if conn.status == MCP_CONNECTION_STATUS_CONNECTED:
             raise ValueError(f"'{conn.name}' is already connected")
 
-        remote_tools = await self._fetch_remote_tools(
-            conn.name, conn.url, conn.api_key, conn.transport
-        )
+        remote_tools = await self._fetch_remote_tools(conn)
         if remote_tools is None:
             raise ValueError(f"Could not reach MCP server '{conn.name}' — connection left disconnected")
 
         await self._persist_synced_tools(db, conn.id, remote_tools)
-
-        active_tool_ids_result = await db.execute(
-            select(MCPTool.id).where(MCPTool.connection_id == conn.id, MCPTool.is_active == True)
-        )
-        active_tool_ids = list(active_tool_ids_result.scalars().all())
-
-        all_affected_agent_ids: list[str] = []
-        active_tools_by_agent: dict[str, list[str]] = defaultdict(list)
-        if active_tool_ids:
-            affected_result = await db.execute(
-                select(AgentTool.agent_id).distinct().where(
-                    AgentTool.tool_id.in_(active_tool_ids),
-                    AgentTool.is_active == True,
-                )
-            )
-            all_affected_agent_ids = list(affected_result.scalars().all())
-
-            if all_affected_agent_ids:
-                active_result = await db.execute(
-                    select(AgentTool.agent_id, MCPTool.name)
-                    .join(MCPTool, AgentTool.tool_id == MCPTool.id)
-                    .where(
-                        AgentTool.agent_id.in_(all_affected_agent_ids),
-                        AgentTool.is_active == True,
-                        MCPTool.is_active == True,
-                        MCPTool.connection_id == conn.id,
-                    )
-                )
-                for agent_id, tool_name in active_result:
-                    active_tools_by_agent[agent_id].append(tool_name)
-
         conn.status = MCP_CONNECTION_STATUS_CONNECTED
         await db.commit()
-
-        await sync_connection_tools_in_registry(
-            conn, dict(active_tools_by_agent), all_affected_agent_ids, db,
-        )
-
+        await remember_tools(conn.id, connection_config(conn), remote_tools)
         return conn, len(remote_tools)
 
     # Tool discovery
@@ -553,16 +437,16 @@ class MCPService:
         tool_id: Optional[str] = None,
     ) -> list[MCPToolResponse]:
         """Update one tool's permission_state, or every tool under a
-        connection, and keep the in-memory registry in sync either way.
+        connection.
 
         Exactly one of connection_id/tool_id must be supplied — the caller
         (router) is responsible for that validation; this method trusts
         whichever one it's given as the sole scoping key.
 
         This is a global change — every agent that uses an affected tool
-        shares the same gate. Agent graphs are built per request from the
-        in-memory registry, so updating the registry is enough for the change
-        to apply from the next turn.
+        shares the same gate. Agents read permissions when each run starts
+        (utils/mcp_client.tools_for_agents), so it applies from the next turn;
+        unblocking a tool gives it back to the agents assigned it.
 
         Args:
             db: Active async database session.
@@ -581,9 +465,6 @@ class MCPService:
             ValueError: If the tool/connection is not found or not owned by
                 the user.
         """
-        from constants import TOOL_PERMISSION_BLOCKED
-        from utils.mcp_client import register_tools_for_id, set_tool_permission_in_registry
-
         if tool_id is not None:
             anchor_result = await db.execute(
                 select(MCPTool.connection_id, MCPConnection.id, MCPConnection.name)
@@ -620,50 +501,9 @@ class MCPService:
             tools_stmt = tools_stmt.where(MCPTool.id == tool_id)
         tools = (await db.execute(tools_stmt)).scalars().all()
 
-        # A tool transitioning FROM blocked needs a live re-fetch, not just a
-        # flag flip: set_tool_permission_in_registry's blocked branch already
-        # removed its tool object from every agent's in-memory registry, so
-        # there's nothing left there to un-block — unblocking silently no-ops
-        # (including cache invalidation) unless we go back to the DB to find
-        # who should have it and re-register them for real.
-        unblocking_tool_ids = [
-            tool.id for tool in tools
-            if tool.permission_state == TOOL_PERMISSION_BLOCKED and permission_state != TOOL_PERMISSION_BLOCKED
-        ]
-
         for tool in tools:
             tool.permission_state = permission_state
         await db.commit()
-
-        affected_agent_ids: set[str] = set()
-        for tool in tools:
-            affected_agent_ids.update(set_tool_permission_in_registry(tool.id, permission_state))
-
-        if unblocking_tool_ids:
-            agents_result = await db.execute(
-                select(AgentTool.agent_id, Agent.user_id)
-                .join(Agent, Agent.id == AgentTool.agent_id)
-                .where(
-                    AgentTool.tool_id.in_(unblocking_tool_ids),
-                    AgentTool.is_active == True,
-                    Agent.is_active == True,
-                )
-                .distinct()
-            )
-            for agent_id, agent_user_id in agents_result.all():
-                names_result = await db.execute(
-                    select(MCPTool.name)
-                    .join(AgentTool, AgentTool.tool_id == MCPTool.id)
-                    .where(
-                        AgentTool.agent_id == agent_id,
-                        AgentTool.is_active == True,
-                        MCPTool.is_active == True,
-                    )
-                )
-                tool_names = list(names_result.scalars().all())
-                if tool_names:
-                    await register_tools_for_id(agent_id, agent_user_id, tool_names, db)
-                affected_agent_ids.add(agent_id)
 
         return [
             MCPToolResponse(
@@ -685,8 +525,8 @@ class MCPService:
 
         Fetches the current tool list, upserts it into mcp_tools (insert new,
         update changed, deactivate removed), cascades AgentTool deactivation for
-        tools no longer present, and reloads the in-memory registry for every
-        affected agent.
+        tools no longer present, and stores the fresh list for every agent's
+        next run.
 
         Args:
             db: Active async database session.
@@ -700,14 +540,10 @@ class MCPService:
             ValueError: If the connection is not found, not owned by the user,
                 or the MCP server is unreachable.
         """
-        from utils.mcp_client import sync_connection_tools_in_registry
-
         conn = await self._get_connection(db, user_id, connection_id)
         conn_name = conn.name
 
-        remote_tools = await self._fetch_remote_tools(
-            conn.name, conn.url, conn.api_key, conn.transport
-        )
+        remote_tools = await self._fetch_remote_tools(conn)
         if remote_tools is None:
             raise ValueError(f"Could not reach MCP server '{conn.name}'")
 
@@ -731,52 +567,7 @@ class MCPService:
                 .values(is_active=False)
             )
 
-        # Every agent that has (or had) any tool link to this connection.
-        all_tool_ids_result = await db.execute(
-            select(MCPTool.id).where(MCPTool.connection_id == conn.id)
-        )
-        all_tool_ids = list(all_tool_ids_result.scalars().all())
-
-        all_affected_agent_ids: list[str] = []
-        active_tools_by_agent: dict[str, list[str]] = defaultdict(list)
-
-        if all_tool_ids:
-            affected_result = await db.execute(
-                select(AgentTool.agent_id).distinct().where(
-                    AgentTool.tool_id.in_(all_tool_ids)
-                )
-            )
-            all_affected_agent_ids = list(affected_result.scalars().all())
-
-            # Per-agent: only the tools from THIS connection that are still
-            # active after the refresh — tools from other connections are
-            # untouched in the registry and need no re-fetch.
-            if all_affected_agent_ids:
-                active_result = await db.execute(
-                    select(AgentTool.agent_id, MCPTool.name)
-                    .join(MCPTool, AgentTool.tool_id == MCPTool.id)
-                    .where(
-                        AgentTool.agent_id.in_(all_affected_agent_ids),
-                        AgentTool.is_active == True,
-                        MCPTool.is_active == True,
-                        MCPTool.connection_id == conn.id,
-                    )
-                )
-                for agent_id, tool_name in active_result:
-                    active_tools_by_agent[agent_id].append(tool_name)
-
         await db.commit()
-
-        # Update the in-memory registry — only the refreshed connection is
-        # contacted. Each affected agent's tool objects from this connection
-        # are surgically replaced; tools from other connections are preserved.
-        # Tool objects are identified by mcp_connection_id metadata, not name,
-        # so same-name tools on different servers are handled correctly.
-        await sync_connection_tools_in_registry(
-            conn,
-            dict(active_tools_by_agent),
-            all_affected_agent_ids,
-            db,
-        )
+        await remember_tools(conn.id, connection_config(conn), remote_tools)
 
         return conn_name, len(remote_tools)

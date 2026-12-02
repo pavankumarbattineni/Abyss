@@ -36,11 +36,11 @@ def test_the_window_slides_instead_of_resetting_at_once():
     assert windows.hit("k", 4, 60) is None
 
 
-def test_enforce_raises_a_429_with_retry_after():
+async def test_enforce_raises_a_429_with_retry_after():
     limit = Limit("test", 1)
-    enforce(limit, "u1")
+    await enforce(limit, "u1")
     with pytest.raises(HTTPException) as caught:
-        enforce(limit, "u1")
+        await enforce(limit, "u1")
     assert caught.value.status_code == 429 and int(caught.value.headers["Retry-After"]) >= 1
     assert "Try again in" in caught.value.detail
 

@@ -34,7 +34,7 @@ from langchain.agents import create_agent
 from sqlalchemy import select
 
 from abyss_agents.factory import PARENT_AGENT_NAME, build_agent
-from database.models import Agent, AgentTool, MCPTool
+from database.models import Agent
 from database.session import async_session_maker
 from utils.platform_llm import build_platform_llm, configured_default
 
@@ -76,41 +76,13 @@ def _build_skeleton_graph() -> Any:
 _skeleton_graph: Any = _build_skeleton_graph()
 
 
-async def _ensure_tools(agent_id: str, user_id: str, session: Any) -> None:
-    """Load tool names from DB and register in the in-process tool registry.
-
-    Best-effort: if the MCP server is unreachable Studio still starts, just
-    without live tools.
-    """
-    from utils.mcp_client import register_tools_for_id
-
-    result = await session.execute(
-        select(MCPTool.name)
-        .join(AgentTool, AgentTool.tool_id == MCPTool.id)
-        .where(
-            AgentTool.agent_id == agent_id,
-            AgentTool.is_active == True,
-            MCPTool.is_active == True,
-        )
-    )
-    tool_names = list(result.scalars().all())
-    if tool_names:
-        try:
-            await register_tools_for_id(agent_id, user_id, tool_names, session)
-        except Exception as exc:
-            logger.warning(
-                "MCP tools unavailable for %s (agent runs without tools): %s",
-                agent_id, exc,
-            )
-
-
 async def _build_studio_graph(agent_id: str) -> Any:
     """Build and cache the compiled graph for *agent_id*.
 
     Same construction as the API server (abyss_agents.factory.build_agent) but:
       - Uses _studio_cache — `langgraph dev` runs in its own process
       - Compiles WITHOUT a checkpointer (Platform injects its own)
-      - Loads MCP tools directly from the DB before building
+      - MCP tools load as the agent is built (utils/mcp_client.py), as in the API
     """
     async with async_session_maker() as session:
         result = await session.execute(
@@ -119,16 +91,6 @@ async def _build_studio_graph(agent_id: str) -> Any:
         agent_record = result.scalar_one_or_none()
         if not agent_record:
             raise ValueError(f"Agent {agent_id!r} not found or inactive")
-
-        user_id = agent_record.user_id
-
-        # Load tools for the parent agent and each sub-agent
-        await _ensure_tools(agent_id, user_id, session)
-        subs_result = await session.execute(
-            select(Agent).where(Agent.parent_id == agent_id, Agent.is_active == True)
-        )
-        for sub in subs_result.scalars().all():
-            await _ensure_tools(str(sub.id), user_id, session)
 
         built = await build_agent(session, agent_record, _get_llm(), None)
 

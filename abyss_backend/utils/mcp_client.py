@@ -1,448 +1,216 @@
-import logging
-from collections import defaultdict
+"""MCP servers' tools for agents, loaded when an agent runs -- never all at
+startup, and kept only while in use.
 
+An agent's MCP tools come from:
+
+- its assignments and each tool's permission -- the database, read per run in
+  one query for the agent and its sub-agents, so assigning a tool or changing
+  a permission applies from the next message with nothing to update;
+- each connected server's tool definitions (name, description, input schema),
+  cached per connection, not per agent: every agent on a server shares one list;
+- the connection's address and key -- the database (secrets are never cached).
+
+Definitions are looked up in this process (built tools, for TOOLS_LOCAL_SECONDS,
+at most TOOLS_LOCAL_MAX connections, least recently used dropped first), then
+in Redis (JSON, TOOLS_SHARED_SECONDS, shared by every server and kept across
+restarts), then on the server itself (tools/list). Adding, refreshing or
+reconnecting a connection stores what it fetched (remember_tools); deleting or
+disconnecting drops it (forget_connection). An assigned tool missing from a
+cached list -- added on the server since -- brings one fresh fetch, at most
+every REFETCH_AFTER_SECONDS per connection; a server that can't be reached is
+remembered for UNREACHABLE_SECONDS so each message doesn't wait on it.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+from langchain_core.tools import BaseTool
+from langchain_mcp_adapters.sessions import create_session
+from langchain_mcp_adapters.tools import convert_mcp_tool_to_langchain_tool
+from mcp.types import Tool as McpTool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from constants import MCP_CONNECTION_STATUS_CONNECTED, TOOL_PERMISSION_BLOCKED, TOOL_PERMISSION_REQUIRES_APPROVAL
-from database.models import Agent, AgentTool, MCPConnection, MCPTool
+from database.models import AgentTool, MCPConnection, MCPTool
+from utils import cache
 from utils.encryption import decrypt_value
+from utils.redis_client import key
 
 logger = logging.getLogger(__name__)
 
-# registry_id (agent.id) -> list of LangChain tools
-_agent_tool_registry: dict[str, list] = {}
-
-# registry_id (agent.id) -> {tool_name: requires_permission}
-_agent_tool_permissions: dict[str, dict[str, bool]] = {}
-
-# connection_id -> active MultiServerMCPClient instance.
-# Kept alive so their internal async sessions are not garbage-collected.
-_active_mcp_clients: dict[str, object] = {}
+TOOLS_LOCAL_SECONDS = 300
+TOOLS_LOCAL_MAX = 256
+TOOLS_SHARED_SECONDS = 24 * 3600
+REFETCH_AFTER_SECONDS = 60
+UNREACHABLE_SECONDS = 30
+_MAX_PAGES = 100
 
 
 def mcp_headers(api_key_encrypted: str | None = None, *, raw_api_key: str | None = None) -> dict[str, str]:
     """Request headers for an MCP server: its API key as x-api-key, or none at
     all for a server that needs no key (public servers; stored as "")."""
-    key = raw_api_key if raw_api_key is not None else (decrypt_value(api_key_encrypted) if api_key_encrypted else "")
-    return {"x-api-key": key} if key else {}
+    key_value = raw_api_key if raw_api_key is not None else (decrypt_value(api_key_encrypted) if api_key_encrypted else "")
+    return {"x-api-key": key_value} if key_value else {}
 
 
-def _build_server_config(conns: list[MCPConnection]) -> dict:
-    """Build a MultiServerMCPClient server config from a list of connections."""
-    return {
-        conn.name: {
-            "url": conn.url,
-            "transport": conn.transport,
-            "headers": mcp_headers(conn.api_key),
-        }
-        for conn in conns
-    }
+def server_config(url: str, transport: str, headers: dict[str, str]) -> dict:
+    """How to reach an MCP server (langchain-mcp-adapters' connection config)."""
+    return {"url": url, "transport": transport, "headers": headers}
 
 
-async def _tag_tools_with_ids(tools: list, connection_id: str, db: AsyncSession) -> None:
-    """Stamp mcp_connection_id and tool_id onto each fetched LangChain tool's metadata.
-
-    tool_id lets the approval middleware (abyss_agents/middleware.py's ToolApprovalMiddleware) put
-    an exact MCPTool.id on each gated call's interrupt payload, so the
-    tool-approvals endpoint can resolve "Always Allow" by primary key instead
-    of by name — MCPTool.name is only unique per-connection, not globally, so
-    name-based resolution alone could be ambiguous across a user's connections.
-    """
-    id_by_name_result = await db.execute(
-        select(MCPTool.name, MCPTool.id).where(MCPTool.connection_id == connection_id)
-    )
-    id_by_name = {name: tid for name, tid in id_by_name_result}
-    for t in tools:
-        if t.metadata is None:
-            t.metadata = {}
-        t.metadata["mcp_connection_id"] = connection_id
-        t.metadata["tool_id"] = id_by_name.get(t.name)
+def connection_config(conn: MCPConnection) -> dict:
+    return server_config(conn.url, conn.transport, mcp_headers(conn.api_key))
 
 
-async def build_agent_tool_registry(db: AsyncSession) -> None:
-    """Build the in-memory tool registry for all agents at startup.
+async def list_server_tools(config: dict) -> list[McpTool]:
+    """The server's tool definitions (every page). Raises when it can't be reached."""
+    async with create_session(config) as session:
+        await session.initialize()
+        tools: list[McpTool] = []
+        cursor = None
+        for _ in range(_MAX_PAGES):
+            page = await session.list_tools(cursor=cursor)
+            tools.extend(page.tools or [])
+            cursor = page.nextCursor
+            if not cursor:
+                break
+        return tools
 
-    Loads all active MCPConnections grouped by user_id (multiple connections
-    per user are supported). One MultiServerMCPClient is created per user
-    combining all their connections.
 
-    Args:
-        db: Active async database session.
-    """
-    from langchain_mcp_adapters.client import MultiServerMCPClient
+@dataclass
+class _Entry:
+    """One connection's tools, built and ready to call."""
+    tools: dict[str, BaseTool] = field(default_factory=dict)
+    fetched_at: float = 0.0  # wall-clock time the definitions came from the server
+    reachable: bool = True
 
-    conns_result = await db.execute(
-        select(MCPConnection).where(
-            MCPConnection.is_active == True,
-            MCPConnection.status == MCP_CONNECTION_STATUS_CONNECTED,
-        )
-    )
-    conns_by_user: dict[str, list[MCPConnection]] = defaultdict(list)
-    for c in conns_result.scalars().all():
-        conns_by_user[c.user_id].append(c)
 
-    agents_result = await db.execute(
-        select(Agent).where(Agent.is_active == True)
-    )
-    all_agents = agents_result.scalars().all()
+_local: cache.LocalCache[_Entry] = cache.LocalCache(TOOLS_LOCAL_MAX, TOOLS_LOCAL_SECONDS)
+_fetching: dict[str, asyncio.Future] = {}
 
-    # Single batch query for all agents' tools — avoids N+1 on startup.
-    # Blocked tools are excluded here so they never enter an agent's tool set
-    # at all, regardless of AgentTool assignment.
-    all_agent_ids = [a.id for a in all_agents]
-    tools_by_agent: dict[str, list[str]] = defaultdict(list)
-    permissions_by_agent: dict[str, dict[str, bool]] = defaultdict(dict)
-    if all_agent_ids:
-        batch_result = await db.execute(
-            select(AgentTool.agent_id, MCPTool.name, MCPTool.permission_state)
-            .join(MCPTool, AgentTool.tool_id == MCPTool.id)
-            .where(
-                AgentTool.agent_id.in_(all_agent_ids),
-                AgentTool.is_active == True,
-                MCPTool.is_active == True,
-                MCPTool.permission_state != TOOL_PERMISSION_BLOCKED,
-            )
-        )
-        for agent_id, tool_name, permission_state in batch_result:
-            tools_by_agent[agent_id].append(tool_name)
-            permissions_by_agent[agent_id][tool_name] = (permission_state == TOOL_PERMISSION_REQUIRES_APPROVAL)
 
-    agents_with_tools = [
-        (agent, tools_by_agent[agent.id])
-        for agent in all_agents
-        if tools_by_agent.get(agent.id)
-    ]
+def _shared_key(connection_id: str) -> str:
+    return key("mcp", "tools", connection_id)
 
-    by_user: dict[str, list[tuple[Agent, list[str]]]] = defaultdict(list)
-    for agent, tool_names in agents_with_tools:
-        by_user[agent.user_id].append((agent, tool_names))
 
-    loaded = 0
-    for user_id, agent_entries in by_user.items():
-        user_conns = conns_by_user.get(user_id)
-        if not user_conns:
-            continue
+def _build(connection_id: str, config: dict, definitions: list[McpTool], fetched_at: float) -> _Entry:
+    tools: dict[str, BaseTool] = {}
+    for definition in definitions:
+        tool = convert_mcp_tool_to_langchain_tool(None, definition, connection=config)
+        tool.metadata = {**(tool.metadata or {}), "mcp_connection_id": connection_id}
+        tools[tool.name] = tool
+    return _Entry(tools=tools, fetched_at=fetched_at)
 
-        # Connect to each MCP server independently so one unreachable server
-        # does not block tools from the remaining servers.
-        all_tools: list = []
-        for conn in user_conns:
-            client = MultiServerMCPClient(_build_server_config([conn]))
+
+async def remember_tools(connection_id: str, config: dict, definitions: list[McpTool]) -> _Entry:
+    """Store a connection's freshly fetched definitions here and in Redis."""
+    now = time.time()
+    entry = _build(connection_id, config, definitions, now)
+    _local.set(connection_id, entry)
+    await cache.set_json(_shared_key(connection_id), {
+        "fetched_at": now,
+        "tools": [d.model_dump(mode="json", by_alias=True, exclude_none=True) for d in definitions],
+    }, TOOLS_SHARED_SECONDS)
+    return entry
+
+
+async def forget_connection(connection_id: str) -> None:
+    """Drop a connection's tools (deleted, disconnected or changed)."""
+    _local.pop(connection_id)
+    await cache.delete(_shared_key(connection_id))
+
+
+async def _fetch(conn: MCPConnection, config: dict) -> _Entry:
+    """From the server -- one fetch per connection at a time -- then remembered."""
+    running = _fetching.get(conn.id)
+    if running is None:
+        async def fetch() -> _Entry:
             try:
-                conn_tools = await client.get_tools()
-                await _tag_tools_with_ids(conn_tools, conn.id, db)
-                all_tools.extend(conn_tools)
-                _active_mcp_clients[conn.id] = client
-            except Exception as exc:
-                real = (
-                    exc.exceptions[0]
-                    if hasattr(exc, "exceptions") and exc.exceptions
-                    else exc
-                )
-                logger.warning(
-                    "MCP server '%s' unreachable (user %s): %s",
-                    conn.name, user_id, real,
-                )
+                definitions = await list_server_tools(config)
+            except Exception as exc:  # unreachable, refused, timed out: the agent runs without these tools
+                real = exc.exceptions[0] if getattr(exc, "exceptions", None) else exc
+                logger.warning("MCP server '%s' unreachable: %s", conn.name, type(real).__name__)
+                entry = _Entry(reachable=False, fetched_at=time.time())
+                _local.set(conn.id, entry, ttl=UNREACHABLE_SECONDS)
+                return entry
+            return await remember_tools(conn.id, config, definitions)
 
-        if not all_tools:
-            continue
-        for agent, tool_names in agent_entries:
-            allowed = set(tool_names)
-            filtered = [t for t in all_tools if t.name in allowed]
-            if filtered:
-                _agent_tool_registry[agent.id] = filtered
-                _agent_tool_permissions[agent.id] = dict(permissions_by_agent[agent.id])
-                loaded += 1
-
-    logger.info("MCP tool registry built: %d agent(s) loaded", loaded)
+        running = _fetching[conn.id] = asyncio.ensure_future(fetch())
+        running.add_done_callback(lambda _: _fetching.pop(conn.id, None))
+    return await asyncio.shield(running)
 
 
-def get_tools_for_agent(registry_id: str) -> list:
-    """Return the cached LangChain tools for a given agent ID.
-
-    Args:
-        registry_id: An Agent.id (top-level or sub-agent).
-
-    Returns:
-        List of LangChain tool objects, or an empty list if not registered.
-    """
-    return _agent_tool_registry.get(registry_id, [])
-
-
-def get_tool_permissions_for_agent(registry_id: str) -> dict[str, bool]:
-    """Return the {tool_name: requires_permission} map for a given agent ID.
-
-    Args:
-        registry_id: An Agent.id (top-level or sub-agent).
-
-    Returns:
-        Mapping of tool name to whether it requires approval before execution.
-        A tool absent from the map is treated as not requiring permission.
-    """
-    return _agent_tool_permissions.get(registry_id, {})
+async def _connection_tools(conn: MCPConnection, wanted: set[str]) -> dict[str, BaseTool]:
+    """The connection's tools: here, else Redis, else the server."""
+    config = connection_config(conn)
+    entry = _local.get(conn.id)
+    if entry is None:
+        stored = await cache.get_json(_shared_key(conn.id))
+        if not cache.missing(stored):
+            try:
+                definitions = [McpTool.model_validate(d) for d in stored["tools"]]
+                entry = _build(conn.id, config, definitions, float(stored["fetched_at"]))
+                _local.set(conn.id, entry)
+            except (KeyError, TypeError, ValueError):
+                entry = None  # unreadable: fetched again below
+    if entry is None:
+        entry = await _fetch(conn, config)
+    elif entry.reachable and wanted - entry.tools.keys() and time.time() - entry.fetched_at > REFETCH_AFTER_SECONDS:
+        entry = await _fetch(conn, config)  # an assigned tool it doesn't list: added on the server since
+    return entry.tools
 
 
-async def register_tools_for_id(
-    registry_id: str,
-    user_id: str,
-    tools_filter: list[str],
-    db: AsyncSession,
-) -> None:
-    """Load (or reload) MCP tools for a single agent into the registry.
-
-    Fetches all active connections for the user and builds a unified tool set
-    across all their MCP servers. Only tools named in tools_filter are stored,
-    and any tool whose permission_state is 'blocked' is excluded even if the
-    caller included it — blocking is a global kill switch, independent of
-    what any single agent's tool assignment says.
-
-    Args:
-        registry_id: The Agent.id to key in the registry.
-        user_id: The owning user's ID, used to look up their MCPConnections.
-        tools_filter: Tool names this agent is allowed to use.
-        db: Active async database session.
-    """
-    if not tools_filter:
-        return
-
-    from langchain_mcp_adapters.client import MultiServerMCPClient
-
-    conn_result = await db.execute(
-        select(MCPConnection).where(
-            MCPConnection.user_id == user_id,
-            MCPConnection.is_active == True,
+async def tools_for_agents(
+    session: AsyncSession, agent_ids: list[str],
+) -> dict[str, tuple[list[BaseTool], dict[str, bool]]]:
+    """Each agent's MCP tools (sorted by name) and their approval rule ({name:
+    requires approval}), for the agents that have any. One query for all of
+    them; each connection's tools loaded once, connections in parallel.
+    Blocked tools and disconnected connections are left out."""
+    if not agent_ids:
+        return {}
+    rows = (await session.execute(
+        select(AgentTool.agent_id, MCPTool.id, MCPTool.name, MCPTool.permission_state, MCPConnection)
+        .join(MCPTool, AgentTool.tool_id == MCPTool.id)
+        .join(MCPConnection, MCPTool.connection_id == MCPConnection.id)
+        .where(
+            AgentTool.agent_id.in_(agent_ids),
+            AgentTool.is_active == True,  # noqa: E712
+            MCPTool.is_active == True,  # noqa: E712
+            MCPTool.permission_state != TOOL_PERMISSION_BLOCKED,
+            MCPConnection.is_active == True,  # noqa: E712
             MCPConnection.status == MCP_CONNECTION_STATUS_CONNECTED,
         )
-    )
-    conns = conn_result.scalars().all()
-    if not conns:
-        return
+        .order_by(MCPTool.name, MCPConnection.created_at)
+    )).all()
+    if not rows:
+        return {}
 
-    # Connect to each MCP server independently so one unreachable server
-    # does not block tools from the remaining servers.
-    all_tools: list = []
-    reachable = 0
-    for conn in conns:
-        client = MultiServerMCPClient(_build_server_config([conn]))
-        try:
-            conn_tools = await client.get_tools()
-            await _tag_tools_with_ids(conn_tools, conn.id, db)
-            all_tools.extend(conn_tools)
-            _active_mcp_clients[conn.id] = client
-            reachable += 1
-        except Exception as exc:
-            real = (
-                exc.exceptions[0]
-                if hasattr(exc, "exceptions") and exc.exceptions
-                else exc
-            )
-            logger.warning(
-                "MCP server '%s' unreachable — skipped for agent %s: %s",
-                conn.name, registry_id, real,
-            )
+    connections: dict[str, MCPConnection] = {}
+    wanted: dict[str, set[str]] = defaultdict(set)
+    for _, _, name, _, conn in rows:
+        connections[conn.id] = conn
+        wanted[conn.id].add(name)
+    ids = list(connections)
+    loaded = dict(zip(ids, await asyncio.gather(*(_connection_tools(connections[i], wanted[i]) for i in ids))))
 
-    permission_result = await db.execute(
-        select(MCPTool.name, MCPTool.permission_state).where(MCPTool.name.in_(tools_filter))
-    )
-    permission_by_name = {name: state for name, state in permission_result}
-
-    allowed = {
-        name for name in tools_filter
-        if permission_by_name.get(name) != TOOL_PERMISSION_BLOCKED
-    }
-    # By name: the same order on every load, so requests keep a cacheable prefix.
-    tools = sorted((t for t in all_tools if t.name in allowed), key=lambda t: t.name)
-    if tools:
-        _agent_tool_registry[registry_id] = tools
-        _agent_tool_permissions[registry_id] = {
-            t.name: permission_by_name.get(t.name) == TOOL_PERMISSION_REQUIRES_APPROVAL for t in tools
-        }
-    logger.info(
-        "Registered %d tool(s) for %s (%d/%d server(s) reachable)",
-        len(tools), registry_id, reachable, len(conns),
-    )
-
-
-def set_tool_permission_in_registry(tool_id: str, permission_state: str) -> list[str]:
-    """Apply an MCPTool.permission_state change to every agent's in-memory registry.
-
-    Called after a static PATCH /mcp-tools/{tool_id} update or a live
-    "Always Allow" decision, so already-cached tool lists/permission maps
-    reflect the new state without needing a full connection refetch.
-
-    Blocking removes the tool object from every affected agent's registry
-    entirely (never offered to the LLM again). Unblocking a previously-blocked
-    tool is NOT handled here — the tool object was dropped and isn't cached
-    anywhere to restore, so picking it back up requires a connection refresh
-    (POST /mcp-connections/{id}/refresh).
-
-    Args:
-        tool_id: The MCPTool.id whose permission_state changed.
-        permission_state: The new state (see constants.TOOL_PERMISSION_*).
-
-    Returns:
-        List of affected Agent.id (top-level or sub-agent) whose compiled
-        graph cache must be invalidated, since each embeds this permissions
-        map in its "tools" node closure at build time.
-    """
-    affected: list[str] = []
-    for agent_id, tools in list(_agent_tool_registry.items()):
-        match = next((t for t in tools if (t.metadata or {}).get("tool_id") == tool_id), None)
-        if not match:
+    result: dict[str, tuple[list[BaseTool], dict[str, bool]]] = {}
+    for agent_id, tool_id, name, permission_state, conn in rows:
+        tool = loaded[conn.id].get(name)
+        if tool is None:
+            continue  # no longer offered by the server
+        tools, permissions = result.setdefault(agent_id, ([], {}))
+        if name in permissions:
+            logger.warning("Agent %s has two MCP tools named %r; keeping the first", agent_id, name)
             continue
-        affected.append(agent_id)
-        if permission_state == TOOL_PERMISSION_BLOCKED:
-            remaining = [t for t in tools if t is not match]
-            if remaining:
-                _agent_tool_registry[agent_id] = remaining
-            else:
-                _agent_tool_registry.pop(agent_id, None)
-            _agent_tool_permissions.get(agent_id, {}).pop(match.name, None)
-        else:
-            _agent_tool_permissions.setdefault(agent_id, {})[match.name] = (
-                permission_state == TOOL_PERMISSION_REQUIRES_APPROVAL
-            )
-    return affected
-
-
-def remove_agent_from_registry(registry_id: str) -> None:
-    """Remove an agent's tools from the registry on soft-delete.
-
-    Args:
-        registry_id: The Agent.id to remove.
-    """
-    _agent_tool_registry.pop(registry_id, None)
-    _agent_tool_permissions.pop(registry_id, None)
-
-
-def remove_connection_client(connection_id: str) -> None:
-    """Drop the cached MCP client for a deleted connection.
-
-    Args:
-        connection_id: The MCPConnection.id to remove.
-    """
-    _active_mcp_clients.pop(connection_id, None)
-
-
-def evict_connection_from_registry(
-    connection_id: str,
-    affected_agent_ids: list[str],
-) -> None:
-    """Remove one connection's tools from the registry without touching other connections.
-
-    Agents whose only tools came from this connection are removed from the
-    registry entirely. Agents with tools from other connections retain them.
-
-    Args:
-        connection_id: The MCPConnection.id being deleted.
-        affected_agent_ids: Agent IDs that had at least one tool from this connection.
-    """
-    for agent_id in affected_agent_ids:
-        existing = _agent_tool_registry.get(agent_id, [])
-        kept = [
-            t for t in existing
-            if (t.metadata or {}).get("mcp_connection_id") != connection_id
-        ]
-        if kept:
-            _agent_tool_registry[agent_id] = kept
-        else:
-            _agent_tool_registry.pop(agent_id, None)
-
-
-async def sync_connection_tools_in_registry(
-    connection: MCPConnection,
-    active_tools_by_agent: dict[str, list[str]],
-    all_affected_agent_ids: list[str],
-    db: AsyncSession,
-) -> None:
-    """Re-register tools for a single refreshed MCP connection.
-
-    Only the refreshed connection is contacted. For each affected agent the
-    tool objects from that connection are replaced with fresh ones while
-    tool objects from every other connection are left untouched.
-
-    Tool objects are identified by their mcp_connection_id metadata tag (set
-    when tools are fetched), so name collisions across different connections
-    are handled correctly.
-
-    On server unreachability the stale tool objects from this connection are
-    evicted from every affected agent so agents do not invoke a broken server.
-    Other connections' tool objects are always preserved.
-
-    Args:
-        connection: The MCPConnection that was refreshed.
-        active_tools_by_agent: Mapping of agent_id -> tool names from THIS
-            connection that the agent is still allowed to use after the refresh.
-        all_affected_agent_ids: Every agent that had any tool link to this
-            connection, including agents whose tools were all removed.
-        db: Active async database session, used to refresh each tool's
-            permission_state for the permissions map (a refresh can surface
-            tools whose permission_state changed since the last registration).
-    """
-    from langchain_mcp_adapters.client import MultiServerMCPClient
-
-    if not all_affected_agent_ids:
-        return
-
-    client = MultiServerMCPClient(_build_server_config([connection]))
-    try:
-        fresh_tools = await client.get_tools()
-        await _tag_tools_with_ids(fresh_tools, connection.id, db)
-        _active_mcp_clients[connection.id] = client
-    except Exception as exc:
-        real = (
-            exc.exceptions[0]
-            if hasattr(exc, "exceptions") and exc.exceptions
-            else exc
-        )
-        logger.warning(
-            "MCP server '%s' unreachable during registry sync — "
-            "evicting its tools from %d agent(s): %s",
-            connection.name, len(all_affected_agent_ids), real,
-        )
-        _active_mcp_clients.pop(connection.id, None)
-        evict_connection_from_registry(connection.id, all_affected_agent_ids)
-        return
-
-    fresh_by_name = {t.name: t for t in fresh_tools}
-
-    permission_result = await db.execute(
-        select(MCPTool.name, MCPTool.permission_state).where(MCPTool.connection_id == connection.id)
-    )
-    permission_by_name = {name: state for name, state in permission_result}
-
-    for agent_id in all_affected_agent_ids:
-        allowed_from_conn = {
-            n for n in active_tools_by_agent.get(agent_id, [])
-            if permission_by_name.get(n) != TOOL_PERMISSION_BLOCKED
-        }
-        existing = _agent_tool_registry.get(agent_id, [])
-
-        # Preserve tool objects from every other connection — identified by
-        # metadata tag, not name, so same-name tools on different servers
-        # are handled correctly.
-        kept_from_others = [
-            t for t in existing
-            if (t.metadata or {}).get("mcp_connection_id") != connection.id
-        ]
-
-        # Fresh objects limited to what this agent is allowed from this connection.
-        from_this_conn = [fresh_by_name[n] for n in allowed_from_conn if n in fresh_by_name]
-
-        updated = kept_from_others + from_this_conn
-        if updated:
-            _agent_tool_registry[agent_id] = updated
-        else:
-            _agent_tool_registry.pop(agent_id, None)
-
-        # Refresh this connection's slice of the permissions map — other
-        # connections' entries are untouched.
-        permissions = _agent_tool_permissions.setdefault(agent_id, {})
-        for n in allowed_from_conn:
-            permissions[n] = permission_by_name.get(n) == TOOL_PERMISSION_REQUIRES_APPROVAL
-
-        logger.info(
-            "Registry synced for agent %s: %d tool(s) from '%s', %d total",
-            agent_id, len(from_this_conn), connection.name, len(updated),
-        )
+        tool.metadata["tool_id"] = tool_id
+        tools.append(tool)
+        permissions[name] = permission_state == TOOL_PERMISSION_REQUIRES_APPROVAL
+    for tools, _ in result.values():
+        tools.sort(key=lambda t: t.name)  # a fixed order keeps the prompt's cached prefix
+    return result
