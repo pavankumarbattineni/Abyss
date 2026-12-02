@@ -42,23 +42,26 @@ def test_first_turn_is_untouched():
     assert h.trim_past_turns(first) == first
 
 
-def test_earlier_turns_become_question_and_answer():
-    assert contents(h.trim_past_turns(two_turns())) == [
+def test_earlier_turns_keep_their_tool_calls_and_results_without_reasoning():
+    trimmed = h.trim_past_turns(two_turns())
+    assert contents(trimmed) == [
         ("HumanMessage", "Create an arithmetic calculator."),
+        ("AIMessage", ""),  # the call's reasoning left out; the call kept
+        ("ToolMessage", "formulas: a+b, a-b"),
         ("AIMessage", [{"type": "text", "text": "Here is your calculator."}]),
         ("HumanMessage", "Create a BMI calculator."),
     ]
+    assert trimmed[1].tool_calls == [{"name": "formula_specialist", "args": {"task": "t"}, "id": "c1", "type": "tool_call"}]
+    assert trimmed[2].tool_call_id == "c1"
 
 
 def test_current_turn_keeps_its_tool_calls_and_results():
     messages = two_turns() + [call("formula_specialist", "c2"), ToolMessage("bmi = kg/m2", tool_call_id="c2")]
     trimmed = h.trim_past_turns(messages)
-    assert contents(trimmed[3:]) == [
-        ("AIMessage", ""), ("ToolMessage", "bmi = kg/m2"),
-    ] and trimmed[3].tool_calls[0]["id"] == "c2"
+    assert trimmed[-2] is messages[-2] and trimmed[-1] is messages[-1]  # the current turn as it is
     # No result is left without its call, and no call without its result.
     ids = {c["id"] for m in trimmed if isinstance(m, AIMessage) for c in m.tool_calls}
-    assert {m.tool_call_id for m in trimmed if isinstance(m, ToolMessage)} == ids == {"c2"}
+    assert {m.tool_call_id for m in trimmed if isinstance(m, ToolMessage)} == ids == {"c1", "c2"}
 
 
 def test_paused_approval_is_part_of_the_current_turn():
@@ -66,7 +69,7 @@ def test_paused_approval_is_part_of_the_current_turn():
     assert h.trim_past_turns(messages)[-1].tool_calls[0]["id"] == "c9"
 
 
-def test_text_beside_a_tool_call_and_several_reasoning_blocks_are_dropped():
+def test_text_beside_a_tool_call_is_kept_and_reasoning_blocks_dropped():
     messages = [
         HumanMessage("q1"),
         call("x", "a", "Let me check."),
@@ -77,6 +80,8 @@ def test_text_beside_a_tool_call_and_several_reasoning_blocks_are_dropped():
     ]
     assert contents(h.trim_past_turns(messages)) == [
         ("HumanMessage", "q1"),
+        ("AIMessage", "Let me check."),
+        ("ToolMessage", "r"),
         ("AIMessage", [{"type": "text", "text": "<call>fake</call>"}, {"type": "text", "text": "Answer one."}]),
         ("HumanMessage", "q2"),
     ]
@@ -108,9 +113,65 @@ def test_openai_answer_is_sent_back_without_its_orphaned_item_id():
     assert reply["content"][0]["text"] == "Hello!"
 
 
-def test_cancelled_turn_without_answer_keeps_the_question():
+def test_a_stopped_turn_keeps_what_its_tools_returned():
     messages = [HumanMessage("q1"), call("x", "a"), ToolMessage("r", tool_call_id="a"), HumanMessage("q2")]
-    assert contents(h.trim_past_turns(messages)) == [("HumanMessage", "q1"), ("HumanMessage", "q2")]
+    assert contents(h.trim_past_turns(messages)) == [
+        ("HumanMessage", "q1"), ("AIMessage", ""), ("ToolMessage", "r"), ("HumanMessage", "q2"),
+    ]
+
+
+def test_a_call_without_a_result_and_a_result_without_its_call_are_left_out():
+    # Stopped mid-tool: the call got no result (providers reject an unanswered call).
+    stopped = AIMessage("Searching.", tool_calls=[{"name": "x", "args": {}, "id": "a"}, {"name": "y", "args": {}, "id": "b"}])
+    messages = [HumanMessage("q1"), stopped, ToolMessage("ra", tool_call_id="a"),
+                ToolMessage("stray", tool_call_id="zzz"), call("z", "c"), HumanMessage("q2")]
+    trimmed = h.trim_past_turns(messages)
+    assert contents(trimmed) == [
+        ("HumanMessage", "q1"), ("AIMessage", "Searching."), ("ToolMessage", "ra"), ("HumanMessage", "q2"),
+    ]
+    assert [c["id"] for c in trimmed[1].tool_calls] == ["a"]  # b had no result; c's whole reply goes
+
+
+def test_a_long_past_result_is_cut_and_says_so():
+    long = "start " + "x" * 20_000 + " end"
+    messages = [HumanMessage("q1"), call("search", "a"), ToolMessage(long, tool_call_id="a", name="search"),
+                AIMessage("a1"), HumanMessage("q2"), call("search", "b"), ToolMessage(long, tool_call_id="b")]
+    trimmed = h.trim_past_turns(messages)
+    past = trimmed[2]
+    assert len(past.content) < constants.PAST_TOOL_RESULT_MAX_CHARS + 200
+    assert past.content.startswith("start ") and past.content.endswith(" end")
+    assert "characters left out of this earlier result" in past.content and past.name == "search"
+    assert trimmed[-1].content == long  # the current turn's result: whole
+    assert h.trim_past_turns(messages[:2] + [ToolMessage("short", tool_call_id="a")] + messages[3:])[2].content == "short"
+
+
+def test_a_past_artifact_write_keeps_its_size_not_its_content():
+    page = "<html>" + "x" * 30_000
+    write = AIMessage("", tool_calls=[{"name": "write_artifact", "id": "w", "args": {
+        "mode": "create", "title": "Roadmap", "type": "html", "content": page}}])
+    edit = AIMessage("", tool_calls=[{"name": "edit_artifact", "id": "e", "args": {
+        "artifact_id": "a1", "note": "n", "edits": [{"old": "x" * 5000, "new": "y"}] * 3}}])
+    messages = [HumanMessage("q1"), write, ToolMessage("{}", tool_call_id="w"), edit, ToolMessage("{}", tool_call_id="e"),
+                AIMessage("Done."), HumanMessage("q2")]
+    trimmed = h.trim_past_turns(messages)
+    assert trimmed[1].tool_calls[0]["args"] == {"mode": "create", "title": "Roadmap", "type": "html", "content_chars": len(page)}
+    assert trimmed[3].tool_calls[0]["args"] == {"artifact_id": "a1", "note": "n", "edits_count": 3}
+    assert h.count_tokens_approximately(trimmed) < 200  # not the page, every turn
+    assert messages[1].tool_calls[0]["args"]["content"] == page  # the saved history is untouched
+
+
+def test_a_past_result_that_is_not_text_keeps_its_text():
+    result = ToolMessage([{"type": "text", "text": "chart data"}, {"type": "image", "url": "https://x/y.png"}], tool_call_id="a")
+    trimmed = h.trim_past_turns([HumanMessage("q1"), call("plot", "a"), result, AIMessage("a1"), HumanMessage("q2")])
+    assert trimmed[2].content == "chart data\n[a non-text part left out]"
+
+
+def test_the_same_turn_is_compacted_the_same_way_every_time():
+    messages = two_turns() + [AIMessage("BMI done."), HumanMessage("Now a loan calculator.")]
+    once, again = h.trim_past_turns(messages), h.trim_past_turns(list(messages))
+    assert [m.model_dump() for m in once] == [m.model_dump() for m in again]  # a stable, cacheable prefix
+    # Turn 1 reads the same whether turn 2 is the current turn or a past one.
+    assert [m.model_dump() for m in h.trim_past_turns(two_turns())[:4]] == [m.model_dump() for m in once[:4]]
 
 
 def test_summary_message_is_kept_and_not_mistaken_for_a_question():
@@ -150,8 +211,9 @@ async def test_summarizes_only_at_the_start_of_a_turn(monkeypatch):
 def test_summarizer_reads_the_whole_history_and_counts_the_trimmed_view():
     middleware = h.TurnStartSummarization(FakeListChatModel(responses=["summary"], profile={"max_input_tokens": 1_000_000}))
     assert middleware.trim_tokens_to_summarize == 750_000
-    full = two_turns()
-    assert middleware.token_counter(full) < h.count_tokens_approximately(full)
+    full = [HumanMessage("q1"), call("search", "a"), ToolMessage("x" * 40_000, tool_call_id="a"), AIMessage("a1"),
+            HumanMessage("q2")]
+    assert middleware.token_counter(full) < h.count_tokens_approximately(full) // 5  # the capped result is what's sent
 
 
 def test_the_last_answers_reported_usage_never_triggers_a_summary():
@@ -190,3 +252,60 @@ def test_a_cheaper_model_writes_the_summary_when_given():
     assert middleware.model is summarizer
     # When to summarize still follows the agent's own model (its larger window).
     assert middleware.threshold == h.TurnStartSummarization(agent_model).threshold
+
+
+# --- What each provider receives for a past turn with tool calls -------------------
+
+def _past_gpt_turn():
+    """A GPT turn from the Responses API: reasoning, a function call (fc_...), its
+    result, then the answer (msg_...) -- as LangChain saves them."""
+    calling = AIMessage(
+        [{"type": "reasoning", "id": "rs_1", "summary": []},
+         {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "search", "arguments": '{"q": "kyoto"}'}],
+        tool_calls=[{"name": "search", "args": {"q": "kyoto"}, "id": "call_1"}],
+        response_metadata={"model_provider": "openai"},
+    )
+    answer = AIMessage([{"type": "reasoning", "id": "rs_2", "summary": []},
+                        {"type": "text", "text": "Kyoto is lovely.", "id": "msg_2", "annotations": []}],
+                       response_metadata={"model_provider": "openai"})
+    return [HumanMessage("Tell me about Kyoto."), calling, ToolMessage("Kyoto: temples", tool_call_id="call_1"), answer,
+            HumanMessage("And Osaka?")]
+
+
+def test_openai_gets_the_past_call_without_provider_item_ids():
+    from langchain_openai.chat_models.base import _construct_responses_api_input
+
+    items = _construct_responses_api_input(h.trim_past_turns(_past_gpt_turn()))
+    assert not any(i.get("type") == "reasoning" for i in items)
+    calls = [i for i in items if i.get("type") == "function_call"]
+    assert calls == [{"type": "function_call", "name": "search", "arguments": '{"q": "kyoto"}', "call_id": "call_1"}]
+    assert any(i.get("type") == "function_call_output" and i["call_id"] == "call_1" for i in items)
+    assert not any(str(i.get("id", "")).startswith(("fc_", "msg_", "rs_")) for i in items)
+
+
+def test_claude_gets_the_past_call_and_result_as_a_pair():
+    from langchain_anthropic import ChatAnthropic
+
+    write = AIMessage([{"type": "thinking", "thinking": "plan", "signature": "sig"},
+                       {"type": "tool_use", "id": "toolu_1", "name": "write_artifact", "input": {"content": "x" * 9000}}],
+                      tool_calls=[{"name": "write_artifact", "args": {"mode": "create", "content": "x" * 9000}, "id": "toolu_1"}])
+    messages = [HumanMessage("Make a page."), write, ToolMessage('{"artifact_id": "a1"}', tool_call_id="toolu_1"),
+                AIMessage("Done."), HumanMessage("Make it blue.")]
+    payload = ChatAnthropic(model="claude-sonnet-4-6", api_key="sk-ant-test")._get_request_payload(h.trim_past_turns(messages))
+    sent = payload["messages"]
+    tool_use = next(b for m in sent if m["role"] == "assistant" and isinstance(m["content"], list)
+                    for b in m["content"] if b.get("type") == "tool_use")
+    assert tool_use["id"] == "toolu_1" and tool_use["input"] == {"mode": "create", "content_chars": 9000}
+    assert not any(b.get("type") == "thinking" for m in sent if isinstance(m["content"], list) for b in m["content"])
+    results = [b for m in sent if m["role"] == "user" and isinstance(m["content"], list)
+               for b in m["content"] if b.get("type") == "tool_result"]
+    assert [r["tool_use_id"] for r in results] == ["toolu_1"]
+
+
+def test_gemini_gets_the_past_call_and_its_response():
+    from langchain_google_genai.chat_models import _parse_chat_history
+
+    _, contents_ = _parse_chat_history(h.trim_past_turns(_past_gpt_turn()))
+    parts = [p for c in contents_ for p in c.parts]
+    assert [p.function_call.name for p in parts if p.function_call] == ["search"]
+    assert [p.function_response.name for p in parts if p.function_response] == ["search"]

@@ -81,10 +81,15 @@ async def test_titles_use_the_schema_and_keep_their_checks(monkeypatch):
         (ThreadTitle(title="Medical Dosage Question"), AIMessage("{}")),
     ])
 
+    selected = SimpleNamespace(name="the user's model")
+    asked = []
+
     async def fake_ask(llm, schema, messages, config=None):
         assert schema is ThreadTitle
+        asked.append(llm)
         return next(replies)
 
     monkeypatch.setattr(cs, "ask_structured", fake_ask)
-    monkeypatch.setattr(cs, "_get_llm", lambda: SimpleNamespace())
-    assert await cs._generate_thread_title("how much ibuprofen can I take?") == "Medical Dosage Question"
+    model = SimpleNamespace(title_llm=selected, provider="openai", model="gpt-6-luna")
+    assert await cs._generate_thread_title(model, "how much ibuprofen can I take?") == "Medical Dosage Question"
+    assert asked == [selected, selected]  # the selected model, both times -- no other model

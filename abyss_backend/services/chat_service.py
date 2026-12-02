@@ -76,18 +76,6 @@ if _langsmith_cfg.get("tracing_enabled", False):
         os.environ["LANGCHAIN_PROJECT"] = _langsmith_cfg["project"]
 
 
-_title_llm: BaseChatModel | None = None
-
-
-def _get_llm() -> BaseChatModel:
-    """The platform default model (see utils/platform_llm.py), shared for
-    short utility calls such as thread titles."""
-    global _title_llm
-    if _title_llm is None:
-        _title_llm = build_platform_llm(*configured_default())
-    return _title_llm
-
-
 @dataclass(frozen=True)
 class LlmResolution:
     llm: BaseChatModel
@@ -98,6 +86,9 @@ class LlmResolution:
     # visual repair): the provider's cheaper model. Both `llm` when they'd be the same.
     specialist_llm: BaseChatModel
     background_llm: BaseChatModel
+    # The thread title: the selected model itself, plain (no reasoning shown)
+    # at its lowest effort -- a few words need no deep thinking.
+    title_llm: BaseChatModel
     # The free Default models only: another Default model (and its name) to
     # answer with when this one's provider stays down.
     fallback: tuple[BaseChatModel, str] | None = None
@@ -168,11 +159,14 @@ async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> L
         provider, model, mode = (row.name, row.model_name, row.reasoning_mode) if row else (
             *configured_default(), REASONING_MODE_NONE,
         )
-        llm = build_platform_llm(provider, model, mode == REASONING_MODE_NATIVE)  # fixed effort
+        native = mode == REASONING_MODE_NATIVE
+        llm = build_platform_llm(provider, model, native)  # fixed effort
         # The free Default models are already the small ones, at a fixed effort.
         return LlmResolution(
             llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_DEFAULT,
-            specialist_llm=llm, background_llm=llm, fallback=_platform_fallback(rows, provider, model),
+            specialist_llm=llm, background_llm=llm,
+            title_llm=build_platform_llm(provider, model) if native else llm,
+            fallback=_platform_fallback(rows, provider, model),
         )
 
     result = await session.execute(
@@ -202,12 +196,14 @@ async def resolve_llm_for_agent(session: AsyncSession, agent_record: Agent) -> L
     build = PROVIDERS[provider].build
     llm = build(model, api_key, native, effort)
     sub_effort = to_provider_effort(provider, model, specialist_effort(user_effort))
+    title_effort = to_provider_effort(provider, model, "low")
     small = background_model(provider, model)
     return LlmResolution(
         llm=llm, provider=provider, model=model, llm_source=LLM_SOURCE_BYOK,
         specialist_llm=llm if sub_effort == effort else build(model, api_key, native, sub_effort),
         # Background work needs no reasoning; on the user's own key like the rest.
         background_llm=llm if small == model else build(small, api_key, False, None),
+        title_llm=llm if not native and title_effort == effort else build(model, api_key, False, title_effort),
     )
 
 
@@ -268,19 +264,21 @@ async def _load_pending_interrupts(
 
 
 async def _generate_thread_title(
+    model: LlmResolution,
     user_message: str,
     trace_meta: dict | None = None,
     trace_ids: list[str] | None = None,
     usage: UsageLedger | None = None,
 ) -> str | None:
-    """A short, specific thread title for the opening message.
+    """A short, specific thread title for the opening message, written by the
+    chat model the user selected (model.title_llm) -- no other model.
 
     The model replies in a schema (ThreadTitle; free text if structured output
     fails). The candidate is validated (see utils.thread_title): a reply or
     refusal is retried once, then replaced by a title from the message's key
     words. Only an LLM failure returns None, so the caller continues without a title.
-    Tokens of every call are added to ``usage`` (they are real spend: Tracing
-    shows this call as its own trace, and Usage counts it on the run).
+    Tokens of every call are added to ``usage`` at that model's price (they are
+    real spend: Tracing shows this call as its own trace, Usage counts it on the run).
     """
     try:
         def traced() -> dict:
@@ -294,14 +292,14 @@ async def _generate_thread_title(
                 {"role": "system", "content": TITLE_SYSTEM_PROMPT},
                 {"role": "user", "content": title_request(user_message, retry=retry, max_chars=THREAD_TITLE_INPUT_MAX_CHARS)},
             ]
-            parsed, response = await ask_structured(_get_llm(), ThreadTitle, messages, traced())
+            parsed, response = await ask_structured(model.title_llm, ThreadTitle, messages, traced())
             if response is None:  # no structured output here: the same call as free text
-                response = await _get_llm().ainvoke(messages, config=traced())
+                response = await model.title_llm.ainvoke(messages, config=traced())
                 candidate = getattr(response, "text", None) or str(response.content)
             else:
                 candidate = parsed.title if parsed else ""
-            if usage is not None:  # background work, on the platform default model
-                usage.add(PART_BACKGROUND, *configured_default(), getattr(response, "usage_metadata", None) or {})
+            if usage is not None:  # background work, on the run's model
+                usage.add(PART_BACKGROUND, model.provider, model.model, getattr(response, "usage_metadata", None) or {})
             title = clean_title(candidate)
             if title:
                 return title[:THREAD_TITLE_OUTPUT_MAX_CHARS]
@@ -317,6 +315,7 @@ _title_tasks: set[asyncio.Task] = set()
 
 async def _title_thread(
     thread_id: str,
+    model: LlmResolution,
     opening_message: str,
     trace_meta: dict | None,
     trace_ids: list[str],
@@ -329,7 +328,7 @@ async def _title_thread(
     title the user set meanwhile is kept."""
     from database.session import async_session_maker
 
-    title = await _generate_thread_title(opening_message, trace_meta, trace_ids, usage)
+    title = await _generate_thread_title(model, opening_message, trace_meta, trace_ids, usage)
     if not title:
         return
     try:
@@ -683,8 +682,8 @@ async def _run_generation(
         llm_model_value: str | None = None
         llm_source_value: str | None = None
         # A new thread's title is generated alongside its first answer
-        # (_title_thread). Its tokens count on this run (projector.usage, as
-        # background work at the platform default's rate), so Usage totals
+        # (_title_thread), by the run's own model. Its tokens count on this run
+        # (projector.usage, as background work at that model's rate), so Usage totals
         # match Tracing (its own trace there).
         title_task: asyncio.Task | None = None
         stream_open = True  # the title's event is sent only while the stream is live
@@ -766,7 +765,9 @@ async def _run_generation(
                 "stream_id": stream_id,
             }
 
-            # A new thread's title starts now, alongside the answer -- not after it.
+            llm_resolution = await resolve_llm_for_agent(session, agent_record)
+            # A new thread's title starts now, alongside the answer -- not after
+            # it -- written by the model the user selected.
             if resume_map is None:
                 current_title = await session.execute(select(Thread.title).where(Thread.id == thread_id))
                 if current_title.scalar_one_or_none() is None:
@@ -777,11 +778,9 @@ async def _run_generation(
                         .limit(1)
                     )
                     title_task = _start_title_task(
-                        thread_id, opening.scalar_one_or_none() or user_message,
+                        thread_id, llm_resolution, opening.scalar_one_or_none() or user_message,
                         trace_meta, trace_ids, projector.usage, emit_title,
                     )
-
-            llm_resolution = await resolve_llm_for_agent(session, agent_record)
             # Unlike tokens/reasoning, provider/model/source don't need
             # resume-seeding — the selected model is resolved again here,
             # so every invocation (initial or resumed) re-derives the identical
