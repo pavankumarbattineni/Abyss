@@ -12,8 +12,11 @@ from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
 
-from abyss_agents.caching import ClaudeCacheMiddleware, CurrentTimeMiddleware, current_time_note
+from abyss_agents.caching import (
+    ClaudeCacheMiddleware, CurrentTimeMiddleware, OpenAICacheKeyMiddleware, cache_key, current_time_note,
+)
 from abyss_agents.history import PastTurnTrimMiddleware
 
 NOW = datetime(2026, 11, 30, 9, 15, tzinfo=UTC)
@@ -97,3 +100,43 @@ def test_a_question_with_attachments_gets_the_time_as_its_own_text_part():
     payload = _claude_payload([HumanMessage([{"type": "text", "text": "describe this"}])])
     parts = payload["messages"][-1]["content"]
     assert parts[0]["text"] == "describe this" and "Current time" in parts[-1]["text"]
+
+
+def _openai_payload(middleware):
+    """The OpenAI (Responses API) request the agent would send."""
+    llm = ChatOpenAI(model="gpt-6-luna", api_key="sk-test", use_responses_api=True)
+    captured = []
+    build = llm._get_request_payload
+
+    def capture(*args, **kwargs):
+        captured.append(build(*args, **kwargs))
+        raise _Sent
+
+    object.__setattr__(llm, "_get_request_payload", capture)
+    agent = create_agent(llm, [lookup], system_prompt="You are helpful.", middleware=middleware)
+    with pytest.raises(_Sent):
+        agent.invoke({"messages": [HumanMessage("hi")]})
+    return captured[0]
+
+
+def test_openai_requests_carry_the_agents_cache_key():
+    key = cache_key("agent-1")
+    payload = _openai_payload([OpenAICacheKeyMiddleware(key), ClaudeCacheMiddleware()])
+    assert payload["prompt_cache_key"] == key == "abyss-agent-agent-1"
+    assert payload["tools"][0]["name"] == "lookup"  # tools still bound alongside
+    assert "prompt_cache_key" not in _openai_payload([ClaudeCacheMiddleware()])
+
+
+def test_other_providers_never_get_the_cache_key():
+    claude = _claude_payload([HumanMessage("hi")])
+    assert "prompt_cache_key" not in claude  # _claude_payload's agent has no key middleware; and with one:
+    seen = []
+
+    class Recording(GenericFakeChatModel):
+        def _generate(self, messages, *args, **kwargs):
+            seen.append(kwargs)
+            return super()._generate(messages, *args, **kwargs)
+
+    model = Recording(messages=itertools.repeat(AIMessage("answer")))
+    create_agent(model, [], middleware=[OpenAICacheKeyMiddleware("k")]).invoke({"messages": [HumanMessage("hi")]})
+    assert "prompt_cache_key" not in seen[0]

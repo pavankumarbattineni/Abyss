@@ -1,6 +1,8 @@
 """Artifacts: exact edits, how the agent reads them, and what the chat keeps of
 their calls (abyss_agents/artifacts.py, services/artifact_service.py)."""
 import json
+from contextlib import asynccontextmanager
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -8,17 +10,57 @@ from langchain_core.messages import ToolMessage
 
 from abyss_agents.artifacts import build_artifact_tools, thread_artifacts_note
 from abyss_agents.prompts import build_parent_prompt
-from abyss_agents.tool_display import ARTIFACT, is_artifact_step, shown_input
+from abyss_agents.tool_display import ARTIFACT, is_artifact_step, shown_input, shown_output
 from abyss_agents.visual_specs import spec_for
-from services.artifact_service import ArtifactError, Edit, apply_edits, numbered
+from services.artifact_service import (
+    ArtifactError, Edit, apply_edits, changed_lines, find_lines, numbered, outline,
+)
 from services.stream_projector import StreamProjector
 
 PAGE = "<h1 style='color:red'>Hi</h1>\n<p>One</p>\n<p>Two</p>\n"
 
 
 def test_edits_apply_in_order_as_one_change():
-    edited = apply_edits(PAGE, [Edit("color:red", "color:blue"), Edit("<p>One</p>", "<p>First</p>")])
+    edited, spans = apply_edits(PAGE, [Edit("color:red", "color:blue"), Edit("<p>One</p>", "<p>First</p>")])
     assert edited == "<h1 style='color:blue'>Hi</h1>\n<p>First</p>\n<p>Two</p>\n"
+    assert [edited[a:b] for a, b in spans] == ["color:blue", "<p>First</p>"]
+
+
+def test_changed_spans_follow_later_edits():
+    text = "aaa\nbbb\nccc\nddd"
+    # A later edit before an earlier one moves it; one inside it merges with it.
+    edited, spans = apply_edits(text, [Edit("ccc", "C1\nC2"), Edit("aaa", "A"), Edit("C2", "C2!")])
+    assert edited == "A\nbbb\nC1\nC2!\nddd"
+    assert [edited[a:b] for a, b in spans] == ["A", "C1\nC2!"]
+    # Deleting text leaves an empty span where it was.
+    edited, spans = apply_edits(text, [Edit("bbb\n", "")])
+    assert edited == "aaa\nccc\nddd" and spans == [(4, 4)]
+
+
+def test_spaces_and_line_endings_at_line_ends_may_differ_when_the_match_is_unique():
+    # A Markdown line break is two trailing spaces; copies of it often lose them (seen in prod).
+    doc = "# PRD\n**Version:** 1.0  \n**Owner:** TBD  \n**Updated:** today\n\nBody\n"
+    edited, spans = apply_edits(doc, [Edit("**Version:** 1.0\n**Owner:** TBD\n", "**Version:** 1.1  \n**Owner:** Ana  \n")])
+    assert edited == "# PRD\n**Version:** 1.1  \n**Owner:** Ana  \n**Updated:** today\n\nBody\n"
+    assert [edited[a:b] for a, b in spans] == ["**Version:** 1.1  \n**Owner:** Ana  \n"]
+    # The replacement lost them too: line for line, it gets them back (the line breaks stay).
+    edited, _ = apply_edits(doc, [Edit("**Version:** 1.0\n**Owner:** TBD", "**Version:** 1.1\n**Owner:** Ana")])
+    assert edited == "# PRD\n**Version:** 1.1  \n**Owner:** Ana  \n**Updated:** today\n\nBody\n"
+    # Lines that don't pair up: the replacement as written.
+    edited, _ = apply_edits(doc, [Edit("**Version:** 1.0\n**Owner:** TBD", "**Version:** 1.1")])
+    assert edited == "# PRD\n**Version:** 1.1  \n**Updated:** today\n\nBody\n"
+    # Windows line endings in the copy, or in the artifact (kept in the replacement).
+    assert apply_edits("a\nb\nc", [Edit("a\r\nb", "x")])[0] == "x\nc"
+    assert apply_edits("a\r\nb\r\nc", [Edit("a\nb", "x")])[0] == "x\r\nc"
+    assert apply_edits("a\r\nb\r\nc", [Edit("a\nb\n", "x\ny\n")])[0] == "x\r\ny\r\nc"
+    # Exact matches win: "b " is exactly there once, so the loose reading isn't needed.
+    assert apply_edits("b \nb\n", [Edit("b \n", "x\n")])[0] == "x\nb\n"
+    # Loose but not unique: still rejected.
+    with pytest.raises(ArtifactError, match="appears 2 times"):
+        apply_edits("x  \nx\t\n", [Edit("x\n", "y\n")])
+    # Spaces inside a line, or indentation, still have to match.
+    with pytest.raises(ArtifactError, match="wasn't found"):
+        apply_edits("  if (a) {\n", [Edit("if (a)  {", "x")])
 
 
 @pytest.mark.parametrize(
@@ -37,9 +79,65 @@ def test_an_edit_that_doesnt_match_exactly_once_changes_nothing(edits, why):
         apply_edits(PAGE, edits)
 
 
+def test_a_rejected_edit_shows_the_closest_text():
+    doc = "\n".join(f"line {n}: filler text" for n in range(1, 40)) + "\nThe checkout total is shown before payment.\nEnd"
+    with pytest.raises(ArtifactError) as failed:
+        apply_edits(doc, [Edit("The checkout totals are shown before paying.\nEnd", "x")])
+    message = str(failed.value)
+    assert "wasn't found. Nothing was changed. The closest text" in message
+    assert "40| The checkout total is shown before payment.\n41| End" in message  # its lines, numbered
+    with pytest.raises(ArtifactError, match="No similar lines: find the current text"):
+        apply_edits(doc, [Edit("Something else entirely", "x")])
+
+
 def test_the_agent_reads_with_line_numbers():
     assert numbered("a\nb") == "1| a\n2| b"
     assert numbered("\n".join("x" * 12)).splitlines()[11] == "12| x"
+    # A range keeps the numbers (and their width) of the whole text.
+    assert numbered("\n".join("abcdefghijkl"), 9, 10) == " 9| i\n10| j"
+    assert numbered("a\nb\nc", 2, 99) == "2| b\n3| c"
+
+
+def test_find_shows_matching_lines_with_their_surroundings():
+    doc = "\n".join(f"row {n}" for n in range(1, 21)) + "\nTotal: 42\nrow 22"
+    found, count = find_lines(doc, "total")
+    assert count == 1 and found.splitlines() == ["18| row 18", "19| row 19", "20| row 20", "21| Total: 42", "22| row 22"]
+    assert find_lines(doc, "missing") == ("", 0)
+    found, count = find_lines(doc, "row 1", context=0)  # row 1, row 10..19
+    assert count == 11 and found.startswith(" 1| row 1\n...\n10| row 10")
+
+
+def test_an_edit_returns_its_changed_lines():
+    doc = "\n".join(f"line {n}" for n in range(1, 31))
+    edited, spans = apply_edits(doc, [Edit("line 10", "line ten"), Edit("line 25", "line 25\nline 25b")])
+    shown = changed_lines(edited, spans).splitlines()
+    assert shown[:5] == [" 8| line 8", " 9| line 9", "10| line ten", "11| line 11", "12| line 12"]
+    assert shown[5] == "..." and "26| line 25b" in shown and shown[-1] == "28| line 27"
+    # A large change is cut, and says where to read on.
+    big, spans = apply_edits(doc, [Edit("line 1\n", "x" * 100 + "\n" + ("y" * 100 + "\n") * 40)])
+    cut = changed_lines(big, spans)
+    assert len(cut) < 1700 and cut.endswith("for the rest)")
+
+
+def test_outlines_name_the_parts_with_their_lines():
+    markdown = "# Plan\n\n## Goals\n- a\n```\n# not a heading\n```\n### Detail\n## Risks"
+    assert outline("markdown", markdown) == [(1, "# Plan"), (3, "## Goals"), (8, "### Detail"), (9, "## Risks")]
+    html = (
+        "<html><head>\n<style>\n</style></head><body>\n<header class='top'>\n<h1>Pricing <em>plans</em></h1>\n"
+        "<section id=\"faq\">\n<h2>FAQ</h2></section>\n<script>\n</script>"
+    )
+    assert outline("html", html) == [
+        (2, "<style>"), (4, "<header>"), (5, "<h1> Pricing plans"), (6, '<section "faq">'), (7, "<h2> FAQ"),
+        (8, "<script>"),
+    ]
+    react = "import x from 'y';\nconst COLORS = {};\nfunction Card({ a }) {\n}\nexport default function App() {\n}"
+    assert outline("react", react) == [
+        (2, "const COLORS = {};"), (3, "function Card({ a })"), (5, "export default function App()"),
+    ]
+    # Too many entries: the deepest level goes first.
+    many = "\n".join(["# Top"] + [f"## Part {n}\n### Sub {n}" for n in range(20)])
+    entries = outline("markdown", many)
+    assert len(entries) == 21 and not any(label.startswith("###") for _, label in entries)
 
 
 def test_artifact_tools_are_marked_and_their_large_arguments_never_kept():
@@ -54,6 +152,74 @@ def test_artifact_tools_are_marked_and_their_large_arguments_never_kept():
         "artifact_id": "1", "note": "n", "edits_count": 3,
     }
     assert shown_input({"content": "kept"}, {}) == {"content": "kept"}  # other tools: as they are
+    # Results: the card's data without the agent's changed lines; a read or error: its first line.
+    edited = json.dumps({"artifact_id": "1", "version": 2, "note": "n", "changed_lines": "1| a\n2| b"})
+    assert json.loads(shown_output(edited, meta)) == {"artifact_id": "1", "version": 2, "note": "n"}
+    assert shown_output("Error: Edit 1: not found.\n1| a", meta) == "Error: Edit 1: not found."
+    assert shown_output("line one\nline two", {}) == "line one\nline two"
+
+
+class _Tools:
+    """The artifact tools on a stand-in service, by name."""
+
+    def __init__(self, monkeypatch, content: str):
+        from abyss_agents import artifacts
+
+        self.content, self.edits = content, None
+        artifact = SimpleNamespace(id="a1", title="Doc", type="markdown", current_version=4)
+        tools = self
+
+        class Service:
+            async def version(self, session, user_id, artifact_id, version=None):
+                return artifact, SimpleNamespace(version=4, content=tools.content, size=len(tools.content))
+
+            async def edit(self, session, user_id, artifact_id, edits, *, note=None, stream_id=None):
+                tools.edits = edits
+                edited, spans = apply_edits(tools.content, edits)
+                return artifact, changed_lines(edited, spans)
+
+        class Session:
+            async def commit(self):
+                pass
+
+        @asynccontextmanager
+        async def session_factory():
+            yield Session()
+
+        monkeypatch.setattr(artifacts, "_service", Service())
+        self.by_name = {t.name: t for t in build_artifact_tools("u", "a", session_factory)}
+
+    async def call(self, name: str, **args) -> str:
+        return await self.by_name[name].ainvoke(args)
+
+
+async def test_read_artifact_reads_a_range_or_finds_text(monkeypatch):
+    doc = "\n".join(f"line {n}" for n in range(1, 101))
+    tools = _Tools(monkeypatch, doc)
+    whole = await tools.call("read_artifact", artifact_id="a1")
+    assert whole.startswith('"Doc" (markdown), version 4 of 4, ') and "100 lines. Line numbers" in whole
+    assert whole.endswith("100| line 100")
+    part = await tools.call("read_artifact", artifact_id="a1", start_line=40, end_line=42)
+    assert "Lines 40-42." in part and part.splitlines()[1:] == [" 40| line 40", " 41| line 41", " 42| line 42"]
+    tail = await tools.call("read_artifact", artifact_id="a1", start_line=99)
+    assert tail.splitlines()[1:] == [" 99| line 99", "100| line 100"]
+    assert "No lines 120-" in await tools.call("read_artifact", artifact_id="a1", start_line=120)
+    found = await tools.call("read_artifact", artifact_id="a1", find="LINE 77")
+    assert "1 line(s) contain 'LINE 77'" in found and " 77| line 77" in found and " 74| line 74" in found
+    assert "No line contains 'nothing'" in await tools.call("read_artifact", artifact_id="a1", find="nothing")
+
+
+async def test_edit_artifact_returns_the_card_and_the_changed_lines(monkeypatch):
+    tools = _Tools(monkeypatch, "# Doc\n\nOld line\nEnd")
+    result = json.loads(await tools.call(
+        "edit_artifact", artifact_id="a1", edits=[{"old": "Old line", "new": "New line"}], note="Reworded",
+    ))
+    assert result == {
+        "artifact_id": "a1", "title": "Doc", "type": "markdown", "version": 4, "note": "Reworded",
+        "changed_lines": "1| # Doc\n2| \n3| New line\n4| End",
+    }
+    failed = await tools.call("edit_artifact", artifact_id="a1", edits=[{"old": "Old lines!", "new": "x"}], note="n")
+    assert failed.startswith("Error: Edit 1: the text to replace wasn't found.") and "3| Old line" in failed
 
 
 def test_the_chat_gets_a_card_and_never_the_page():
@@ -80,14 +246,25 @@ def test_the_chat_gets_a_card_and_never_the_page():
 
 
 def test_the_prompt_says_when_to_use_artifacts_and_lists_this_threads():
-    rows = [SimpleNamespace(id="a1", title="Pricing page", type="html", current_version=3)]
-    note = thread_artifacts_note(rows)
-    assert note == '## Artifacts in this conversation\n- a1: "Pricing page" (html, version 3)'
+    def row(id, title, type, updated):
+        return SimpleNamespace(id=id, title=title, type=type, current_version=3, updated_at=datetime(2026, 12, 1, updated))
+
+    page = "<html>\n<h1>Plans</h1>\n</html>"
+    note = thread_artifacts_note([(row("a1", "Pricing page", "html", 9), page)])
+    assert note == (
+        "## Artifacts in this conversation\nOutlines: line number, then the part that starts there.\n"
+        '- a1: "Pricing page" (html, version 3, 3 lines)\n  2: <h1> Plans'
+    )
     assert thread_artifacts_note([]) == ""
+    # Outlines for the three most recently changed only.
+    rows = [(row(f"a{n}", f"Doc {n}", "markdown", n), "# Title") for n in range(1, 6)]
+    outlined = [line for line in thread_artifacts_note(rows).splitlines() if line.startswith("  1:")]
+    assert len(outlined) == 3 and "Doc 1\"" in thread_artifacts_note(rows)
     prompt = build_parent_prompt("Role.", [], thread_artifacts=note)
     assert "## Artifacts\n" in prompt and "write_artifact" in prompt
-    # How to build one well is the central guide, fetched before writing or changing one.
-    assert 'get_visual_format("artifact")' in prompt and "edit_artifact" not in prompt
+    # How to build one well is the central guide, fetched before creating or rewriting one;
+    # a change is an edit that needs no guide.
+    assert 'get_visual_format("artifact")' in prompt and "one edit_artifact call" in prompt
     guide = spec_for("artifact")
     assert "Before saving, check it" in guide and "edit_artifact" in guide
     assert spec_for("live-preview") in guide  # the rules pages run under come with it

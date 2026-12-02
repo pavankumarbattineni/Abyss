@@ -10,8 +10,10 @@ is deleted (is_active false) it isn't listed; deleting them for good deletes it.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
+from difflib import SequenceMatcher
 from typing import Optional
 
 from sqlalchemy import and_, delete, func, or_, select
@@ -35,38 +37,261 @@ class Edit:
     new: str
 
 
-def apply_edits(content: str, edits: list[Edit]) -> str:
-    """`content` with every edit applied, in order, as one change.
+# Changed text, as (start, end) character ranges of the edited content.
+Spans = list[tuple[int, int]]
+
+# Around a change, the lines its result shows; for a failed edit, how many
+# candidate places and lines its hint shows; and at most how many characters.
+_CONTEXT_LINES = 2
+_HINT_CANDIDATES = 2
+_HINT_MAX_LINES = 8
+_EXCERPT_MAX_CHARS = 1500
+
+
+def _normalized(text: str) -> tuple[str, list[int]]:
+    """`text` without the spaces, tabs and carriage returns that end its lines,
+    and the index in `text` each remaining character came from."""
+    chars: list[str] = []
+    origin: list[int] = []
+    pos = 0
+    for line in text.split("\n"):
+        kept = len(line.rstrip(" \t\r"))
+        chars.append(line[:kept])
+        origin.extend(range(pos, pos + kept))
+        pos += len(line)
+        chars.append("\n")
+        origin.append(pos)
+        pos += 1
+    chars.pop()
+    origin.pop()
+    return "".join(chars), origin
+
+
+def _locate(content: str, old: str) -> tuple[int, int, bool] | int:
+    """Where `old` is in `content`, as (start, end, loose) -- or how many times
+    it is there when that isn't exactly once. Exact first; then (loose)
+    ignoring the spaces and carriage returns at the ends of lines (a Markdown
+    line break's two spaces, CRLF), which a copy from read_artifact easily
+    loses -- still only when that finds exactly one place."""
+    count = content.count(old)
+    if count == 1:
+        start = content.index(old)
+        return start, start + len(old), False
+    if count > 1:
+        return count
+    loose_old, _ = _normalized(old)
+    if not loose_old.strip():
+        return 0
+    loose, origin = _normalized(content)
+    count = loose.count(loose_old)
+    if count != 1:
+        return count
+    at = loose.index(loose_old)
+    return origin[at], origin[at + len(loose_old) - 1] + 1, True
+
+
+def _with_line_ends(matched: str, new: str) -> str:
+    """`new` with the line endings `matched` had (its spaces and carriage
+    returns), line for line, where `new` has none of its own: a loose match's
+    replacement keeps the Markdown line breaks and CRLFs its copy lost. Only
+    when both have the same number of lines -- otherwise lines don't pair up."""
+    old_lines, new_lines = matched.split("\n"), new.split("\n")
+    if len(old_lines) != len(new_lines):
+        return new
+    kept = []
+    for was, line in zip(old_lines, new_lines):
+        end = was[len(was.rstrip(" \t\r")):]
+        kept.append(line + end if end and line == line.rstrip(" \t\r") else line)
+    return "\n".join(kept)
+
+
+def _shift(spans: Spans, start: int, end: int, size: int) -> Spans:
+    """`spans` after content[start:end] became `size` characters: the new text
+    is a changed span, merged with any it touches; later spans move."""
+    delta = size - (end - start)
+    new_start, new_end = start, start + size
+    kept: Spans = []
+    for a, b in spans:
+        if b < start:
+            kept.append((a, b))
+        elif a > end:
+            kept.append((a + delta, b + delta))
+        else:
+            new_start, new_end = min(new_start, a), max(new_end, b + delta)
+    kept.append((new_start, new_end))
+    return sorted(kept)
+
+
+def apply_edits(content: str, edits: list[Edit]) -> tuple[str, Spans]:
+    """`content` with every edit applied, in order, as one change, and the
+    changed text's spans in the result.
 
     Each `old` must appear exactly once in the content as it stands at that
-    edit: never found, or found more than once, nothing is applied and the
-    error says which edit and why, so the caller can re-read and retry.
+    edit (spaces at the ends of lines may differ): never found, or found more
+    than once, nothing is applied and the error says which edit and why --
+    for text not found, with the closest lines -- so the caller can retry.
     """
     if not edits:
         raise ArtifactError("No edits given.")
+    spans: Spans = []
     for number, edit in enumerate(edits, 1):
         if not edit.old:
             raise ArtifactError(f"Edit {number}: `old` is empty; give the exact text to replace.")
-        count = content.count(edit.old)
-        if count == 0:
+        found = _locate(content, edit.old)
+        if found == 0:
             raise ArtifactError(
-                f"Edit {number}: the text to replace wasn't found. Nothing was changed: read the "
-                "artifact again and copy the text exactly, including spaces and line breaks."
+                f"Edit {number}: the text to replace wasn't found. Nothing was changed. " + _closest(content, edit.old)
             )
-        if count > 1:
+        if isinstance(found, int):
             raise ArtifactError(
-                f"Edit {number}: the text to replace appears {count} times. Nothing was changed: "
+                f"Edit {number}: the text to replace appears {found} times. Nothing was changed: "
                 "include more of the surrounding text so it matches exactly once."
             )
-        content = content.replace(edit.old, edit.new, 1)
-    return content
+        start, end, loose = found
+        new = _with_line_ends(content[start:end], edit.new) if loose else edit.new
+        content = content[:start] + new + content[end:]
+        spans = _shift(spans, start, end, len(new))
+    return content, spans
 
 
-def numbered(content: str) -> str:
-    """The content with 1-based line numbers, as the agent reads it."""
+def _similar(target: str, text: str) -> float:
+    """How alike two lines are (0..1); 0 when clearly not alike."""
+    matcher = SequenceMatcher(None, target, text, autojunk=False)
+    if matcher.real_quick_ratio() < 0.6 or matcher.quick_ratio() < 0.6:
+        return 0.0
+    return matcher.ratio()
+
+
+def _closest(content: str, old: str) -> str:
+    """Where the text an edit meant probably is: the lines most like the first
+    line of `old`, numbered, for the retry to copy from."""
+    first = next((line.strip() for line in old.split("\n") if line.strip()), "")[:200]
+    lines = content.split("\n")
+    scored = [(score, n) for n, line in enumerate(lines, 1) if (score := _similar(first, line.strip()[:400])) >= 0.6]
+    if not scored:
+        return (
+            "No similar lines: find the current text with read_artifact (find, or a line range) "
+            "and copy it exactly, without the line numbers."
+        )
+    height = min(old.count("\n") + 1, _HINT_MAX_LINES)
+    best = [n for _, n in sorted(scored, reverse=True)[:_HINT_CANDIDATES]]
+    shown = _windows([(n, n + height - 1) for n in best], len(lines))
+    return (
+        "The closest text, as it is now (copy from it without the line numbers, keeping every "
+        f"character):\n{_excerpt(lines, shown)}"
+    )
+
+
+def _windows(ranges: list[tuple[int, int]], total: int, context: int = 0) -> list[tuple[int, int]]:
+    """1-based line ranges widened by `context`, kept within 1..total, merged where they meet."""
+    merged: list[tuple[int, int]] = []
+    for a, b in sorted((max(1, a - context), min(total, b + context)) for a, b in ranges):
+        if merged and a <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _excerpt(lines: list[str], windows: list[tuple[int, int]], max_chars: int = _EXCERPT_MAX_CHARS) -> str:
+    """The windows' lines, numbered, "..." between them; cut at about `max_chars`."""
+    width = len(str(len(lines)))
+    rows: list[str] = []
+    used = 0
+    for i, (a, b) in enumerate(windows):
+        if i:
+            rows.append("...")
+        for n in range(a, b + 1):
+            row = f"{n:>{width}}| {lines[n - 1]}"
+            if rows and used + len(row) > max_chars:
+                rows.append(f"... (cut: read_artifact from line {n} for the rest)")
+                return "\n".join(rows)
+            rows.append(row)
+            used += len(row) + 1
+    return "\n".join(rows)
+
+
+def changed_lines(content: str, spans: Spans) -> str:
+    """The lines an edit changed, with a little context, numbered: what the
+    agent sees instead of reading the artifact again."""
+    if not spans:
+        return ""
+    lines = content.split("\n")
+    ranges = [(content.count("\n", 0, a) + 1, content.count("\n", 0, max(a, b - 1)) + 1) for a, b in spans]
+    return _excerpt(lines, _windows(ranges, len(lines), _CONTEXT_LINES))
+
+
+def numbered(content: str, start: int = 1, end: int | None = None) -> str:
+    """Lines `start` to `end` (1-based, inclusive; all by default) of the
+    content with their line numbers, as the agent reads it."""
     lines = content.split("\n")
     width = len(str(len(lines)))
-    return "\n".join(f"{n:>{width}}| {line}" for n, line in enumerate(lines, 1))
+    end = len(lines) if end is None else min(end, len(lines))
+    return "\n".join(f"{n:>{width}}| {lines[n - 1]}" for n in range(max(start, 1), end + 1))
+
+
+def find_lines(content: str, text: str, context: int = 3, max_matches: int = 12) -> tuple[str, int]:
+    """The lines containing `text` (any case) with `context` lines around
+    them, numbered (the first `max_matches`) -- and how many lines contain it."""
+    lines = content.split("\n")
+    needle = text.strip().lower()
+    hits = [n for n, line in enumerate(lines, 1) if needle and needle in line.lower()]
+    if not hits:
+        return "", 0
+    shown = _windows([(n, n) for n in hits[:max_matches]], len(lines), context)
+    return _excerpt(lines, shown, max_chars=8000), len(hits)
+
+
+# An outline's entries: the lines that name a part of the artifact.
+_MD_HEADING = re.compile(r"^(#{1,4})\s+\S")
+_HTML_PART = re.compile(
+    r"<(h[1-3])\b[^>]*>(.*?)</\1>|<(section|header|nav|main|footer|form|dialog)\b([^>]*)>|<(style|script)\b",
+    re.IGNORECASE,
+)
+_HTML_NAME = re.compile(r"""\b(?:id|aria-label)\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+_TAGS = re.compile(r"<[^>]+>")
+_REACT_PART = re.compile(r"^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|const|let|class)\s+\w+")
+_OUTLINE_MAX_ENTRIES = 30
+_OUTLINE_ENTRY_CHARS = 70
+
+
+def _outline_entries(type: str, lines: list[str]) -> list[tuple[int, str, int]]:
+    """(line, label, depth) for each part of the artifact; depth 1 is the outermost."""
+    entries: list[tuple[int, str, int]] = []
+    fenced = False
+    for n, line in enumerate(lines, 1):
+        if type == "markdown":
+            if line.lstrip().startswith("```"):
+                fenced = not fenced
+            elif not fenced and (heading := _MD_HEADING.match(line)):
+                entries.append((n, line.strip(), len(heading.group(1))))
+        elif type == "react":
+            if _REACT_PART.match(line):
+                entries.append((n, line.strip().rstrip("{").strip(), 1))
+        else:
+            for match in _HTML_PART.finditer(line):
+                if match.group(1):
+                    if text := _TAGS.sub("", match.group(2)).strip():
+                        entries.append((n, f"<{match.group(1).lower()}> {text}", int(match.group(1)[1])))
+                elif match.group(3):
+                    name = _HTML_NAME.search(match.group(4))
+                    label = f"<{match.group(3).lower()}" + (f' "{name.group(1)}"' if name else "") + ">"
+                    entries.append((n, label, 1))
+                else:
+                    entries.append((n, f"<{match.group(5).lower()}>", 1))
+    return entries
+
+
+def outline(type: str, content: str) -> list[tuple[int, str]]:
+    """The artifact's parts -- headings, sections, components -- with their
+    line numbers, at most _OUTLINE_MAX_ENTRIES (the deepest levels dropped
+    first): where to read and edit, without reading all of it."""
+    entries = _outline_entries(type, content.split("\n"))
+    depth = max((d for *_, d in entries), default=0)
+    while len(entries) > _OUTLINE_MAX_ENTRIES and depth > 1:
+        depth -= 1
+        entries = [e for e in entries if e[2] <= depth]
+    return [(n, label[:_OUTLINE_ENTRY_CHARS]) for n, label, _ in entries[:_OUTLINE_MAX_ENTRIES]]
 
 
 def _check_size(content: str) -> None:
@@ -178,11 +403,14 @@ class ArtifactService:
     async def edit(
         self, session: AsyncSession, user_id: str, artifact_id: str, edits: list[Edit],
         *, note: str | None = None, stream_id: str | None = None,
-    ) -> Artifact:
+    ) -> tuple[Artifact, str]:
+        """The edits applied as the next version (apply_edits), and the lines
+        they changed (changed_lines)."""
         artifact = await self._locked(session, user_id, artifact_id)
         current = await self._content(session, artifact.id, artifact.current_version)
-        await self._add_version(session, artifact, apply_edits(current, edits), note, stream_id)
-        return artifact
+        content, spans = apply_edits(current, edits)
+        await self._add_version(session, artifact, content, note, stream_id)
+        return artifact, changed_lines(content, spans)
 
     # --- reading -----------------------------------------------------------
 
@@ -221,12 +449,18 @@ class ArtifactService:
         )
         return list(rows.all())
 
-    async def for_thread(self, session: AsyncSession, thread_id: str) -> list[Artifact]:
-        """A thread's artifacts, oldest first (the agent's prompt lists them)."""
+    async def for_thread(self, session: AsyncSession, thread_id: str) -> list[tuple[Artifact, str]]:
+        """A thread's artifacts with their current content, oldest first (the
+        agent's prompt lists them, with outlines)."""
         rows = await session.execute(
-            select(Artifact).where(Artifact.thread_id == thread_id).order_by(Artifact.created_at)
+            select(Artifact, ArtifactVersion.content)
+            .join(ArtifactVersion, and_(
+                ArtifactVersion.artifact_id == Artifact.id, ArtifactVersion.version == Artifact.current_version,
+            ))
+            .where(Artifact.thread_id == thread_id)
+            .order_by(Artifact.created_at)
         )
-        return list(rows.scalars())
+        return [(artifact, content) for artifact, content in rows.all()]
 
     async def page(
         self, session: AsyncSession, user_id: str, *, agent_id: Optional[str] = None, type: Optional[str] = None,

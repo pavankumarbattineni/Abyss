@@ -39,7 +39,7 @@ from abyss_agents.factory import PARENT_AGENT_NAME
 from langchain_core.utils.json import parse_partial_json
 
 from abyss_agents.artifacts import ARTIFACT_WRITE_TOOLS, draft_text
-from abyss_agents.tool_display import background_status, is_artifact_step, shown_input
+from abyss_agents.tool_display import background_status, is_artifact_step, shown_input, shown_output
 from abyss_agents.visual_repair import INTERNAL_TAG, REPAIR_EVENT
 from abyss_agents.middleware import (
     CALL_START_EVENT,
@@ -580,11 +580,8 @@ class StreamProjector:
             self._emit("agent_end", {"agent_name": name})
             return
 
-        output_str = extract_tool_output(output)
+        output_str = shown_output(extract_tool_output(output), event.get("metadata"))
         marks = {**_background(event), **_artifact(event)}
-        if marks.get("artifact") and not output_str.startswith("{"):
-            # A read (the whole file) or an error: its first line is enough to show.
-            output_str = output_str.split("\n", 1)[0]
         self.reasoning_steps.append({
             "agent": label,
             "step": "tool_call",

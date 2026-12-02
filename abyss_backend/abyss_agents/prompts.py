@@ -172,7 +172,10 @@ _ARTIFACTS = (
     "its code or text in the answer -- the answer says in a sentence or two "
     "what you made or changed. Diagrams, visual blocks, abyss-ui blocks, "
     "explanations and short code snippets stay in the answer as before.\n"
-    '- Before writing or changing one, get the guide: get_visual_format("artifact").'
+    '- Before creating one or rewriting it whole, get the guide: get_visual_format("artifact").\n'
+    "- To change one, edit it in place -- no guide needed: read only the lines "
+    "the change touches (its outline below gives their numbers), then make every "
+    "change in one edit_artifact call."
 )
 
 _SUB_AGENT_OUTPUT = (
@@ -234,12 +237,21 @@ def _join(*sections: str) -> str:
     return "\n\n".join(s.strip() for s in sections if s and s.strip())
 
 
+def _name_case(name: str) -> str:
+    """A name typed in capitals ("PAVAN KUMAR") as a name is written ("Pavan
+    Kumar"), so answers don't shout it; short parts ("AJ") and any name with a
+    lowercase letter stay as typed."""
+    if not name.isupper():
+        return name
+    return " ".join(part.capitalize() if len(part) > 2 else part for part in name.split())
+
+
 def about_the_user(preferred_name: str | None, about: str | None) -> str:
     """The user's Personalization (Settings): how to address them and what they
     do -- context for tone and depth, never a topic to steer toward. Empty when
     they set neither. The user's own words, quoted as data."""
     lines = [
-        f"- Call them: {preferred_name.strip()}" if preferred_name and preferred_name.strip() else "",
+        f"- Call them: {_name_case(preferred_name.strip())}" if preferred_name and preferred_name.strip() else "",
         f"- What they do (in their words): {about.strip()}" if about and about.strip() else "",
     ]
     lines = [line for line in lines if line]

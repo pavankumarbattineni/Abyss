@@ -375,10 +375,9 @@ GUIDES["artifact"] = (
     "- Before saving, check it: valid syntax and closed tags, every function and "
     "variable defined before use, ids and selectors that match, no imports or "
     "files beyond those allowed below. Fix what fails, then save.\n"
-    "- A change: read_artifact, then edit_artifact with exact replacements of only "
-    "what must change, keeping the existing design; replace it whole only for a "
-    "redesign. If an edit is rejected, read again and retry. A long page: write "
-    "its first part, then add the rest with mode append.\n\n"
+    "- Later changes: edit_artifact with exact replacements of only what must "
+    "change, keeping the existing design; replace it whole only for a redesign. "
+    "A long page: write its first part, then add the rest with mode append.\n\n"
     + GUIDES["live-preview"]
 )
 _GUIDE_ALIASES = {"html": "live-preview", "jsx": "live-preview"}
