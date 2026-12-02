@@ -39,6 +39,7 @@ from langchain_core.tools import tool
 from pydantic import BaseModel, Field, model_validator
 
 from abyss_agents import image_sites, image_sources
+from utils.http_client import TIMEOUT_SECONDS, USER_AGENT, http_client  # noqa: F401 (re-exported)
 from abyss_agents.http_retry import describe
 from abyss_agents.image_sources.base import ImageSource
 from abyss_agents.image_sources.mediawiki import clean_url as _clean_url  # noqa: F401  (re-exported)
@@ -47,12 +48,6 @@ from abyss_agents.tool_display import background_step
 
 logger = logging.getLogger(__name__)
 
-# Wikimedia's User-Agent policy asks API clients for "name/version (contact)
-# library": requests without contact information get throttled or refused,
-# above all from shared cloud servers. The contact is the app's public
-# repository -- no user, account or deployment details. Sent to every source.
-USER_AGENT = "AbyssImageSearch/1.1 (https://github.com/pavankumarbattineni/Abyss) python-httpx"
-TIMEOUT_SECONDS = 10.0
 MAX_QUERIES = 5
 MAX_RESULTS = 8
 # Below this many images for a subject, the open web tops it up.
@@ -214,22 +209,22 @@ async def find_images(searches: list[tuple[str, list[str]]], limit: int = 3) -> 
     skipped = await image_sites.skipped_sites()
     excluded = image_sites.configured_blocks()
     fallback = image_sources.FALLBACK
-    async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
-        gates = {name: asyncio.Semaphore(s.concurrency) for name, s in image_sources.CHOOSABLE.items()}
-        gates[fallback.name] = asyncio.Semaphore(fallback.concurrency)
-        # Every subject x chosen source at once.
-        runs = [[_cached(s, client, gates[s.name], query, limit) for s in sources] for query, sources in plans]
-        flat = iter(await asyncio.gather(*(r for row in runs for r in row)))
-        found = [[next(flat) for _ in row] for row in runs]
-        names = [subject_names([r for r in lists if r]) for lists in found]
-        picked = [pick(query, [r for r in lists if r], limit, skipped, excluded, names[i])
-                  for i, ((query, _), lists) in enumerate(zip(plans, found))]
-        # The open web only for subjects the chosen sources came back short on.
-        short = [i for i, p in enumerate(picked) if len(p) < min(limit, _TOP_UP_BELOW)]
-        extra: dict[int, list[dict] | None] = {}
-        if short and fallback.available():
-            more = await asyncio.gather(*(_cached(fallback, client, gates[fallback.name], plans[i][0], limit) for i in short))
-            extra = dict(zip(short, more))
+    client = http_client()  # shared: every search of the turn reuses its connections
+    gates = {name: asyncio.Semaphore(s.concurrency) for name, s in image_sources.CHOOSABLE.items()}
+    gates[fallback.name] = asyncio.Semaphore(fallback.concurrency)
+    # Every subject x chosen source at once.
+    runs = [[_cached(s, client, gates[s.name], query, limit) for s in sources] for query, sources in plans]
+    flat = iter(await asyncio.gather(*(r for row in runs for r in row)))
+    found = [[next(flat) for _ in row] for row in runs]
+    names = [subject_names([r for r in lists if r]) for lists in found]
+    picked = [pick(query, [r for r in lists if r], limit, skipped, excluded, names[i])
+              for i, ((query, _), lists) in enumerate(zip(plans, found))]
+    # The open web only for subjects the chosen sources came back short on.
+    short = [i for i, p in enumerate(picked) if len(p) < min(limit, _TOP_UP_BELOW)]
+    extra: dict[int, list[dict] | None] = {}
+    if short and fallback.available():
+        more = await asyncio.gather(*(_cached(fallback, client, gates[fallback.name], plans[i][0], limit) for i in short))
+        extra = dict(zip(short, more))
     out: list[list[dict] | None] = []
     for i, ((query, _), lists) in enumerate(zip(plans, found)):
         if all(r is None for r in lists) and extra.get(i) is None:

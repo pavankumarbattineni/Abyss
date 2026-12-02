@@ -3,6 +3,8 @@ import asyncio
 import json
 
 import httpx
+
+import utils.http_client as shared_http
 import pytest
 from fastapi import HTTPException
 
@@ -12,7 +14,6 @@ from abyss_agents.visual_check import check_block
 from abyss_agents.web_images import parse_brave, sign_image_url, verify_image_token
 from routers import image_proxy
 
-_REAL_CLIENT = httpx.AsyncClient
 
 BRAVE = {"results": [
     {"title": "Harry Potter and the Philosopher's Stone poster", "url": "https://example.com/hp",
@@ -63,7 +64,7 @@ def _route(monkeypatch, commons, brave, key="test-key"):
         return httpx.Response(200, json=commons)
 
     transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(images.httpx, "AsyncClient", lambda **kw: _REAL_CLIENT(transport=transport, **kw))
+    monkeypatch.setattr(shared_http, "_client", shared_http.new_client(transport))
     monkeypatch.setattr(web_images, "brave_api_key", lambda: key)
     return seen
 
@@ -93,7 +94,7 @@ def test_the_proxy_refuses_private_addresses_and_unsigned_tokens():
 
 def _proxy_serves(monkeypatch, response):
     transport = httpx.MockTransport(lambda request: response)
-    monkeypatch.setattr(image_proxy.httpx, "AsyncClient", lambda **kw: _REAL_CLIENT(transport=transport, **kw))
+    monkeypatch.setattr(shared_http, "_client", shared_http.new_client(transport))
 
     async def public(_url):
         return True
@@ -134,7 +135,7 @@ def test_a_throttled_web_search_is_retried(monkeypatch):
         return httpx.Response(200, json={})
 
     transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(images.httpx, "AsyncClient", lambda **kw: _REAL_CLIENT(transport=transport, **kw))
+    monkeypatch.setattr(shared_http, "_client", shared_http.new_client(transport))
     monkeypatch.setattr(web_images, "brave_api_key", lambda: "test-key")
     out = json.loads(asyncio.run(search_images.ainvoke({"queries": ["Harry Potter poster"]})))
     assert calls["brave"] == 2 and len(out) == 1

@@ -1,6 +1,16 @@
 """Shared test setup."""
 import pytest
 
+from utils import circuit_breaker
+
+
+@pytest.fixture(autouse=True)
+def _fresh_circuit_breakers():
+    """Each test starts with every external host's circuit closed."""
+    circuit_breaker.reset_all()
+    yield
+    circuit_breaker.reset_all()
+
 
 @pytest.fixture(autouse=True)
 def _no_web_image_search(monkeypatch):

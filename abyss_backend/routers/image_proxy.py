@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 
 from abyss_agents import image_sites
+from utils.http_client import http_client
 
 from abyss_agents.web_images import image_token_targets
 
@@ -50,25 +51,28 @@ async def _public_host(url: str) -> bool:
 
 async def fetch_image(url: str) -> tuple[bytes, str]:
     """(bytes, content type) of a public raster image, or HTTPException."""
-    async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False, headers={"User-Agent": USER_AGENT}) as client:
-        for _ in range(MAX_REDIRECTS + 1):
-            if not await _public_host(url):
-                raise HTTPException(status_code=400, detail="Image address not allowed")
-            async with client.stream("GET", url) as response:
-                if response.is_redirect:
-                    url = urljoin(url, response.headers.get("location", ""))
-                    continue
-                if response.status_code != 200:
-                    raise HTTPException(status_code=502, detail=f"The image's site answered {response.status_code}")
-                kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
-                if not kind.startswith("image/") or kind == "image/svg+xml":
-                    raise HTTPException(status_code=415, detail="Not a raster image")
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    body.extend(chunk)
-                    if len(body) > MAX_BYTES:
-                        raise HTTPException(status_code=413, detail="Image too large")
-                return bytes(body), kind
+    # The shared client, without following redirects: every hop is checked here.
+    client = http_client()
+    for _ in range(MAX_REDIRECTS + 1):
+        if not await _public_host(url):
+            raise HTTPException(status_code=400, detail="Image address not allowed")
+        async with client.stream(
+            "GET", url, follow_redirects=False, timeout=TIMEOUT_SECONDS, headers={"User-Agent": USER_AGENT},
+        ) as response:
+            if response.is_redirect:
+                url = urljoin(url, response.headers.get("location", ""))
+                continue
+            if response.status_code != 200:
+                raise HTTPException(status_code=502, detail=f"The image's site answered {response.status_code}")
+            kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
+            if not kind.startswith("image/") or kind == "image/svg+xml":
+                raise HTTPException(status_code=415, detail="Not a raster image")
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body.extend(chunk)
+                if len(body) > MAX_BYTES:
+                    raise HTTPException(status_code=413, detail="Image too large")
+            return bytes(body), kind
     raise HTTPException(status_code=508, detail="Too many redirects")
 
 
