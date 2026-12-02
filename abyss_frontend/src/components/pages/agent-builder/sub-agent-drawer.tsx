@@ -162,7 +162,7 @@ export function SubAgentDrawer({
               <Textarea
                 id="sub-agent-instructions"
                 placeholder="How should this sub-agent behave?"
-                className="min-h-48"
+                className="max-h-96 min-h-48 overflow-y-auto"
                 aria-describedby="sub-agent-instructions-count"
                 {...register("system_prompt")}
               />

@@ -298,7 +298,7 @@ function IdentitySection({
             value={instructions}
             onChange={(event) => onInstructionsChange(event.target.value)}
             placeholder="How should this agent behave? What does it know, and how should it answer?"
-            className="min-h-64 resize-y leading-relaxed"
+            className="max-h-[28rem] min-h-64 resize-y overflow-y-auto leading-relaxed"
             aria-describedby="agent-instructions-count"
           />
           <CharacterCount id="agent-instructions-count" value={instructions} max={AGENT_TEXT_LIMITS.instructions} />
