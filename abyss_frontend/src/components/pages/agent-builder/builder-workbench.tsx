@@ -9,7 +9,7 @@ import { SkillDrawer, useSkills } from "@/components/pages/skills";
 import { CharacterCount } from "@/components/shared/character-count";
 import { Button, Input, Label, Skeleton, Textarea, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui";
 import { COMPACT_QUERY, useMediaQuery, useResizablePanel } from "@/hooks";
-import { AGENT_TEXT_LIMITS } from "@/lib/agent-limits";
+import { AGENT_TEXT_LIMITS, MAX_SUB_AGENTS } from "@/lib/agent-limits";
 import { SKILL_LIMITS } from "@/lib/skill-limits";
 import { cn } from "@/lib/utils";
 import type { AgentSkillRef, AgentToolRef, Skill, SubAgent, Tool } from "@/types";
@@ -368,10 +368,22 @@ function SubAgentsSection({ items, onAdd, onEdit, onDelete }: BuilderWorkbenchPr
       count={items.length}
       description="Specialists the agent hands parts of a task to; they work in parallel."
       actions={
-        <Button type="button" variant="outline" size="xs" onClick={onAdd}>
-          <Plus className="size-3.5" />
-          Add sub-agent
-        </Button>
+        items.length >= MAX_SUB_AGENTS ? (
+          // A disabled button gets no hover: its tooltip sits on a wrapper that does.
+          <Hint label={`An agent can have up to ${MAX_SUB_AGENTS} sub-agents`}>
+            <span tabIndex={0} className="rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+              <Button type="button" variant="outline" size="xs" disabled>
+                <Plus className="size-3.5" />
+                Add sub-agent
+              </Button>
+            </span>
+          </Hint>
+        ) : (
+          <Button type="button" variant="outline" size="xs" onClick={onAdd}>
+            <Plus className="size-3.5" />
+            Add sub-agent
+          </Button>
+        )
       }
     >
       {items.length > 0 ? (

@@ -287,8 +287,8 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
       toast.success("Sub-agent added");
       setSubAgentDrawerOpen(false);
     },
-    onError: () => {
-      toast.error("Failed to add sub-agent. Please try again.");
+    onError: (error) => {
+      toast.error(getApiErrorMessage(error, "Failed to add sub-agent. Please try again."));
     },
   });
 
@@ -315,8 +315,8 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
       toast.success("Sub-agent updated");
       setSubAgentDrawerOpen(false);
     },
-    onError: () => {
-      toast.error("Failed to update sub-agent. Please try again.");
+    onError: (error) => {
+      toast.error(getApiErrorMessage(error, "Failed to update sub-agent. Please try again."));
     },
   });
 
@@ -393,6 +393,7 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
         subAgent={editingSubAgent}
         onSubmit={handleSubmitSubAgent}
         isSubmitting={isAddingSubAgent || isUpdatingSubAgent}
+        takenNames={subAgents.filter((item) => item.id !== editingSubAgent?.id).map((item) => item.name)}
       />
 
       <ConfirmDialog

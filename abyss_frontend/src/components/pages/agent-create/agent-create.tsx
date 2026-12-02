@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import { ChatPanel } from "@/components/shared/chat-panel";
 import { Button } from "@/components/ui";
+import { getApiErrorMessage } from "@/lib/utils";
 import { agentService } from "@/services";
 import type { Agent, AgentSkillRef, AgentToolRef, Skill, SubAgent, Tool } from "@/types";
 import { AGENT_TEXT_LIMITS } from "@/lib/agent-limits";
@@ -100,8 +101,8 @@ export const AgentCreatePage = () => {
       toast.success("Agent created");
       router.push(`/agents/${createdAgent.id}/builder`);
     },
-    onError: () => {
-      toast.error("Failed to create agent. Please try again.");
+    onError: (error) => {
+      toast.error(getApiErrorMessage(error, "Failed to create agent. Please try again."));
     },
   });
 
@@ -204,6 +205,7 @@ export const AgentCreatePage = () => {
         onOpenChange={setSubAgentDrawerOpen}
         subAgent={editingSubAgent}
         onSubmit={handleSubmitSubAgent}
+        takenNames={subAgents.filter((item) => item.id !== editingSubAgent?.id).map((item) => item.name)}
       />
     </>
   );
