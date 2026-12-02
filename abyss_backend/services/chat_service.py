@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import config
 from constants import (
     CANCEL_GRACE_SECONDS,
+    GRAPH_STEP_LIMIT,
     LLM_SOURCE_BYOK,
     LLM_SOURCE_DEFAULT,
     ORPHANED_STREAM_SECONDS,
@@ -812,12 +813,13 @@ async def _run_generation(
                 Command(resume=resume_map) if resume_map is not None
                 else {"messages": [{"role": "user", "content": user_message}]}
             )
-            # No step limit of our own: the model-call cap (MAX_AGENT_ITERATIONS)
-            # ends a run, with an answer; LangGraph's default step limit is far above it.
+            # The model-call cap (MAX_AGENT_ITERATIONS) ends a run, with an answer;
+            # the step limit only has to stay out of its way (GRAPH_STEP_LIMIT).
             turn_run_id = uuid4()
             trace_ids.append(str(turn_run_id))
             run_config = {
                 "configurable": {"thread_id": thread_id},
+                "recursion_limit": GRAPH_STEP_LIMIT,
                 **_trace_config(turn_run_id, KIND_AGENT_TURN, trace_meta),
             }
 

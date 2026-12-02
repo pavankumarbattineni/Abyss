@@ -42,9 +42,15 @@ MAX_PARALLEL_TASKS = 5
 MAX_SUB_AGENTS_PER_AGENT = 5
 # Model calls a run may make (ModelCallLimitMiddleware): the only cap on a
 # run's length -- the last call answers instead of calling tools
-# (abyss_agents/middleware.py AnswerOnLastCall). LangGraph's own step limit is
-# left at its default (10,007 steps), far above what these caps can reach.
+# (abyss_agents/middleware.py AnswerOnLastCall).
 MAX_AGENT_ITERATIONS = 15
+# LangGraph's step limit, passed on every run (the chat's and each sub-agent's)
+# so it is never langchain-core's 25: astream_events (how the chat streams a
+# run) fills a missing recursion_limit with langchain-core's default before
+# LangGraph sees it, and a sub-agent inherits its caller's. LangGraph's own
+# default (tests check they match), far above what the model-call caps reach
+# (~6 steps per call): never the limit that ends a run.
+GRAPH_STEP_LIMIT = 10_007
 
 # Skills (abyss_agents/skills.py): user-written playbooks that every agent of
 # the user can load on demand. Only names + descriptions are in each model
