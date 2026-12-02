@@ -216,6 +216,53 @@ class ActOrAnswerGuard(AgentMiddleware):
         )
 
 
+# The last model call a run may make (ModelCallLimitMiddleware's run limit).
+FINAL_CALL_NOTE = (
+    "[Note from the system, not the user] You have reached the step limit for "
+    "this answer and can't call tools any more. Answer now from what you have "
+    "gathered, and say briefly what is left undone, if anything."
+)
+
+
+def no_tool_call(model: Any) -> str | dict:
+    """`tool_choice` meaning "call no tool" as the model's provider takes it:
+    Anthropic needs the dict (a plain string there names a tool to force)."""
+    from langchain_anthropic import ChatAnthropic
+
+    return {"type": "none"} if isinstance(model, ChatAnthropic) else "none"
+
+
+class AnswerOnLastCall(AgentMiddleware):
+    """The last model call a run may make answers instead of calling a tool.
+
+    ModelCallLimitMiddleware ends a run that reaches `limit` model calls with a
+    canned "limits exceeded" message -- no answer for the user (or, for a
+    sub-agent, for the main agent). So the call before that (the `limit`-th)
+    gets "call no tool" plus a note to answer from what it has: a run that
+    keeps working to the limit still ends with a real answer. The tools stay
+    bound (a conversation with tool calls needs them on some providers); only
+    their use is turned off. Must run inside any model switch (a fallback), so
+    it sees the model the request goes to.
+    """
+
+    def __init__(self, limit: int) -> None:
+        super().__init__()
+        self.limit = limit
+
+    def _is_last(self, request: Any) -> bool:
+        made = (request.state or {}).get("run_model_call_count", 0)
+        return bool(request.tools) and made >= self.limit - 1
+
+    async def awrap_model_call(self, request: Any, handler: Callable[[Any], Awaitable[Any]]) -> Any:
+        if self._is_last(request):
+            logger.warning("Model call %d of %d: answering without tools", self.limit, self.limit)
+            request = request.override(
+                tool_choice=no_tool_call(request.model),
+                messages=[*request.messages, system_note(FINAL_CALL_NOTE)],
+            )
+        return await handler(request)
+
+
 def system_note(text: str) -> HumanMessage:
     """A note to the model in a user-role message. Marked so history handling
     never mistakes it for the user's question (abyss_agents/history.py)."""

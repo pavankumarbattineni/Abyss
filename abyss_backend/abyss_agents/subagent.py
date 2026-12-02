@@ -9,7 +9,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
 from abyss_agents.middleware import TRANSIENT_LLM_EXCEPTIONS
-from constants import SUB_AGENT_RECURSION_LIMIT, SUB_AGENT_TIMEOUT_SECONDS
+from constants import SUB_AGENT_TIMEOUT_SECONDS
 from utils.llm_providers import ModelRefused
 
 logger = logging.getLogger(__name__)
@@ -40,10 +40,8 @@ def build_sub_agent_tool(name: str, description: str, sub_agent) -> StructuredTo
         prompt = f"{task}\n\nContext: {context}" if context else task
         try:
             result = await asyncio.wait_for(
-                sub_agent.ainvoke(
-                    {"messages": [HumanMessage(content=prompt)]},
-                    config={"recursion_limit": SUB_AGENT_RECURSION_LIMIT},
-                ),
+                # No step limit of its own: its model-call cap ends it, with an answer.
+                sub_agent.ainvoke({"messages": [HumanMessage(content=prompt)]}),
                 timeout=SUB_AGENT_TIMEOUT_SECONDS,
             )
             messages = result.get("messages", [])

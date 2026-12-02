@@ -173,8 +173,9 @@ def build_artifact_tools(
         ),
         StructuredTool.from_function(
             coroutine=read_artifact, name="read_artifact", args_schema=ReadArtifactInput,
-            description="Read an artifact with line numbers before changing it: only the part you need (start_line "
-            "and end_line from its outline, or find), or all of it for a change throughout.",
+            description="Read an artifact with line numbers before changing it, in one call: one range covering "
+            "every part the change touches (start_line and end_line from its outline), find, or all of it for a "
+            "change throughout. Never read back what you just wrote or edited: it is in your own message.",
         ),
     ]
     return [artifact_step(tool) for tool in tools]
