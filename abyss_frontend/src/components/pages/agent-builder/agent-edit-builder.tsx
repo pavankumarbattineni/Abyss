@@ -1,25 +1,22 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
 
 import { ChatPanel } from "@/components/shared/chat-panel";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
-import { Button, Skeleton } from "@/components/ui";
-import { retryUnlessThreadGone, useChatStream, useResizablePanel, useThreadGone } from "@/hooks";
+import { Button } from "@/components/ui";
+import { retryUnlessThreadGone, useChatStream, useThreadGone } from "@/hooks";
 import { mergeMessages } from "@/lib/chat-messages";
-import { cn, getApiErrorMessage } from "@/lib/utils";
+import { getApiErrorMessage, nameConflictFrom, type NameConflict } from "@/lib/utils";
 import { agentService, threadService } from "@/services";
 import type { Agent, AgentSkillRef, AgentToolRef, Message, SubAgent, Tool } from "@/types";
 import { AGENT_TEXT_LIMITS } from "@/lib/agent-limits";
-import { AgentIdentityDrawer } from "./agent-identity-drawer";
-import { BuilderCanvas } from "./builder-canvas";
+import { BuilderWorkbench, type BuilderSkills } from "./builder-workbench";
 import { ChatThreadPopover } from "./chat-thread-popover";
 import { SubAgentDrawer, type SubAgentFormValues } from "./sub-agent-drawer";
 
@@ -45,22 +42,18 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
     queryKey: ["agent", agentId],
     queryFn: () => agentService.getAgent(agentId),
   });
-  const [showChat, setShowChat] = useState<boolean>(false);
-  const [agentDrawerOpen, setAgentDrawerOpen] = useState<boolean>(false);
   const [subAgentDrawerOpen, setSubAgentDrawerOpen] = useState<boolean>(false);
   const [editingSubAgent, setEditingSubAgent] = useState<SubAgent | null>(null);
   const [deletingSubAgent, setDeletingSubAgent] = useState<SubAgent | null>(null);
+  // A name the API refused as taken (409): shown under that name's field.
+  const [agentNameConflict, setAgentNameConflict] = useState<NameConflict | null>(null);
+  const [subAgentNameConflict, setSubAgentNameConflict] = useState<NameConflict | null>(null);
 
   const [subAgents, setSubAgents] = useState<SubAgent[]>([]);
   const [selectedTools, setSelectedTools] = useState<AgentToolRef[]>([]);
   
   const [chatThreadId, setChatThreadId] = useState<string | undefined>(undefined);
   const hasSeeded = useRef<boolean>(false);
-  const { width, isDragging, handlePointerDown } = useResizablePanel({
-    initialWidth: 380,
-    minWidth: 300,
-    maxWidth: 560,
-  });
 
   const {
     pendingMessages: chatMessages,
@@ -170,8 +163,11 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
       setSelectedTools(updatedAgent.tools);
       toast.success("Changes saved");
     },
-    onError: () => {
-      toast.error("Failed to save changes. Please try again.");
+    onError: (error) => {
+      const conflict = nameConflictFrom(error, values.name);
+      if (!conflict) return void toast.error(getApiErrorMessage(error, "Failed to save changes. Please try again."));
+      setAgentNameConflict(conflict);
+      document.getElementById("agent-name")?.focus();
     },
   });
 
@@ -222,7 +218,7 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
     },
   });
 
-  const skillsNodeData = useMemo(
+  const skillsData = useMemo<BuilderSkills>(
     () => ({
       skills: agent?.skills ?? [],
       agentId,
@@ -297,8 +293,10 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
       toast.success("Sub-agent added");
       setSubAgentDrawerOpen(false);
     },
-    onError: () => {
-      toast.error("Failed to add sub-agent. Please try again.");
+    onError: (error, payload) => {
+      const conflict = nameConflictFrom(error, payload.name);
+      if (conflict) setSubAgentNameConflict(conflict);
+      else toast.error(getApiErrorMessage(error, "Failed to add sub-agent. Please try again."));
     },
   });
 
@@ -325,8 +323,10 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
       toast.success("Sub-agent updated");
       setSubAgentDrawerOpen(false);
     },
-    onError: () => {
-      toast.error("Failed to update sub-agent. Please try again.");
+    onError: (error, { values: payload }) => {
+      const conflict = nameConflictFrom(error, payload.name);
+      if (conflict) setSubAgentNameConflict(conflict);
+      else toast.error(getApiErrorMessage(error, "Failed to update sub-agent. Please try again."));
     },
   });
 
@@ -339,123 +339,62 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
   };
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center gap-3 border-b border-border-soft px-4 py-3">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Back to agent"
-          className="text-muted-foreground hover:text-foreground"
-          asChild
-        >
-          <Link href={`/agents/${agentId}`}>
-            <ArrowLeft className="size-4" />
-          </Link>
-        </Button>
-        {isLoading ? (
-          <Skeleton className="h-4 w-40" />
-        ) : (
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold">
-              {displayAgent?.name ?? "Untitled Agent"}
-            </p>
-            <p className="truncate text-xs text-muted-foreground">
-              {displayAgent?.description || "Agent description..."}
-            </p>
-          </div>
-        )}
-        <Button
-          type="button"
-          size="sm"
-          className="ml-auto"
-          disabled={!isIdentityValid || !hasChanges}
-          loading={isSaving}
-          onClick={() => saveChanges()}
-        >
-          Save Changes
-        </Button>
-      </div>
-
-      <div className="flex min-h-0 flex-1">
-        {showChat && (
-          <>
-            <div style={{ width }} className="flex h-full flex-col shrink-0">
-              <ChatThreadPopover
-                agentId={agentId}
-                activeThreadId={chatThreadId}
-                onSelectThread={setChatThreadId}
-              />
-              <ChatPanel
-                agent={displayAgent}
-                isLoading={isLoading}
-                showHeader={false}
-                messages={displayChatMessages}
-                isMessagesLoading={isChatHistoryLoading}
-                onSendMessage={sendChatMessage}
-                onCancelStream={cancelChatStream}
-                isSending={isChatSending}
-                isStreaming={isChatStreaming}
-                streamingContent={chatStreamingContent}
-                reasoningTrace={chatReasoningTrace}
-                pendingApprovals={chatPendingApprovals}
-                isResolvingApproval={isChatResolvingApproval}
-                onResolveApproval={resolveChatApprovals}
-                // Same keys as the agent's chat page: an unsent question survives moving
-                // to a new conversation (e.g. when the open thread was deleted).
-                draftKey={`${agentId}:${chatThreadId ?? "new"}`}
-              />
-            </div>
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              onPointerDown={handlePointerDown}
-              className="group relative shrink-0 cursor-col-resize px-1.5"
-            >
-              <div
-                className={cn(
-                  "h-full w-px bg-border transition-colors group-hover:bg-ring",
-                  isDragging && "bg-ring",
-                )}
-              />
-            </div>
-          </>
-        )}
-
-        <div className="relative min-w-0 flex-1">
-          <BuilderCanvas
+    <>
+      <BuilderWorkbench
+        back={{ href: `/agents/${agentId}`, label: "Back to agent" }}
+        title={displayAgent?.name ?? "Untitled Agent"}
+        subtitle={displayAgent?.description || "No description yet"}
+        isLoading={isLoading}
+        status={hasChanges && <span className="hidden text-xs text-muted-foreground sm:inline">Unsaved changes</span>}
+        action={
+          <Button
+            type="button"
+            size="sm"
+            disabled={!isIdentityValid || !hasChanges}
+            loading={isSaving}
+            onClick={() => saveChanges()}
+          >
+            Save Changes
+          </Button>
+        }
+        identity={{
+          name: values.name,
+          description: values.description ?? "",
+          instructions: values.system_prompt,
+          onNameChange: (value) => form.setValue("name", value, { shouldValidate: true }),
+          onDescriptionChange: (value) => form.setValue("description", value, { shouldValidate: true }),
+          onInstructionsChange: (value) => form.setValue("system_prompt", value, { shouldValidate: true }),
+          nameConflict: agentNameConflict,
+        }}
+        tools={{ selected: selectedTools, onToggle: handleToggleTool, onRemove: handleRemoveTool }}
+        subAgents={{
+          items: subAgents,
+          onAdd: handleAddSubAgentClick,
+          onEdit: handleEditSubAgentClick,
+          onDelete: handleDeleteSubAgentClick,
+        }}
+        skills={skillsData}
+        chatHeader={<ChatThreadPopover agentId={agentId} activeThreadId={chatThreadId} onSelectThread={setChatThreadId} />}
+        chat={
+          <ChatPanel
             agent={displayAgent}
             isLoading={isLoading}
-            showChat={showChat}
-            onToggleChat={() => setShowChat((prev) => !prev)}
-            onAgentClick={() => setAgentDrawerOpen(true)}
-            onAddSubAgent={handleAddSubAgentClick}
-            onEditSubAgent={handleEditSubAgentClick}
-            onDeleteSubAgent={handleDeleteSubAgentClick}
-            selectedTools={selectedTools}
-            onToggleTool={handleToggleTool}
-            onRemoveTool={handleRemoveTool}
-            skills={skillsNodeData}
+            showHeader={false}
+            messages={displayChatMessages}
+            isMessagesLoading={isChatHistoryLoading}
+            onSendMessage={sendChatMessage}
+            onCancelStream={cancelChatStream}
+            isSending={isChatSending}
+            isStreaming={isChatStreaming}
+            streamingContent={chatStreamingContent}
+            reasoningTrace={chatReasoningTrace}
+            pendingApprovals={chatPendingApprovals}
+            isResolvingApproval={isChatResolvingApproval}
+            onResolveApproval={resolveChatApprovals}
+            // Same keys as the agent's chat page: an unsent question survives moving
+            // to a new conversation (e.g. when the open thread was deleted).
+            draftKey={`${agentId}:${chatThreadId ?? "new"}`}
           />
-        </div>
-      </div>
-
-      <AgentIdentityDrawer
-        agent={displayAgent}
-        open={agentDrawerOpen}
-        onOpenChange={setAgentDrawerOpen}
-        editable
-        nameValue={values.name}
-        descriptionValue={values.description ?? ""}
-        instructionsValue={values.system_prompt}
-        onNameChange={(value) =>
-          form.setValue("name", value, { shouldValidate: true })
-        }
-        onDescriptionChange={(value) =>
-          form.setValue("description", value, { shouldValidate: true })
-        }
-        onInstructionsChange={(value) =>
-          form.setValue("system_prompt", value, { shouldValidate: true })
         }
       />
 
@@ -465,6 +404,8 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
         subAgent={editingSubAgent}
         onSubmit={handleSubmitSubAgent}
         isSubmitting={isAddingSubAgent || isUpdatingSubAgent}
+        takenNames={subAgents.filter((item) => item.id !== editingSubAgent?.id).map((item) => item.name)}
+        nameConflict={subAgentNameConflict}
       />
 
       <ConfirmDialog
@@ -481,6 +422,6 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
           if (deletingSubAgent) deleteSubAgent(deletingSubAgent.id);
         }}
       />
-    </div>
+    </>
   );
 };

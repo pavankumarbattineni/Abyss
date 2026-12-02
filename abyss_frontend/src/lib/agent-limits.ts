@@ -8,3 +8,6 @@ export const AGENT_TEXT_LIMITS = {
   description: 2_000,
   instructions: 32_000,
 } as const;
+
+/** Sub-agents per agent (constants.MAX_SUB_AGENTS_PER_AGENT in the backend). */
+export const MAX_SUB_AGENTS = 5;

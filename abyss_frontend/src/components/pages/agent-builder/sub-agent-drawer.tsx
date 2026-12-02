@@ -20,6 +20,8 @@ import {
 } from "@/components/ui";
 import type { AgentToolRef, SubAgent, Tool } from "@/types";
 import { AGENT_TEXT_LIMITS } from "@/lib/agent-limits";
+import { toToolName } from "@/lib/reasoning";
+import type { NameConflict } from "@/lib/utils";
 import { CharacterCount } from "@/components/shared/character-count";
 import { ToolboxToolsPopover } from "./toolbox-tools-popover";
 
@@ -43,6 +45,10 @@ interface SubAgentDrawerProps {
   subAgent?: SubAgent | null;
   onSubmit: (values: SubAgentFormValues) => void;
   isSubmitting?: boolean;
+  /** The agent's other sub-agents' names: a new or renamed one must differ (as the backend checks). */
+  takenNames?: string[];
+  /** The API refused this name as taken: shown under the field until the name changes. */
+  nameConflict?: NameConflict | null;
 }
 
 export function SubAgentDrawer({
@@ -51,6 +57,8 @@ export function SubAgentDrawer({
   subAgent,
   onSubmit,
   isSubmitting = false,
+  takenNames = [],
+  nameConflict,
 }: SubAgentDrawerProps) {
   const {
     register,
@@ -84,6 +92,13 @@ export function SubAgentDrawer({
   }
 
   const selectedIds = new Set(selectedTools.map((tool) => tool.id));
+  // Names that differ only in case, spaces or symbols are the same sub-agent (its tool name).
+  const nameKey = toToolName(nameValue ?? "");
+  const nameTaken = !!nameKey && takenNames.some((name) => toToolName(name) === nameKey);
+  const nameError =
+    errors.name?.message ??
+    (nameTaken ? "This agent already has a sub-agent with this name." : undefined) ??
+    (nameConflict && nameConflict.name === nameValue ? nameConflict.message : undefined);
 
   const handleToggleTool = (tool: Tool) => {
     setSelectedTools((prev) =>
@@ -117,7 +132,7 @@ export function SubAgentDrawer({
               type="submit"
               size="sm"
               className="shrink-0"
-              disabled={!isValid || isSubmitting}
+              disabled={!isValid || nameTaken || isSubmitting}
               loading={isSubmitting}
             >
               <Check className="size-4" />
@@ -138,7 +153,7 @@ export function SubAgentDrawer({
                 {...register("name")}
               />
               <CharacterCount id="sub-agent-name-count" value={nameValue} max={AGENT_TEXT_LIMITS.name} />
-              <FormError message={errors.name?.message} />
+              <FormError message={nameError} />
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="sub-agent-description">Description</Label>
@@ -162,7 +177,7 @@ export function SubAgentDrawer({
               <Textarea
                 id="sub-agent-instructions"
                 placeholder="How should this sub-agent behave?"
-                className="min-h-48"
+                className="max-h-96 min-h-48 overflow-y-auto"
                 aria-describedby="sub-agent-instructions-count"
                 {...register("system_prompt")}
               />

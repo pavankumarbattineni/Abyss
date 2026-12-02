@@ -12,6 +12,7 @@ from schemas.agent import (
     AgentCreate, AgentResponse, AgentSkillInfo, AgentToolInfo, AgentUpdate, SubAgentCreate, SubAgentInfo,
 )
 from services.skill_service import SkillService, link_skills
+from utils.errors import ConflictError
 
 logger = logging.getLogger(__name__)
 _skill_service = SkillService()
@@ -150,6 +151,23 @@ async def _build_agent_response(session: AsyncSession, agent: Agent) -> AgentRes
 # Service
 
 
+def ensure_unique_sub_agent_names(names: list[str]) -> None:
+    """Each sub-agent becomes a tool named by to_tool_name, so two names that
+    map to the same tool name (e.g. "Web Agent" and "web-agent") can't both
+    exist under one agent -- on create, on add and on rename."""
+    from abyss_agents.naming import to_tool_name
+
+    seen: dict[str, str] = {}
+    for name in names:
+        key = to_tool_name(name)
+        if key in seen:
+            raise ConflictError(
+                f'A sub-agent named "{seen[key]}" already exists under this agent. '
+                "Sub-agent names must differ by more than case, spaces or symbols."
+            )
+        seen[key] = name
+
+
 class AgentService:
 
     async def _get_agent_orm(
@@ -257,7 +275,6 @@ class AgentService:
             ValueError: On duplicate agent name or sub-agent name collision.
         """
         from utils.mcp_client import register_tools_for_id
-        from abyss_agents.naming import to_tool_name
 
         # Duplicate name check (active agents only — soft-delete allows reuse)
         existing = await session.execute(
@@ -269,16 +286,9 @@ class AgentService:
             )
         )
         if existing.scalar_one_or_none():
-            raise ValueError(f"An agent named '{data.name}' already exists")
+            raise ConflictError(f"An agent named '{data.name}' already exists")
 
-        # Sub-agent node name collision check (the agent factory uses the same sanitizer)
-        if data.sub_agents:
-            sanitized = [to_tool_name(s.name) for s in data.sub_agents]
-            if len(sanitized) != len(set(sanitized)):
-                raise ValueError(
-                    "Sub-agent names must be unique after sanitization "
-                    "(e.g. 'Web Agent' and 'Web-Agent' both map to 'web_agent')"
-                )
+        ensure_unique_sub_agent_names([s.name for s in data.sub_agents])
 
         agent = Agent(
             user_id=user_id,
@@ -505,7 +515,7 @@ class AgentService:
                     )
                 )
                 if conflict.scalar_one_or_none():
-                    raise ValueError(f"An agent named '{data.name}' already exists")
+                    raise ConflictError(f"An agent named '{data.name}' already exists")
             agent.name = data.name
 
         if data.description is not None:
@@ -540,6 +550,14 @@ class AgentService:
                 if sub_data.tools is not None:
                     await _set_agent_tools(session, sub.id, sub_data.tools, user_id)
                     updated_sub_tools.append((sub.id, sub_data.tools))
+
+            if any(sub_data.name is not None for sub_data in data.sub_agents):
+                siblings = (await session.execute(
+                    select(Agent.id, Agent.name).where(Agent.parent_id == agent_id, Agent.is_active == True)
+                )).all()
+                ensure_unique_sub_agent_names([
+                    subs_by_id[row.id].name if row.id in subs_by_id else row.name for row in siblings
+                ])
 
         await session.commit()
         await session.refresh(agent)
@@ -610,7 +628,6 @@ class AgentService:
             ValueError: If the parent is not found, or a name collision exists.
         """
         from utils.mcp_client import register_tools_for_id
-        from abyss_agents.naming import to_tool_name
 
         agent = await self._get_agent_orm(session, agent_id, user_id)
 
@@ -624,12 +641,7 @@ class AgentService:
         existing_subs = existing_result.scalars().all()
         if len(existing_subs) >= MAX_SUB_AGENTS_PER_AGENT:
             raise ValueError(f"An agent can have at most {MAX_SUB_AGENTS_PER_AGENT} sub-agents")
-        existing_names = {to_tool_name(sub.name) for sub in existing_subs}
-        if to_tool_name(data.name) in existing_names:
-            raise ValueError(
-                f"A sub-agent whose name maps to '{to_tool_name(data.name)}' already exists "
-                "under this agent. Sub-agent names must be unique after sanitization."
-            )
+        ensure_unique_sub_agent_names([sub.name for sub in existing_subs] + [data.name])
 
         sub = Agent(
             user_id=user_id,
