@@ -2,8 +2,13 @@
 import asyncio
 import inspect
 
+from types import SimpleNamespace
+
 from services import chat_service
 from utils.token_usage import UsageLedger
+
+# The run's resolved model (chat_service.LlmResolution): the title is written by it.
+MODEL = SimpleNamespace(title_llm=object(), provider="openai", model="gpt-6-luna")
 
 
 class _Result:
@@ -34,7 +39,8 @@ class _Session:
 def _patch(monkeypatch, *, title="Kyoto Travel Plan", rowcount=1):
     log = []
 
-    async def generate(message, meta, ids, usage):
+    async def generate(model, message, meta, ids, usage):
+        assert model is MODEL
         return title
 
     import database.session
@@ -47,7 +53,7 @@ def _patch(monkeypatch, *, title="Kyoto Travel Plan", rowcount=1):
 async def test_the_title_is_saved_and_sent_to_the_stream(monkeypatch):
     log = _patch(monkeypatch)
     sent = []
-    await chat_service._title_thread("t1", "Plan a trip to Kyoto", None, [], UsageLedger(), sent.append)
+    await chat_service._title_thread("t1", MODEL, "Plan a trip to Kyoto", None, [], UsageLedger(), sent.append)
     assert sent == ["Kyoto Travel Plan"]
     assert {"title": "Kyoto Travel Plan"}.items() <= log[0].items() and log[-1] == "commit"
 
@@ -55,13 +61,13 @@ async def test_the_title_is_saved_and_sent_to_the_stream(monkeypatch):
 async def test_a_title_the_user_set_meanwhile_is_kept(monkeypatch):
     _patch(monkeypatch, rowcount=0)  # the update only touches an untitled thread
     sent = []
-    await chat_service._title_thread("t1", "Plan a trip", None, [], UsageLedger(), sent.append)
+    await chat_service._title_thread("t1", MODEL, "Plan a trip", None, [], UsageLedger(), sent.append)
     assert sent == []
 
 
 async def test_no_title_no_write(monkeypatch):
     log = _patch(monkeypatch, title=None)  # the model call failed
-    await chat_service._title_thread("t1", "Plan a trip", None, [], UsageLedger(), lambda _t: None)
+    await chat_service._title_thread("t1", MODEL, "Plan a trip", None, [], UsageLedger(), lambda _t: None)
     assert log == []
 
 
@@ -92,6 +98,8 @@ async def test_a_slow_title_never_holds_the_answer_back(monkeypatch):
 
 def test_the_title_starts_before_the_answer_streams():
     source = inspect.getsource(chat_service)
-    assert source.index("title_task = _start_title_task(") < source.index("graph.astream_events(")
+    # Once the selected model is known, and before the answer streams.
+    resolved = source.rindex("llm_resolution = await resolve_llm_for_agent(session, agent_record)")
+    assert resolved < source.index("title_task = _start_title_task(") < source.index("graph.astream_events(")
     # ...and the finished answer only waits for it, it doesn't start it.
     assert "_generate_thread_title(title_source" not in source

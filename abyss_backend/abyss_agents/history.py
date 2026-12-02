@@ -2,12 +2,16 @@
 
 Two middlewares, both on the main agent only (specialists have no history):
 
-* `PastTurnTrimMiddleware` -- earlier turns reach the model as the user's
-  question + the main agent's final answer only. Tool calls, specialist and
-  MCP results, intermediate messages and reasoning are left out. The current
-  turn is passed untouched (the agent needs its own tool calls and results to
-  finish it). It changes only the model's view: the saved history stays whole,
-  so refresh-resume, tool approvals and tracing are unaffected.
+* `PastTurnTrimMiddleware` -- earlier turns reach the model with their tool
+  calls and results (so a follow-up can use what tools found without calling
+  them again), compacted: each result at most PAST_TOOL_RESULT_MAX_CHARS, an
+  artifact write's content as its size (it lives in the artifact), reasoning
+  and the providers' own item ids left out, and calls without a result (a
+  stopped run) dropped with any result whose call is gone. The same turn is
+  compacted the same way every time, so the history stays a cacheable prefix.
+  The current turn is passed untouched (the agent needs its own tool calls and
+  results to finish it). It changes only the model's view: the saved history
+  stays whole, so refresh-resume, tool approvals and tracing are unaffected.
 
 * `TurnStartSummarization` -- LangChain's SummarizationMiddleware, but it runs
   only at the start of a turn (never mid-turn), triggers only when the history
@@ -45,6 +49,8 @@ from langchain_core.messages.utils import count_tokens_approximately, trim_messa
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 import constants
+from abyss_agents.artifacts import ARTIFACT_WRITE_TOOLS
+from abyss_agents.tool_display import ARTIFACT, shown_input
 
 logger = logging.getLogger(__name__)
 
@@ -129,17 +135,71 @@ def strip_reasoning(message: AIMessage) -> AIMessage | None:
 
 
 def trim_past_turns(messages: list[AnyMessage]) -> list[AnyMessage]:
-    """Earlier turns as question + final answer; the current turn untouched.
+    """Earlier turns compacted (past_turns); the current turn untouched.
 
-    The current turn starts at the last user question. Before it, tool calls
-    and their results are removed together (no orphans either way), each turn
-    keeps only its last answer with reasoning stripped, and a summary message
-    is kept as is.
+    The current turn starts at the last user question.
     """
     start = next((i for i in range(len(messages) - 1, -1, -1) if _is_question(messages[i])), None)
     if not start:  # first turn (or no question at all): nothing earlier to trim
         return list(messages)
-    return questions_and_answers(messages[:start]) + list(messages[start:])
+    return past_turns(messages[:start]) + list(messages[start:])
+
+
+def past_turns(messages: list[AnyMessage]) -> list[AnyMessage]:
+    """Finished turns with their tool calls and results, compacted for the model
+    (see the module docstring); questions and summaries as they are."""
+    answered = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
+    called: set[str] = set()
+    out: list[AnyMessage] = []
+    for message in messages:
+        if isinstance(message, AIMessage):
+            reply = _past_reply(message, answered)
+            if reply is not None:
+                called.update(call["id"] for call in reply.tool_calls)
+                out.append(reply)
+        elif isinstance(message, ToolMessage):
+            if message.tool_call_id in called:
+                out.append(_past_result(message))
+        else:
+            out.append(message)
+    return out
+
+
+def _past_reply(message: AIMessage, answered: set[str]) -> AIMessage | None:
+    """A past reply as text + the tool calls that got a result; None if neither.
+    Rebuilt from scratch: only the text (no reasoning, no provider item ids --
+    OpenAI rejects a past call or message item sent without the reasoning item
+    it followed) and the calls in LangChain's neutral form, which each
+    provider sends as a plain call of its own."""
+    calls = [_past_call(call) for call in message.tool_calls if call["id"] in answered]
+    content = message.content
+    if not isinstance(content, str):
+        content = [b for b in content if isinstance(b, str) or (isinstance(b, dict) and b.get("type") == "text")]
+    text = strip_reasoning(message.model_copy(update={"content": content}))
+    if text is None and not calls:
+        return None
+    return AIMessage(content=text.content if text is not None else "", tool_calls=calls, id=message.id, name=message.name)
+
+
+def _past_call(call: dict) -> dict:
+    """A past tool call; an artifact write keeps its content's size, not the content
+    (the artifact holds it, and the conversation's artifact list outlines it)."""
+    args = call["args"]
+    if call["name"] in ARTIFACT_WRITE_TOOLS:
+        args = shown_input(args, {ARTIFACT: True})
+    return {"name": call["name"], "args": args, "id": call["id"], "type": "tool_call"}
+
+
+def _past_result(message: ToolMessage) -> ToolMessage:
+    """A past tool result, at most PAST_TOOL_RESULT_MAX_CHARS of its text."""
+    content = message.content
+    if not isinstance(content, str):
+        parts = [p if isinstance(p, str) else p.get("text", "") if p.get("type") == "text" else "[a non-text part left out]"
+                 for p in content]
+        content = "\n".join(p for p in parts if p)
+    kept = _shortened(content, constants.PAST_TOOL_RESULT_MAX_CHARS, "of this earlier result")
+    return ToolMessage(content=kept, tool_call_id=message.tool_call_id, name=message.name,
+                       status=message.status, id=message.id)
 
 
 def questions_and_answers(messages: list[AnyMessage]) -> list[AnyMessage]:
@@ -192,7 +252,7 @@ def _count_view(messages: list[AnyMessage]) -> int:
 
 
 class PastTurnTrimMiddleware(AgentMiddleware):
-    """Sends earlier turns to the model as question + final answer only."""
+    """Sends earlier turns to the model compacted (trim_past_turns)."""
 
     def wrap_model_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
         return handler(request.override(messages=trim_past_turns(request.messages)))
@@ -277,17 +337,14 @@ _CHARS_PER_TOKEN = 4  # what count_tokens_approximately assumes
 _MIN_KEPT_TOKENS = 500
 
 
-def _shortened(text: str, keep_chars: int) -> str:
+def _shortened(text: str, keep_chars: int, what: str = "here: the text is longer than the model can read at once") -> str:
     """The text with its middle left out (start and end kept), marked."""
     if len(text) <= keep_chars:
         return text
     head = keep_chars * 2 // 3
     tail = keep_chars - head
     dropped = len(text) - head - tail
-    return (
-        f"{text[:head]}\n\n[... {dropped:,} characters left out here: the text is "
-        f"longer than the model can read at once ...]\n\n{text[len(text) - tail:]}"
-    )
+    return f"{text[:head]}\n\n[... {dropped:,} characters left out {what} ...]\n\n{text[len(text) - tail:]}"
 
 
 def _text_size(message: AnyMessage) -> int:

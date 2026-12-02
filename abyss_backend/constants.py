@@ -56,9 +56,11 @@ SKILL_INSTRUCTIONS_MIN_LENGTH = 1024
 SKILL_INSTRUCTIONS_MAX_LENGTH = 32_000
 
 # Context management for the main agent (abyss_agents/history.py).
-# Earlier turns reach the model as question + final answer only (no tool calls,
-# specialist results or reasoning); the full history stays saved.
+# Earlier turns reach the model compacted: tool calls and results kept (each
+# result at most PAST_TOOL_RESULT_MAX_CHARS), artifact content and reasoning
+# left out; the full history stays saved.
 TRIM_PAST_TURNS = True
+PAST_TOOL_RESULT_MAX_CHARS = 4000
 # At the start of a turn, older messages are summarized once the history the
 # model would see passes this share of the selected model's context window
 # (750k tokens of a 1M window). The summarizer reads up to the same share of
