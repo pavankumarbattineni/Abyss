@@ -187,8 +187,27 @@ jobs:
             NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=000000000000
             NEXT_PUBLIC_FIREBASE_APP_ID=1:000000000000:web:ci
 
-      # 1) Full report (all severities) -> GitHub Security tab. Never fails.
+      # 1) Full report (all severities) -> GitHub Security tab. Never fails on
+      # findings; it can fail only on the way there -- installing Trivy or
+      # downloading its database, e.g. when a push run and a PR run of the same
+      # commit download at once. That is tried once more after a pause; a
+      # second failure fails the job.
       - name: Trivy scan (report)
+        id: trivy-report
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: abyss-${{ matrix.service }}:ci
+          format: sarif
+          output: trivy-${{ matrix.service }}.sarif
+          exit-code: "0"
+
+      - name: Wait before trying the report again
+        if: steps.trivy-report.outcome == 'failure'
+        run: sleep 30
+
+      - name: Trivy scan (report, second try)
+        if: steps.trivy-report.outcome == 'failure'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: abyss-${{ matrix.service }}:ci
