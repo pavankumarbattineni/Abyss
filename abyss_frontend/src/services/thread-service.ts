@@ -1,6 +1,7 @@
-import { api } from "@/lib/axios";
+import { api, idempotent } from "@/lib/axios";
 import type {
   ActiveStreamResponse,
+  CursorPage,
   Message,
   SendMessageRequest,
   SendMessageResponse,
@@ -11,13 +12,15 @@ import type {
 } from "@/types";
 
 class ThreadService {
-  async getThreads(agentId: string): Promise<Thread[]> {
-    const { data } = await api.get<Thread[]>(`/agents/${agentId}/threads`);
+  /** One page of the agent's threads, most recently used first (`cursor`: the previous page's next_cursor). */
+  async getThreads(agentId: string, cursor?: string): Promise<CursorPage<Thread>> {
+    const { data } = await api.get<CursorPage<Thread>>(`/agents/${agentId}/threads`, { params: { cursor } });
     return data;
   }
 
+  /** A new thread -- with its first message, the thread, message and run in one request. */
   async createThread(payload: ThreadCreateRequest): Promise<ThreadCreateResponse> {
-    const { data } = await api.post<ThreadCreateResponse>("/threads", payload);
+    const { data } = await api.post<ThreadCreateResponse>("/threads", payload, idempotent());
     return data;
   }
 
@@ -52,8 +55,9 @@ class ThreadService {
     return data;
   }
 
-  async getMessages(threadId: string): Promise<Message[]> {
-    const { data } = await api.get<Message[]>(`/threads/${threadId}/messages`);
+  /** The newest page of a thread's messages, or the page before `before` (a page's next_cursor); oldest first. */
+  async getMessages(threadId: string, before?: string): Promise<CursorPage<Message>> {
+    const { data } = await api.get<CursorPage<Message>>(`/threads/${threadId}/messages`, { params: { before } });
     return data;
   }
 }

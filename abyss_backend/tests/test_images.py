@@ -4,12 +4,13 @@ import json
 import re
 
 import httpx
+
+import utils.http_client as shared_http
 import pytest
 
 from abyss_agents import images
 from abyss_agents.images import _clean_url, parse_results, search_images
 
-_REAL_CLIENT = httpx.AsyncClient
 
 
 @pytest.fixture(autouse=True)
@@ -73,7 +74,7 @@ def test_only_wikimedia_https_hosts_pass():
 
 def _run(monkeypatch, handler, **args):
     transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(images.httpx, "AsyncClient", lambda **kw: _REAL_CLIENT(transport=transport, **kw))
+    monkeypatch.setattr(shared_http, "_client", shared_http.new_client(transport))
     args.setdefault("queries", [{"query": "mitochondrion", "sources": ["commons"]}])
     return asyncio.run(search_images.ainvoke(args))
 

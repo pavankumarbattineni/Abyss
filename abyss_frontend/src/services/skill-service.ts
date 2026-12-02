@@ -1,4 +1,4 @@
-import { api } from "@/lib/axios";
+import { api, idempotent } from "@/lib/axios";
 import type { Skill, SkillUpsertRequest } from "@/types";
 
 class SkillService {
@@ -9,7 +9,8 @@ class SkillService {
 
   /** Creates the skill, or updates it when `payload.id` is set. */
   async saveSkill(payload: SkillUpsertRequest): Promise<Skill> {
-    const { data } = await api.post<Skill>("/skills", payload);
+    // Only a create needs a key: saving an existing skill is the same however often it's sent.
+    const { data } = await api.post<Skill>("/skills", payload, payload.id ? undefined : idempotent());
     return data;
   }
 

@@ -45,8 +45,8 @@ async def list_usage_runs(
     provider: Optional[str] = Query(default=None),
     model: Optional[str] = Query(default=None),
     status: Optional[str] = Query(default=None, description="e.g. COMPLETED, FAILED, CANCELLED, RUNNING"),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=1, le=200),
+    cursor: Optional[str] = Query(default=None, max_length=200, description="A page's next_cursor, for the next (older) page."),
+    limit: int = Query(default=20, ge=1, le=200),
     is_download: bool = Query(default=False, description="If true, ignore pagination and return a CSV file of every matching row instead of JSON."),
     user_id: str = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
@@ -68,7 +68,7 @@ async def list_usage_runs(
         agent_id: Restrict to one main agent's runs.
         start_date / end_date: Inclusive date range on created_at.
         provider / model / status: Exact-match filters.
-        page / page_size: Pagination (ignored when is_download=true).
+        cursor / limit: Pagination (ignored when is_download=true).
         is_download: Return a CSV file instead of the paginated JSON list.
         user_id: JWT-authenticated user ID (injected by dependency).
         session: Async database session (injected by dependency).
@@ -97,5 +97,5 @@ async def list_usage_runs(
         session, user_id,
         agent_id=agent_id, start_date=start_date, end_date=end_date,
         provider=provider, model=model, status=status,
-        page=page, page_size=page_size,
+        cursor=cursor, limit=limit,
     )

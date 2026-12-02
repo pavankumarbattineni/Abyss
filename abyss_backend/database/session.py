@@ -17,7 +17,12 @@ PASSWORD = _db["password"]
 IP_ADDRESS = _db["ip_address"]
 PORT = _db["port"]
 DATABASE = _db["database"]
-POOL_SIZE = _db.get("pool_size", 40)
+# Connections per server process: 10 kept open, up to 10 more at a peak. A
+# request holds one only while it reads or writes (a stream gives its back
+# before streaming), and the LangGraph checkpointer has its own pool
+# (CHECKPOINTER_POOL_SIZE) -- so 10 + 10 covers a busy instance, and several
+# instances stay far below the database's connection limit.
+POOL_SIZE = _db.get("pool_size", 10)
 MAX_OVERFLOW = _db.get("max_overflow", 10)
 POOL_TIMEOUT = _db.get("pool_timeout", 30)
 POOL_RECYCLE = _db.get("pool_recycle", 1800)

@@ -1,6 +1,18 @@
 """Shared test setup."""
 import pytest
 
+from utils import circuit_breaker, rate_limit
+
+
+@pytest.fixture(autouse=True)
+def _fresh_counters():
+    """Each test starts with every host's circuit closed and no rate-limit counts."""
+    circuit_breaker.reset_all()
+    rate_limit.reset_all()
+    yield
+    circuit_breaker.reset_all()
+    rate_limit.reset_all()
+
 
 @pytest.fixture(autouse=True)
 def _no_web_image_search(monkeypatch):

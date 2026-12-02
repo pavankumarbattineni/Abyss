@@ -7,11 +7,11 @@ import { ChevronRight } from "lucide-react";
 import { format } from "date-fns";
 import { toast } from "sonner";
 import type { ColumnDef } from "@tanstack/react-table";
-import type { PaginationState } from "@tanstack/react-table";
 
+import { CursorPager } from "@/components/shared/cursor-pager";
 import { PageHeader } from "@/components/shared/page-header";
 import { Card, DataTable } from "@/components/ui";
-import { useDebounce } from "@/hooks";
+import { useCursorPages, useDebounce } from "@/hooks";
 import { usageService } from "@/services";
 import { downloadBlob } from "@/utils/download";
 import { cacheHitRate, formatRate, formatSaved } from "@/utils/cache-rate";
@@ -35,7 +35,9 @@ function toEndOfDayIso(date: string): string {
   return new Date(`${date}T23:59:59.999`).toISOString();
 }
 
-function buildQuery(filters: UsageFiltersValue): Omit<UsageRunsQuery, "page" | "page_size"> {
+const PAGE_SIZE_OPTIONS = [10, 20, 30, 50];
+
+function buildQuery(filters: UsageFiltersValue): Omit<UsageRunsQuery, "cursor" | "limit"> {
   return {
     agent_id: filters.agentId,
     status: filters.status,
@@ -177,10 +179,8 @@ const columns: ColumnDef<UsageRun>[] = [
 
 export const UsageSettingsPage = () => {
   const [filters, setFilters] = useState<UsageFiltersValue>(DEFAULT_USAGE_FILTERS);
-  const [pagination, setPagination] = useState<PaginationState>({
-    pageIndex: 0,
-    pageSize: 10,
-  });
+  const pages = useCursorPages();
+  const [pageSize, setPageSize] = useState<number>(10);
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
 
   const { data: summary, isLoading: isSummaryLoading } = useQuery<UsageSummary>({
@@ -193,8 +193,8 @@ export const UsageSettingsPage = () => {
 
   const runsQuery: UsageRunsQuery = {
     ...buildQuery({ ...filters, provider: debouncedProvider, model: debouncedModel }),
-    page: pagination.pageIndex + 1,
-    page_size: pagination.pageSize,
+    cursor: pages.cursor,
+    limit: pageSize,
   };
 
   const {
@@ -208,7 +208,7 @@ export const UsageSettingsPage = () => {
 
   const handleFiltersChange = (next: UsageFiltersValue) => {
     setFilters(next);
-    setPagination((prev) => ({ ...prev, pageIndex: 0 }));
+    pages.reset();
   };
 
   const handleDownload = async () => {
@@ -240,14 +240,26 @@ export const UsageSettingsPage = () => {
           columns={columns}
           data={runsResponse?.items ?? []}
           isLoading={isRunsLoading}
-          pagination
-          manualPagination
-          totalRows={runsResponse?.total}
-          paginationState={pagination}
-          onPaginationChange={setPagination}
           emptyMessage={isError ? "Failed to load usage runs." : "No usage runs yet."}
           renderExpanded={(run) => (Object.keys(run.parts ?? {}).length ? <RunBreakdown parts={run.parts} /> : null)}
         />
+        {runsResponse && runsResponse.total > 0 && (
+          <CursorPager
+            className="border-t border-border px-6 py-4"
+            pageIndex={pages.pageIndex}
+            pageSize={pageSize}
+            shown={runsResponse.items.length}
+            total={runsResponse.total}
+            nextCursor={runsResponse.next_cursor}
+            onNewer={pages.newer}
+            onOlder={pages.older}
+            pageSizeOptions={PAGE_SIZE_OPTIONS}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              pages.reset();
+            }}
+          />
+        )}
       </Card>
     </div>
   );

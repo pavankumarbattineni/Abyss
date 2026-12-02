@@ -8,16 +8,16 @@ import { ChatPanel } from "@/components/shared/chat-panel";
 import { handOverDraft } from "@/lib/drafts";
 import {
   COMPACT_QUERY,
-  retryUnlessThreadGone,
   useChatStream,
   useMediaQuery,
   useResizablePanel,
   useThreadGone,
+  useThreadMessages,
 } from "@/hooks";
 import { mergeMessages } from "@/lib/chat-messages";
 import { cn } from "@/lib/utils";
-import { agentService, threadService } from "@/services";
-import type { Agent, Message } from "@/types";
+import { agentService } from "@/services";
+import type { Agent } from "@/types";
 import { ThreadSidebar } from "./thread-sidebar";
 
 interface AgentChatPageProps {
@@ -31,12 +31,14 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
     queryKey: ["agent", agentId],
     queryFn: () => agentService.getAgent(agentId),
   });
-  const { data: messages, isLoading: isMessagesLoading, error: messagesError } = useQuery<Message[]>({
-    queryKey: ["thread-messages", threadId],
-    queryFn: () => threadService.getMessages(threadId as string),
-    enabled: !!threadId,
-    retry: retryUnlessThreadGone,
-  });
+  const {
+    messages,
+    isLoading: isMessagesLoading,
+    error: messagesError,
+    hasEarlier,
+    isLoadingEarlier,
+    loadEarlier,
+  } = useThreadMessages(threadId);
   // A deleted thread (another tab, a stale link): to a new chat instead of a dead page.
   useThreadGone(agentId, threadId, messagesError, () => router.replace(`/agents/${agentId}`));
   const [collapsed, setCollapsed] = useState<boolean>(false);
@@ -145,6 +147,9 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
         isLoading={isLoading}
         messages={displayMessages}
         isMessagesLoading={isMessagesLoading}
+        hasEarlier={hasEarlier}
+        isLoadingEarlier={isLoadingEarlier}
+        onLoadEarlier={loadEarlier}
         onNewThread={() => router.push(`/agents/${agentId}`)}
         onOpenThreads={isMobile ? () => setMobileThreadsOpen(true) : undefined}
         onSendMessage={sendMessage}

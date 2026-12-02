@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from constants import MAX_SKILLS_PER_USER
-from database.models import Agent, AgentSkill, Skill
+from database.models import Agent, AgentSkill, Skill, User
 from schemas.skill import SkillUpsert
 
 
@@ -67,6 +67,9 @@ class SkillService:
         if data.id:
             skill = await self._get(db, user_id, data.id)
         else:
+            # Hold the user's row while counting, so two creates at the same moment
+            # take turns instead of both passing the limit.
+            await db.execute(select(User.id).where(User.id == user_id).with_for_update())
             count = await db.scalar(select(func.count(Skill.id)).where(Skill.user_id == user_id))
             if (count or 0) >= MAX_SKILLS_PER_USER:
                 raise ValueError(

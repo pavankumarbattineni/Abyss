@@ -53,8 +53,8 @@ class UsageRunItem(BaseModel):
 class UsageRunListResponse(BaseModel):
     items: list[UsageRunItem]
     total: int
-    page: int
-    page_size: int
+    # Pass back as `cursor` for the next (older) page; null on the last page.
+    next_cursor: Optional[str] = None
 
 
 class UsageSummaryResponse(BaseModel):

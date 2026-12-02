@@ -2,15 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
 import { ChevronsLeft, Menu, MessageSquare } from "lucide-react";
 
+import { LoadMore } from "@/components/shared/load-more";
 import { ThreadTooltip } from "@/components/shared/thread-tooltip";
 import { Button, Heading, Skeleton } from "@/components/ui";
-import { useStableOrder } from "@/hooks";
+import { useStableOrder, useThreadList } from "@/hooks";
 import { cn } from "@/lib/utils";
-import { threadService } from "@/services";
-import type { Agent, Thread } from "@/types";
+import type { Agent } from "@/types";
 import { ThreadActions } from "./thread-actions";
 import { threadLabel } from "@/lib/threads";
 
@@ -39,10 +38,7 @@ export function ThreadSidebar({
 }: ThreadSidebarProps) {
   const pathname = usePathname();
 
-  const { data: threads = [], isLoading: isThreadsLoading } = useQuery<Thread[]>({
-    queryKey: ["threads", agentId],
-    queryFn: () => threadService.getThreads(agentId),
-  });
+  const { threads, isLoading: isThreadsLoading, hasMore, isLoadingMore, loadMore } = useThreadList(agentId);
   // Recent-first, but never re-sorted under the pointer (see useStableOrder).
   const { items: listedThreads, bind: holdThreadOrder } = useStableOrder(threads, (thread) => thread.id);
 
@@ -98,7 +94,8 @@ export function ThreadSidebar({
                 <Skeleton className="h-8 w-full" />
               </div>
             ) : listedThreads.length > 0 ? (
-              listedThreads.map((thread) => {
+              <>
+              {listedThreads.map((thread) => {
                 const isActive = pathname === `/agents/${agentId}/threads/${thread.id}`;
                 return (
                   <div
@@ -128,7 +125,11 @@ export function ThreadSidebar({
                     </div>
                   </div>
                 );
-              })
+              })}
+              {/* Older threads load as the list is scrolled to its end. */}
+              {hasMore && <LoadMore onLoad={loadMore} active={!isLoadingMore} />}
+              {isLoadingMore && <Skeleton className="mx-2 h-8 shrink-0" />}
+              </>
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center gap-1 px-4 text-center">
                 <p className="text-sm text-muted-foreground">No threads yet</p>

@@ -1,4 +1,6 @@
-from sqlalchemy import desc, func, select
+from sqlalchemy import func, select
+
+from utils.pagination import newest_first, older_than, split_page
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.checkpointer import delete_thread_checkpoints
@@ -56,33 +58,41 @@ class ThreadService:
             agent_id=data.agent_id,
         )
         session.add(thread)
+        # With a first message, the caller saves the thread together with it.
+        if data.message:
+            await session.flush()
+            return thread
         await session.commit()
         await session.refresh(thread)
         return thread
 
     async def get_by_agent(
-        self, session: AsyncSession, agent_id: str, user_id: str
-    ) -> list[Thread]:
-        """Return all active threads for a given agent, scoped to the requesting user.
+        self, session: AsyncSession, agent_id: str, user_id: str, cursor: str | None = None, limit: int = 30,
+    ) -> tuple[list[Thread], str | None]:
+        """One page of an agent's active threads, most recently used first (a new
+        message updates updated_at), scoped to the requesting user.
 
         Args:
             session: Active async database session.
             agent_id: The agent's string ID.
             user_id: The authenticated user's ID.
+            cursor: The previous page's next_cursor (None: the first page).
+            limit: Threads per page.
 
         Returns:
-            List of active Thread ORM instances.
+            (threads, the next page's cursor or None at the end).
         """
         result = await session.execute(
             select(Thread).where(
                 Thread.agent_id == agent_id,
                 Thread.user_id == user_id,
                 Thread.is_active == True,
+                *older_than(Thread.updated_at, Thread.id, cursor),
             )
-            # Most recently used first (a new message updates updated_at).
-            .order_by(desc(Thread.updated_at), desc(Thread.created_at))
+            .order_by(*newest_first(Thread.updated_at, Thread.id))
+            .limit(limit + 1)
         )
-        return list(result.scalars().all())
+        return split_page(result.scalars().all(), limit, lambda t: (t.updated_at, t.id))
 
     async def get_by_id(
         self, session: AsyncSession, thread_id: str, user_id: str

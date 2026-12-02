@@ -8,6 +8,7 @@ from schemas.auth import (
 from services.firebase_auth_service import authenticate_firebase_user
 from services.oauth_service import OAuthService
 from utils.auth import get_current_user
+from utils.rate_limit import SIGN_IN, per_ip
 from utils.firebase import verify_firebase_token
 from utils.jwt import create_access_token, create_refresh_token
 
@@ -15,7 +16,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 oauth_service = OAuthService()
 
 
-@router.post("/firebase", response_model=TokenPairResponse)
+@router.post("/firebase", response_model=TokenPairResponse, dependencies=[Depends(per_ip(SIGN_IN))])
 async def exchange_firebase_token(
     request: FirebaseTokenRequest,
     session: AsyncSession = Depends(get_async_session),
@@ -97,7 +98,7 @@ async def update_setting(
     return await oauth_service.update_settings(session, user_id, request)
 
 
-@router.post("/refresh", response_model=TokenPairResponse)
+@router.post("/refresh", response_model=TokenPairResponse, dependencies=[Depends(per_ip(SIGN_IN))])
 async def refresh(
     request: RefreshRequest,
     session: AsyncSession = Depends(get_async_session),

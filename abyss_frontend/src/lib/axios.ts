@@ -15,6 +15,13 @@ export interface ApiError {
 
 export const API_BASE_URL = `${process.env.NEXT_PUBLIC_API_URL}/api/v1`;
 
+/** Request config for a create: a new Idempotency-Key, which a retry of this
+ * same request (e.g. after refreshing the session) sends again -- so the
+ * server answers it with the first result instead of creating a second one. */
+export function idempotent(): { headers: Record<string, string> } {
+  return { headers: { "Idempotency-Key": crypto.randomUUID() } };
+}
+
 export const api = axios.create({
   baseURL: API_BASE_URL,
   headers: {

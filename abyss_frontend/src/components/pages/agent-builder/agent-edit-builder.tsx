@@ -10,11 +10,11 @@ import { z } from "zod";
 import { ChatPanel } from "@/components/shared/chat-panel";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { Button } from "@/components/ui";
-import { retryUnlessThreadGone, useChatStream, useThreadGone } from "@/hooks";
+import { useChatStream, useThreadGone, useThreadMessages } from "@/hooks";
 import { mergeMessages } from "@/lib/chat-messages";
 import { getApiErrorMessage, nameConflictFrom, type NameConflict } from "@/lib/utils";
-import { agentService, threadService } from "@/services";
-import type { Agent, AgentSkillRef, AgentToolRef, Message, SubAgent, Tool } from "@/types";
+import { agentService } from "@/services";
+import type { Agent, AgentSkillRef, AgentToolRef, SubAgent, Tool } from "@/types";
 import { AGENT_TEXT_LIMITS } from "@/lib/agent-limits";
 import { BuilderWorkbench, type BuilderSkills } from "./builder-workbench";
 import { ChatThreadPopover } from "./chat-thread-popover";
@@ -74,15 +74,13 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
   });
 
   const {
-    data: chatHistory,
+    messages: chatHistory,
     isLoading: isChatHistoryLoading,
     error: chatHistoryError,
-  } = useQuery<Message[]>({
-    queryKey: ["thread-messages", chatThreadId],
-    queryFn: () => threadService.getMessages(chatThreadId as string),
-    enabled: !!chatThreadId,
-    retry: retryUnlessThreadGone,
-  });
+    hasEarlier: hasEarlierChat,
+    isLoadingEarlier: isLoadingEarlierChat,
+    loadEarlier: loadEarlierChat,
+  } = useThreadMessages(chatThreadId);
   // The test chat's thread deleted meanwhile: back to a new conversation.
   useThreadGone(agentId, chatThreadId, chatHistoryError, () => setChatThreadId(undefined));
 
@@ -374,7 +372,14 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
           onDelete: handleDeleteSubAgentClick,
         }}
         skills={skillsData}
-        chatHeader={<ChatThreadPopover agentId={agentId} activeThreadId={chatThreadId} onSelectThread={setChatThreadId} />}
+        chatHeader={
+          <ChatThreadPopover
+            agentId={agentId}
+            activeThreadId={chatThreadId}
+            onSelectThread={setChatThreadId}
+            onNewThread={() => setChatThreadId(undefined)}
+          />
+        }
         chat={
           <ChatPanel
             agent={displayAgent}
@@ -382,6 +387,9 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
             showHeader={false}
             messages={displayChatMessages}
             isMessagesLoading={isChatHistoryLoading}
+            hasEarlier={hasEarlierChat}
+            isLoadingEarlier={isLoadingEarlierChat}
+            onLoadEarlier={loadEarlierChat}
             onSendMessage={sendChatMessage}
             onCancelStream={cancelChatStream}
             isSending={isChatSending}

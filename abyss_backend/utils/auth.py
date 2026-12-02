@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from constants import API_KEY_PREFIX
 from database.models import ApiKey, User, utcnow
 from database.session import get_async_session
+from utils.rate_limit import API_KEY, enforce
 from utils.jwt import ACCESS, decode_token
 
 _bearer_optional = HTTPBearer(auto_error=False)
@@ -45,6 +46,8 @@ async def _resolve_api_key(token: str, session: AsyncSession) -> str:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or revoked API key",
         )
+    # The public API: every request made with a key counts toward its limit.
+    enforce(API_KEY, record.id)
     return record.user_id
 
 

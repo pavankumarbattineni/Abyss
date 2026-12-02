@@ -4,6 +4,8 @@ import asyncio
 import json
 
 import httpx
+
+import utils.http_client as shared_http
 import pytest
 
 from abyss_agents import image_sites, image_sources, images, web_images
@@ -12,7 +14,6 @@ from abyss_agents.image_sources.mediawiki import parse_files
 from abyss_agents.images import search_images
 from abyss_agents.web_images import image_token_targets, sign_image_url, verify_image_token
 
-_REAL_CLIENT = httpx.AsyncClient
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +93,7 @@ def _route(monkeypatch, by_host, brave_key=None):
         return httpx.Response(200, json=answer)
 
     transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(images.httpx, "AsyncClient", lambda **kw: _REAL_CLIENT(transport=transport, **kw))
+    monkeypatch.setattr(shared_http, "_client", shared_http.new_client(transport))
     monkeypatch.setattr(web_images, "brave_api_key", lambda: brave_key)
     return seen
 
@@ -197,7 +198,7 @@ def test_the_proxy_serves_the_fallback_copy_when_the_site_refuses(monkeypatch):
         return httpx.Response(200, headers={"content-type": "image/jpeg"}, content=b"\xff\xd8copy")
 
     transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(image_proxy.httpx, "AsyncClient", lambda **kw: _REAL_CLIENT(transport=transport, **kw))
+    monkeypatch.setattr(shared_http, "_client", shared_http.new_client(transport))
 
     async def public(_url):
         return True

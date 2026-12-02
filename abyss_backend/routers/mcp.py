@@ -10,6 +10,7 @@ from schemas.mcp import (
 )
 from services.mcp_service import MCPService
 from utils.auth import get_current_user, get_current_user_flexible
+from utils.idempotency import idempotency_key, run_once
 
 router = APIRouter(tags=["mcp"])
 mcp_service = MCPService()
@@ -20,6 +21,7 @@ async def create_mcp_connection(
     request: MCPConnectionCreate,
     user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_async_session),
+    key: str | None = Depends(idempotency_key),
 ):
     """Register an MCP server connection for the authenticated user.
 
@@ -39,10 +41,14 @@ async def create_mcp_connection(
     Raises:
         HTTPException 422: Duplicate URL, unreachable server, or invalid API key.
     """
-    conn, tool_count = await mcp_service.create_mcp_connection(db, user_id, request)
-    resp = MCPConnectionResponse.model_validate(conn)
-    resp.tools_count = tool_count
-    return resp
+    async def create() -> MCPConnectionResponse:
+        conn, tool_count = await mcp_service.create_mcp_connection(db, user_id, request)
+        resp = MCPConnectionResponse.model_validate(conn)
+        resp.tools_count = tool_count
+        return resp
+
+    # A retried create (same Idempotency-Key) returns the same connection.
+    return await run_once(db, user_id, key, "mcp_connections.create", create, status.HTTP_201_CREATED)
 
 
 @router.get("/mcp-connections", response_model=list[MCPConnectionResponse])

@@ -1,21 +1,36 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.session import get_async_session
 from schemas.message import MessageCreate, MessageResponse
+from schemas.pagination import CursorPage
 from schemas.stream import ActiveStreamResponse, StreamStartResponse
 from schemas.thread import ThreadCreate, ThreadCreateResponse, ThreadResponse, ThreadUpdate
 from services.chat_service import ChatService
 from services.thread_service import ThreadService
 from utils.auth import get_current_user, get_current_user_flexible
+from utils.idempotency import idempotency_key, run_once
+from utils.rate_limit import CHAT, enforce, per_user
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/threads", tags=["threads"])
 thread_service = ThreadService()
 chat_service = ChatService()
+
+
+def _message_text(message: str) -> str:
+    """The message as sent, without surrounding whitespace; empty is refused."""
+    if not message.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="message cannot be empty",
+        )
+    return message.strip()
 
 
 # Thread CRUD
@@ -25,22 +40,39 @@ async def create_thread(
     request: ThreadCreate,
     user_id: str = Depends(get_current_user_flexible),
     session: AsyncSession = Depends(get_async_session),
+    key: str | None = Depends(idempotency_key),
 ):
-    """Create a new conversation thread.
+    """Create a new conversation thread, optionally with its first message.
+
+    With ``message``, the thread, the message and its run are saved in one
+    transaction (a failed send leaves no empty thread) and the run starts
+    like POST /threads/{thread_id}/messages.
 
     Args:
-        request: Thread creation payload with agent_id.
+        request: agent_id, and optionally the first message and its client_id.
         user_id: The authenticated user's ID.
         session: Async database session.
 
     Returns:
-        ThreadCreateResponse with the new thread's ID.
+        ThreadCreateResponse with the new thread's ID (and the first message's run).
 
     Raises:
-        HTTPException: 422 if the agent is not found or not owned by the user.
+        HTTPException: 422 if the agent is not found or not owned by the user,
+            or the message is empty.
     """
-    thread = await thread_service.create(session, user_id, request)
-    return ThreadCreateResponse(thread_id=thread.id)
+    message = _message_text(request.message) if request.message is not None else None
+    if message is not None:
+        enforce(CHAT, user_id)  # a new chat with its first message is a send
+
+    async def create() -> ThreadCreateResponse:
+        thread = await thread_service.create(session, user_id, request)
+        if message is None:
+            return ThreadCreateResponse(thread_id=thread.id)
+        stream = await chat_service.send_message(session, thread.id, user_id, message, request.client_id)
+        return ThreadCreateResponse(thread_id=thread.id, stream=stream)
+
+    # A retried new chat (same Idempotency-Key) returns the same thread and run.
+    return await run_once(session, user_id, key, "threads.create", create, status.HTTP_201_CREATED)
 
 
 @router.get("/{thread_id}", response_model=ThreadResponse)
@@ -119,6 +151,7 @@ async def delete_thread(
     "/{thread_id}/messages",
     response_model=StreamStartResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(per_user(CHAT))],
 )
 async def send_message(
     thread_id: str,
@@ -144,34 +177,36 @@ async def send_message(
         HTTPException: 422 if the message is empty or the agent is unavailable;
             404 if the thread doesn't exist (e.g. deleted while open).
     """
-    if not request.message.strip():
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="message cannot be empty",
-        )
-    return await chat_service.send_message(session, thread_id, user_id, request.message.strip())
+    return await chat_service.send_message(
+        session, thread_id, user_id, _message_text(request.message), request.client_id,
+    )
 
 
-@router.get("/{thread_id}/messages", response_model=list[MessageResponse])
+@router.get("/{thread_id}/messages", response_model=CursorPage[MessageResponse])
 async def get_messages(
     thread_id: str,
+    before: Optional[str] = Query(None, max_length=200),
+    limit: int = Query(20, ge=1, le=100),
     user_id: str = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    """Retrieve all messages in a thread ordered by creation time.
+    """One page of a thread's messages: the newest ``limit``, or those before
+    ``before`` (a page's next_cursor), oldest first within the page.
 
     Args:
         thread_id: The thread to query.
+        before: The page after which older messages are wanted (its next_cursor).
+        limit: Messages per page.
         user_id: The authenticated user's ID.
         session: Async database session.
 
     Returns:
-        List of MessageResponse objects.
+        CursorPage of MessageResponse objects; next_cursor is null at the start of the thread.
 
     Raises:
         HTTPException: 422 if thread not found or not owned by user.
     """
-    return await chat_service.get_messages(session, thread_id, user_id)
+    return await chat_service.get_messages(session, thread_id, user_id, before, limit)
 
 
 @router.get("/{thread_id}/active-stream", response_model=ActiveStreamResponse)

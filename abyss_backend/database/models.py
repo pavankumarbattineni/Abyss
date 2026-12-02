@@ -6,7 +6,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database.session import Base
 from constants import (
     ARTIFACT_TITLE_MAX_LENGTH, MCP_CONNECTION_STATUS_CONNECTED, MCP_DEFAULT_TRANSPORT, SKILL_NAME_MAX_LENGTH,
-    STREAM_STATUS_PENDING,
+    STREAM_STATUS_AWAITING_APPROVAL, STREAM_STATUS_PENDING, STREAM_STATUS_RUNNING,
 )
 
 def utcnow() -> datetime:
@@ -215,6 +215,11 @@ class Skill(BasicModel):
 # One name per user, ignoring case (the agent loads a skill by name). Leading
 # with user_id, it also serves "this user's skills" lookups.
 Index("uq_skills_user_name", Skill.user_id, func.lower(Skill.name), unique=True)
+# An active main agent's name is unique per user, ignoring case.
+Index(
+    "uq_agents_user_name", Agent.user_id, func.lower(Agent.name), unique=True,
+    postgresql_where=text("parent_id IS NULL AND is_active"),
+)
 
 
 class AgentSkill(BasicModel):
@@ -243,6 +248,9 @@ class Thread(BasicModel):
     )
     title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
+    # An agent's thread list, most recently used first.
+    __table_args__ = (Index("ix_threads_agent_user_updated", "agent_id", "user_id", text("updated_at DESC"), text("id DESC")),)
+
 
 class Message(BasicModel):
     __tablename__ = "messages"
@@ -253,6 +261,15 @@ class Message(BasicModel):
     role: Mapped[str] = mapped_column(String(10), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     is_partial: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # The id the browser gave a message it sent: a resend with the same id
+    # returns the first run instead of starting another (chat_service.send_message).
+    client_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+    __table_args__ = (
+        Index("ix_messages_thread_created", "thread_id", "created_at", "id"),
+        Index("uq_messages_thread_client", "thread_id", "client_id", unique=True,
+              postgresql_where=text("client_id IS NOT NULL")),
+    )
 
 
 class StreamRecord(BasicModel):
@@ -296,6 +313,19 @@ class StreamRecord(BasicModel):
     llm_source: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # 'default' | 'byok'
     llm_provider: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     llm_model: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+
+    __table_args__ = (
+        Index("ix_stream_records_thread_created", "thread_id", text("created_at DESC")),
+        Index("ix_stream_records_user_message_id", "user_message_id"),
+        Index("ix_stream_records_assistant_message_id", "assistant_message_id"),
+        # One active run per thread: two sends at the same moment can't both start one.
+        Index(
+            "uq_stream_records_thread_active", "thread_id", unique=True,
+            postgresql_where=text(
+                f"status IN ('{STREAM_STATUS_PENDING}', '{STREAM_STATUS_RUNNING}', '{STREAM_STATUS_AWAITING_APPROVAL}')"
+            ),
+        ),
+    )
 
 
 class ApiKey(BasicModel):
@@ -393,6 +423,9 @@ class TraceSpan(Base):
     outputs_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     meta: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
+    # The Tracing page's per-model stats read only LLM spans.
+    __table_args__ = (Index("ix_trace_spans_llm", "trace_id", postgresql_where=text("run_type = 'llm'")),)
+
 
 class Artifact(BasicModel):
     """A page, React component or document the agent wrote (abyss_agents/artifacts.py):
@@ -436,7 +469,28 @@ class ArtifactVersion(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
-    __table_args__ = (UniqueConstraint("artifact_id", "version", name="uq_artifact_versions_artifact_version"),)
+    __table_args__ = (
+        UniqueConstraint("artifact_id", "version", name="uq_artifact_versions_artifact_version"),
+        Index("ix_artifact_versions_stream_id", "stream_id"),
+    )
+
+
+class IdempotencyKey(Base):
+    """What a create request answered, by the Idempotency-Key the browser sent
+    with it (utils/idempotency.py): a retry gets the same answer instead of
+    creating a second one. A row without a response is a request in progress."""
+
+    __tablename__ = "idempotency_keys"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    key: Mapped[str] = mapped_column(String(100), nullable=False)
+    scope: Mapped[str] = mapped_column(String(100), nullable=False)
+    status_code: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    response: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    __table_args__ = (UniqueConstraint("user_id", "key", name="uq_idempotency_keys_user_key"),)
 
 
 class ImageSite(Base):

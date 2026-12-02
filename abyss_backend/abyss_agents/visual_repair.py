@@ -43,6 +43,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from pydantic import Field, create_model
 
 from abyss_agents import images
+from utils.http_client import http_client
 from abyss_agents.middleware import in_open_code_block
 from abyss_agents.visual_check import (
     INTERACTIVE_LANGUAGE,
@@ -164,13 +165,12 @@ async def _missing(srcs: list[str]) -> set[str]:
 
     async def gone(client: httpx.AsyncClient, src: str) -> bool:
         try:
-            response = await client.head(src)
+            response = await client.head(src, timeout=5.0)
             return is_unusable(response.status_code, response.headers.get("content-type", ""))
         except httpx.HTTPError:
             return False
 
-    async with httpx.AsyncClient(timeout=5.0, follow_redirects=True, headers={"User-Agent": images.USER_AGENT}) as client:
-        results = await asyncio.gather(*(gone(client, s) for s in srcs))
+    results = await asyncio.gather(*(gone(http_client(), s) for s in srcs))
     return {s for s, is_gone in zip(srcs, results) if is_gone}
 
 

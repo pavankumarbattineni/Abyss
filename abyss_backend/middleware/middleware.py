@@ -31,6 +31,6 @@ def setup_middleware(app: FastAPI):
         allow_origins=ALLOWED_ORIGINS,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-Api-Key", "Last-Event-ID", "Accept"],
-        expose_headers=["Content-Disposition"],
+        allow_headers=["Authorization", "Content-Type", "X-Api-Key", "Last-Event-ID", "Accept", "Idempotency-Key"],
+        expose_headers=["Content-Disposition", "Retry-After"],
     )

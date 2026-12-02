@@ -12,7 +12,7 @@ class UsageService {
     return data;
   }
 
-  async downloadRuns(query: Omit<UsageRunsQuery, "page" | "page_size">): Promise<Blob> {
+  async downloadRuns(query: Omit<UsageRunsQuery, "cursor" | "limit">): Promise<Blob> {
     const { data } = await api.get<Blob>("/usage/runs", {
       params: { ...query, is_download: true },
       responseType: "blob",
