@@ -12,7 +12,7 @@ import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { Button } from "@/components/ui";
 import { retryUnlessThreadGone, useChatStream, useThreadGone } from "@/hooks";
 import { mergeMessages } from "@/lib/chat-messages";
-import { getApiErrorMessage } from "@/lib/utils";
+import { getApiErrorMessage, nameConflictFrom, type NameConflict } from "@/lib/utils";
 import { agentService, threadService } from "@/services";
 import type { Agent, AgentSkillRef, AgentToolRef, Message, SubAgent, Tool } from "@/types";
 import { AGENT_TEXT_LIMITS } from "@/lib/agent-limits";
@@ -45,6 +45,9 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
   const [subAgentDrawerOpen, setSubAgentDrawerOpen] = useState<boolean>(false);
   const [editingSubAgent, setEditingSubAgent] = useState<SubAgent | null>(null);
   const [deletingSubAgent, setDeletingSubAgent] = useState<SubAgent | null>(null);
+  // A name the API refused as taken (409): shown under that name's field.
+  const [agentNameConflict, setAgentNameConflict] = useState<NameConflict | null>(null);
+  const [subAgentNameConflict, setSubAgentNameConflict] = useState<NameConflict | null>(null);
 
   const [subAgents, setSubAgents] = useState<SubAgent[]>([]);
   const [selectedTools, setSelectedTools] = useState<AgentToolRef[]>([]);
@@ -160,8 +163,11 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
       setSelectedTools(updatedAgent.tools);
       toast.success("Changes saved");
     },
-    onError: () => {
-      toast.error("Failed to save changes. Please try again.");
+    onError: (error) => {
+      const conflict = nameConflictFrom(error, values.name);
+      if (!conflict) return void toast.error(getApiErrorMessage(error, "Failed to save changes. Please try again."));
+      setAgentNameConflict(conflict);
+      document.getElementById("agent-name")?.focus();
     },
   });
 
@@ -287,8 +293,10 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
       toast.success("Sub-agent added");
       setSubAgentDrawerOpen(false);
     },
-    onError: (error) => {
-      toast.error(getApiErrorMessage(error, "Failed to add sub-agent. Please try again."));
+    onError: (error, payload) => {
+      const conflict = nameConflictFrom(error, payload.name);
+      if (conflict) setSubAgentNameConflict(conflict);
+      else toast.error(getApiErrorMessage(error, "Failed to add sub-agent. Please try again."));
     },
   });
 
@@ -315,8 +323,10 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
       toast.success("Sub-agent updated");
       setSubAgentDrawerOpen(false);
     },
-    onError: (error) => {
-      toast.error(getApiErrorMessage(error, "Failed to update sub-agent. Please try again."));
+    onError: (error, { values: payload }) => {
+      const conflict = nameConflictFrom(error, payload.name);
+      if (conflict) setSubAgentNameConflict(conflict);
+      else toast.error(getApiErrorMessage(error, "Failed to update sub-agent. Please try again."));
     },
   });
 
@@ -354,6 +364,7 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
           onNameChange: (value) => form.setValue("name", value, { shouldValidate: true }),
           onDescriptionChange: (value) => form.setValue("description", value, { shouldValidate: true }),
           onInstructionsChange: (value) => form.setValue("system_prompt", value, { shouldValidate: true }),
+          nameConflict: agentNameConflict,
         }}
         tools={{ selected: selectedTools, onToggle: handleToggleTool, onRemove: handleRemoveTool }}
         subAgents={{
@@ -394,6 +405,7 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
         onSubmit={handleSubmitSubAgent}
         isSubmitting={isAddingSubAgent || isUpdatingSubAgent}
         takenNames={subAgents.filter((item) => item.id !== editingSubAgent?.id).map((item) => item.name)}
+        nameConflict={subAgentNameConflict}
       />
 
       <ConfirmDialog

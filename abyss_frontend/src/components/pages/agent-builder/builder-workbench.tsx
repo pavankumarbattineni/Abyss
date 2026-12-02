@@ -7,11 +7,11 @@ import { ArrowLeft, Bot, Library, MessageSquare, Pencil, Plug, Plus, Trash2, Wre
 import { AddServerDialog } from "@/components/pages/mcp/add-server-dialog";
 import { SkillDrawer, useSkills } from "@/components/pages/skills";
 import { CharacterCount } from "@/components/shared/character-count";
-import { Button, Input, Label, Skeleton, Textarea, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui";
+import { Button, FormError, Input, Label, Skeleton, Textarea, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui";
 import { COMPACT_QUERY, useMediaQuery, useResizablePanel } from "@/hooks";
 import { AGENT_TEXT_LIMITS, MAX_SUB_AGENTS } from "@/lib/agent-limits";
 import { SKILL_LIMITS } from "@/lib/skill-limits";
-import { cn } from "@/lib/utils";
+import { cn, type NameConflict } from "@/lib/utils";
 import type { AgentSkillRef, AgentToolRef, Skill, SubAgent, Tool } from "@/types";
 import { SkillsPickerPopover } from "./skills-picker-popover";
 import { ToolboxToolsPopover } from "./toolbox-tools-popover";
@@ -43,6 +43,8 @@ interface BuilderWorkbenchProps {
     onNameChange: (value: string) => void;
     onDescriptionChange: (value: string) => void;
     onInstructionsChange: (value: string) => void;
+    /** The API refused this name as taken: shown under the field until the name changes. */
+    nameConflict?: NameConflict | null;
   };
   tools: { selected: AgentToolRef[]; onToggle: (tool: Tool) => void; onRemove: (id: string) => void };
   subAgents: { items: SubAgent[]; onAdd: () => void; onEdit: (subAgent: SubAgent) => void; onDelete: (id: string) => void };
@@ -261,7 +263,9 @@ function IdentitySection({
   onNameChange,
   onDescriptionChange,
   onInstructionsChange,
+  nameConflict,
 }: BuilderWorkbenchProps["identity"]) {
+  const nameError = nameConflict && nameConflict.name === name ? nameConflict.message : undefined;
   return (
     <Section id="builder-identity" title="Agent" description="Who it is and how it should work.">
       <div className="flex flex-col gap-4">
@@ -274,8 +278,10 @@ function IdentitySection({
             value={name}
             onChange={(event) => onNameChange(event.target.value)}
             placeholder="Untitled Agent"
+            aria-invalid={!!nameError}
             aria-describedby="agent-name-count"
           />
+          <FormError message={nameError} />
           <CharacterCount id="agent-name-count" value={name} max={AGENT_TEXT_LIMITS.name} />
         </div>
         <div className="flex flex-col gap-1.5">

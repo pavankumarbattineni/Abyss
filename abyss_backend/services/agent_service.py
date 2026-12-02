@@ -12,6 +12,7 @@ from schemas.agent import (
     AgentCreate, AgentResponse, AgentSkillInfo, AgentToolInfo, AgentUpdate, SubAgentCreate, SubAgentInfo,
 )
 from services.skill_service import SkillService, link_skills
+from utils.errors import ConflictError
 
 logger = logging.getLogger(__name__)
 _skill_service = SkillService()
@@ -160,7 +161,7 @@ def ensure_unique_sub_agent_names(names: list[str]) -> None:
     for name in names:
         key = to_tool_name(name)
         if key in seen:
-            raise ValueError(
+            raise ConflictError(
                 f'A sub-agent named "{seen[key]}" already exists under this agent. '
                 "Sub-agent names must differ by more than case, spaces or symbols."
             )
@@ -285,7 +286,7 @@ class AgentService:
             )
         )
         if existing.scalar_one_or_none():
-            raise ValueError(f"An agent named '{data.name}' already exists")
+            raise ConflictError(f"An agent named '{data.name}' already exists")
 
         ensure_unique_sub_agent_names([s.name for s in data.sub_agents])
 
@@ -514,7 +515,7 @@ class AgentService:
                     )
                 )
                 if conflict.scalar_one_or_none():
-                    raise ValueError(f"An agent named '{data.name}' already exists")
+                    raise ConflictError(f"An agent named '{data.name}' already exists")
             agent.name = data.name
 
         if data.description is not None:

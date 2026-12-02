@@ -10,7 +10,7 @@ import { z } from "zod";
 
 import { ChatPanel } from "@/components/shared/chat-panel";
 import { Button } from "@/components/ui";
-import { getApiErrorMessage } from "@/lib/utils";
+import { getApiErrorMessage, nameConflictFrom, type NameConflict } from "@/lib/utils";
 import { agentService } from "@/services";
 import type { Agent, AgentSkillRef, AgentToolRef, Skill, SubAgent, Tool } from "@/types";
 import { AGENT_TEXT_LIMITS } from "@/lib/agent-limits";
@@ -38,6 +38,8 @@ export const AgentCreatePage = () => {
   const [selectedTools, setSelectedTools] = useState<AgentToolRef[]>([]);
   // The agent doesn't exist yet, so its skills are kept here and saved with it.
   const [selectedSkills, setSelectedSkills] = useState<AgentSkillRef[]>([]);
+  // The API refused the agent's name as taken (409): shown under the Name field.
+  const [nameConflict, setNameConflict] = useState<NameConflict | null>(null);
 
   const form = useForm<CreateAgentValues>({
     resolver: zodResolver(createAgentSchema),
@@ -102,7 +104,10 @@ export const AgentCreatePage = () => {
       router.push(`/agents/${createdAgent.id}/builder`);
     },
     onError: (error) => {
-      toast.error(getApiErrorMessage(error, "Failed to create agent. Please try again."));
+      const conflict = nameConflictFrom(error, values.name);
+      if (!conflict) return void toast.error(getApiErrorMessage(error, "Failed to create agent. Please try again."));
+      setNameConflict(conflict);
+      document.getElementById("agent-name")?.focus();
     },
   });
 
@@ -187,6 +192,7 @@ export const AgentCreatePage = () => {
           onNameChange: (value) => form.setValue("name", value, { shouldValidate: true }),
           onDescriptionChange: (value) => form.setValue("description", value, { shouldValidate: true }),
           onInstructionsChange: (value) => form.setValue("system_prompt", value, { shouldValidate: true }),
+          nameConflict,
         }}
         tools={{ selected: selectedTools, onToggle: handleToggleTool, onRemove: handleRemoveTool }}
         subAgents={{

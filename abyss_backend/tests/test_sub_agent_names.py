@@ -3,6 +3,7 @@
 import pytest
 
 from services.agent_service import ensure_unique_sub_agent_names
+from utils.errors import ConflictError
 
 
 def test_different_names_pass():
@@ -12,5 +13,5 @@ def test_different_names_pass():
 
 @pytest.mark.parametrize("names", [["Researcher", "Researcher"], ["Web Agent", "web-agent"], ["Copy Writer", "copy_writer!"]])
 def test_names_that_map_to_the_same_tool_are_refused(names):
-    with pytest.raises(ValueError, match=f'A sub-agent named "{names[0]}" already exists'):
+    with pytest.raises(ConflictError, match=f'A sub-agent named "{names[0]}" already exists'):
         ensure_unique_sub_agent_names(names)

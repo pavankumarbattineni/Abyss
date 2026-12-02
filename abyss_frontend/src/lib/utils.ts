@@ -8,6 +8,17 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
+/** A name the API refused as taken (409), with the name that was sent: its field shows the message until the name changes. */
+export interface NameConflict {
+  name: string;
+  message: string;
+}
+
+export function nameConflictFrom(error: unknown, name: string): NameConflict | null {
+  if (!(error instanceof AxiosError) || error.response?.status !== 409) return null;
+  return { name, message: getApiErrorMessage(error, "This name is already taken.") };
+}
+
 export function getApiErrorMessage(error: unknown, fallback: string): string {
   if (!(error instanceof AxiosError)) return fallback
 

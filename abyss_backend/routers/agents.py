@@ -39,7 +39,8 @@ async def create_agent(
         The created AgentResponse with nested sub-agent data.
 
     Raises:
-        HTTPException 400: If a service-level constraint is violated.
+        HTTPException 409: If the name, or a sub-agent's name, is already taken.
+        HTTPException 422: If another constraint is violated.
     """
     return await agent_service.create(session, user_id, request)
 
@@ -110,6 +111,7 @@ async def update_agent(
         The updated AgentResponse with nested sub-agent data.
 
     Raises:
+        HTTPException 409: If the new name, or a sub-agent's new name, is already taken.
         HTTPException 422: If not found or not owned by the user.
     """
     return await agent_service.update(session, agent_id, user_id, request)
@@ -162,7 +164,8 @@ async def add_sub_agent(
         The updated parent AgentResponse including the newly added sub-agent.
 
     Raises:
-        HTTPException 422: If the parent is not found, or a name collision exists.
+        HTTPException 409: If another sub-agent of this agent has the same name.
+        HTTPException 422: If the parent is not found, or it already has the most sub-agents.
     """
     return await agent_service.add_sub_agent(session, agent_id, user_id, request)
 

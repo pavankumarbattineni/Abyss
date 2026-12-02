@@ -11,7 +11,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette import status
 
 from schemas.oauth import ErrorResponse
-from utils.errors import NotFoundError
+from utils.errors import ConflictError, NotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +23,8 @@ class GlobalErrorHandlerMiddleware(BaseHTTPMiddleware):
     All branches return a JSONResponse directly — never re-raise — because
     BaseHTTPMiddleware converts any exception raised from dispatch() into a 500.
     HTTPExceptions are returned with their original status code and detail.
-    NotFoundErrors (utils/errors.py) are returned as 404, other ValueErrors as
-    422, with the error message.
+    NotFoundErrors (utils/errors.py) are returned as 404, ConflictErrors as 409,
+    other ValueErrors as 422, with the error message.
     All other exceptions are logged with full tracebacks and returned as 500.
     """
 
@@ -55,29 +55,18 @@ class GlobalErrorHandlerMiddleware(BaseHTTPMiddleware):
                 content=error_response.model_dump()
             )
 
-        except NotFoundError as e:
-            # A missing (e.g. deleted) resource: 404, so clients can tell it apart.
-            error_response = ErrorResponse(
-                status_code=status.HTTP_404_NOT_FOUND,
-                status="NotFound",
-                message=str(e)
-            )
-            return JSONResponse(
-                status_code=status.HTTP_404_NOT_FOUND,
-                content=error_response.model_dump()
-            )
-
         except ValueError as e:
             # Same reason: return JSONResponse instead of raising HTTPException.
-            error_response = ErrorResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                status="UnprocessableContent",
-                message=str(e)
-            )
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                content=error_response.model_dump()
-            )
+            # A missing (e.g. deleted) resource is a 404 and a taken name a 409,
+            # so clients can tell them apart without reading the message.
+            if isinstance(e, NotFoundError):
+                code, name = status.HTTP_404_NOT_FOUND, "NotFound"
+            elif isinstance(e, ConflictError):
+                code, name = status.HTTP_409_CONFLICT, "Conflict"
+            else:
+                code, name = status.HTTP_422_UNPROCESSABLE_CONTENT, "UnprocessableContent"
+            error_response = ErrorResponse(status_code=code, status=name, message=str(e))
+            return JSONResponse(status_code=code, content=error_response.model_dump())
 
         except Exception as e:
             # Log full exception traceback with request details
