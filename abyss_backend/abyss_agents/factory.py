@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from abyss_agents.middleware import (
     ActOrAnswerGuard,
+    AnswerOnLastCall,
     ContinueCutOffAnswer,
     RestartFailedReply,
     StopOnRefusal,
@@ -53,7 +54,7 @@ from constants import (
     LLM_CALL_RETRY_BACKOFF_SECONDS,
     MAX_AGENT_ITERATIONS,
     MAX_PARALLEL_TASKS,
-    SUB_AGENT_RECURSION_LIMIT,
+    SUB_AGENT_MAX_MODEL_CALLS,
 )
 from database.models import Agent, User
 from database.session import async_session_maker
@@ -64,11 +65,6 @@ logger = logging.getLogger(__name__)
 # Label of the top-level agent in the event stream (`lc_agent_name`) and in
 # persisted reasoning steps. Sub-agents are labelled by their tool name.
 PARENT_AGENT_NAME = "agent"
-
-# One model call = one loop iteration; the sub-agent bound mirrors the old
-# recursion limit (each iteration is a model step + a tools step).
-_SUB_AGENT_MODEL_CALL_LIMIT = SUB_AGENT_RECURSION_LIMIT // 2
-
 
 @dataclass(frozen=True)
 class BuiltAgent:
@@ -209,7 +205,8 @@ async def build_agent(
                 ContinueCutOffAnswer(constants.MAX_ANSWER_CONTINUATIONS),
                 RestartFailedReply(fallback=fallback),
                 StopOnRefusal(),
-                ModelCallLimitMiddleware(run_limit=_SUB_AGENT_MODEL_CALL_LIMIT),
+                ModelCallLimitMiddleware(run_limit=SUB_AGENT_MAX_MODEL_CALLS),
+                AnswerOnLastCall(SUB_AGENT_MAX_MODEL_CALLS),
                 CurrentTimeMiddleware(now),
                 ContextBudgetMiddleware(specialist_llm),
                 OpenAICacheKeyMiddleware(cache_key(sub.id)),
@@ -242,7 +239,9 @@ async def build_agent(
         RestartFailedReply(visible=True, fallback=fallback),
         # A reply stopped for safety reasons ends with a notice, never retried or continued.
         StopOnRefusal(),
+        # The run's length cap; its last call answers instead of calling tools.
         ModelCallLimitMiddleware(run_limit=MAX_AGENT_ITERATIONS),
+        AnswerOnLastCall(MAX_AGENT_ITERATIONS),
         # History: summarize at turn start (sized to the selected model), then
         # send earlier turns as question + answer only (abyss_agents/history.py).
         TurnStartSummarization(llm, summarizer=background_llm),

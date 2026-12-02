@@ -266,7 +266,7 @@ def test_the_prompt_says_when_to_use_artifacts_and_lists_this_threads():
     # a change is an edit that needs no guide.
     assert 'get_visual_format("artifact")' in prompt and "one edit_artifact call" in prompt
     guide = spec_for("artifact")
-    assert "Before saving, check it" in guide and "edit_artifact" in guide
+    assert "Check it as you write it" in guide and "Don't read it back" in guide and "edit_artifact" in guide
     assert spec_for("live-preview") in guide  # the rules pages run under come with it
     assert prompt.endswith(note)  # last: it changes when an artifact is written
     assert "Artifacts in this conversation" not in build_parent_prompt("Role.", [])

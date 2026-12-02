@@ -19,7 +19,6 @@ from constants import (
     CANCEL_GRACE_SECONDS,
     LLM_SOURCE_BYOK,
     LLM_SOURCE_DEFAULT,
-    MAX_AGENT_ITERATIONS,
     ORPHANED_STREAM_SECONDS,
     STREAM_ORPHAN_GRACE_SECONDS,
     REASONING_MODE_NATIVE,
@@ -814,13 +813,12 @@ async def _run_generation(
                 Command(resume=resume_map) if resume_map is not None
                 else {"messages": [{"role": "user", "content": user_message}]}
             )
-            # Each ReAct iteration is two graph steps (model + tools); the
-            # ModelCallLimitMiddleware is the real cap, this is a backstop.
+            # No step limit of our own: the model-call cap (MAX_AGENT_ITERATIONS)
+            # ends a run, with an answer; LangGraph's default step limit is far above it.
             turn_run_id = uuid4()
             trace_ids.append(str(turn_run_id))
             run_config = {
                 "configurable": {"thread_id": thread_id},
-                "recursion_limit": MAX_AGENT_ITERATIONS * 2 + 10,
                 **_trace_config(turn_run_id, KIND_AGENT_TURN, trace_meta),
             }
 

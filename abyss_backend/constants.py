@@ -40,6 +40,10 @@ API_KEY_EXPIRY_PRESETS = {
 GRAPH_CACHE_MAX_SIZE = 100
 MAX_PARALLEL_TASKS = 5
 MAX_SUB_AGENTS_PER_AGENT = 5
+# Model calls a run may make (ModelCallLimitMiddleware): the only cap on a
+# run's length -- the last call answers instead of calling tools
+# (abyss_agents/middleware.py AnswerOnLastCall). LangGraph's own step limit is
+# left at its default (10,007 steps), far above what these caps can reach.
 MAX_AGENT_ITERATIONS = 15
 
 # Skills (abyss_agents/skills.py): user-written playbooks that every agent of
@@ -91,7 +95,8 @@ GEMINI_THINKING_BUDGET = 1024
 TOOL_PERMISSION_ALLOWED = "allowed"
 TOOL_PERMISSION_REQUIRES_APPROVAL = "requires_approval"
 TOOL_PERMISSION_BLOCKED = "blocked"
-SUB_AGENT_RECURSION_LIMIT = 50
+# A sub-agent's model calls per task (as MAX_AGENT_ITERATIONS).
+SUB_AGENT_MAX_MODEL_CALLS = 15
 
 # LLM Source — which credential paid for a run (StreamRecord.llm_source)
 
