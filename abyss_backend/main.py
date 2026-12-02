@@ -1,11 +1,12 @@
+import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse
-from sqlalchemy import text, update
+from sqlalchemy import select, text, update
 
 from constants import (
     API_V1_PREFIX,
@@ -17,6 +18,8 @@ from constants import (
 from database.checkpointer import init_checkpointer, close_checkpointer
 from database.migrations import run_migrations
 from utils.http_client import close_http_client
+from utils import redis_usage, stream_relay
+from utils.redis_client import check_redis, close_redis
 from database.models import StreamRecord, utcnow
 from database.seed import seed_catalog
 from database.session import async_session_maker
@@ -34,26 +37,37 @@ from routers.usage import router as usage_router
 from routers.profile import router as profile_router
 from routers.skills import router as skills_router
 from routers.artifacts import router as artifacts_router
-from utils.mcp_client import build_agent_tool_registry
+from services.chat_service import stop_if_running_here
+from services.llm_credential_service import forget_catalog
 
 logger = logging.getLogger(__name__)
 
 
 async def _mark_orphaned_streams() -> None:
-    """On startup, mark any PENDING/RUNNING streams as FAILED.
+    """On startup, mark PENDING/RUNNING streams whose generation was lost as FAILED.
 
     These are streams whose background tasks were killed when the server last
     stopped. Clients that reconnect will receive a FAILED status and can retry.
-    A 30-second grace window avoids racing with tasks that just started.
+    A 30-second grace window avoids racing with tasks that just started, and a
+    stream another server is still generating (it holds its lease, see
+    utils/stream_relay.py) is left alone -- without Redis, every server is
+    assumed to have restarted.
     """
     cutoff = utcnow() - timedelta(seconds=STREAM_ORPHAN_GRACE_SECONDS)
+    active = [STREAM_STATUS_PENDING, STREAM_STATUS_RUNNING]
     async with async_session_maker() as session:
+        candidates = list((await session.execute(
+            select(StreamRecord.id).where(StreamRecord.status.in_(active), StreamRecord.created_at < cutoff)
+        )).scalars())
+        if not candidates:
+            return
+        alive = await stream_relay.alive_among(candidates)
+        lost = [stream_id for stream_id in candidates if not alive or stream_id not in alive]
+        if not lost:
+            return
         result = await session.execute(
             update(StreamRecord)
-            .where(
-                StreamRecord.status.in_([STREAM_STATUS_PENDING, STREAM_STATUS_RUNNING]),
-                StreamRecord.created_at < cutoff,
-            )
+            .where(StreamRecord.id.in_(lost), StreamRecord.status.in_(active))
             .values(
                 status=STREAM_STATUS_FAILED,
                 error_message="Server restarted during generation",
@@ -73,13 +87,24 @@ async def lifespan(app: FastAPI):
     await run_migrations()
     async with async_session_maker() as db:
         await seed_catalog(db)
+    await check_redis()
+    await forget_catalog()
     await init_checkpointer()
     await _mark_orphaned_streams()
-    async with async_session_maker() as db:
-        await build_agent_tool_registry(db)
+    # With Redis: this server's command counts, and stop requests from other servers.
+    background = [
+        asyncio.create_task(redis_usage.flush_forever()),
+        asyncio.create_task(stream_relay.listen_for_stops(stop_if_running_here)),
+    ]
     yield
+    for task in background:
+        task.cancel()
+    for task in background:
+        with suppress(asyncio.CancelledError):
+            await task
     await close_checkpointer()
     await close_http_client()
+    await close_redis()
 
 
 app = FastAPI(

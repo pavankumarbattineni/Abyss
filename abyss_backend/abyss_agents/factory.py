@@ -57,7 +57,7 @@ from constants import (
 )
 from database.models import Agent, User
 from database.session import async_session_maker
-from utils.mcp_client import get_tool_permissions_for_agent, get_tools_for_agent
+from utils.mcp_client import tools_for_agents
 
 logger = logging.getLogger(__name__)
 
@@ -172,8 +172,9 @@ async def build_agent(
     ).first()
     user_context = about_the_user(*personal) if personal else ""
 
-    parent_tools = list(get_tools_for_agent(str(agent_record.id)))
-    parent_permissions = get_tool_permissions_for_agent(str(agent_record.id))
+    # MCP tools for the agent and every sub-agent, loaded now (utils/mcp_client.py).
+    mcp_tools = await tools_for_agents(session, [str(agent_record.id), *(str(sub.id) for sub in sub_agents)])
+    parent_tools, parent_permissions = mcp_tools.get(str(agent_record.id), ([], {}))
 
     # Skills: each agent gets only the skills assigned to it. One query covers
     # the parent and every sub-agent (names + descriptions only).
@@ -192,12 +193,7 @@ async def build_agent(
     sub_tools = []
     for sub in sub_agents:
         tool_name = to_tool_name(sub.name)
-        child_tools = list(get_tools_for_agent(str(sub.id)))
-        if not child_tools:
-            logger.warning(
-                "Sub-agent '%s' (id=%s) has no tools registered — it will run without MCP tools",
-                tool_name, sub.id,
-            )
+        child_tools, child_permissions = mcp_tools.get(str(sub.id), ([], {}))
         child_skill_tools = _skill_tools(
             user_id, str(sub.id), catalogs.get(str(sub.id), []), taken={t.name for t in child_tools}
         )
@@ -207,7 +203,7 @@ async def build_agent(
             system_prompt=build_sub_agent_prompt(sub.system_prompt, has_skills=bool(child_skill_tools)),
             middleware=[
                 ToolResultMiddleware(),
-                *_tool_policy(tool_name, get_tool_permissions_for_agent(str(sub.id)), child_tools),
+                *_tool_policy(tool_name, child_permissions, child_tools),
                 _model_retry(),
                 ActOrAnswerGuard(),
                 ContinueCutOffAnswer(constants.MAX_ANSWER_CONTINUATIONS),

@@ -68,14 +68,14 @@ def _record(status=STREAM_STATUS_RUNNING, age=ORPHANED_STREAM_SECONDS + 60, sid=
 
 
 async def test_which_streams_count_as_left_over():
-    assert _is_left_over(_record())  # RUNNING, nothing running it, long untouched
-    assert not _is_left_over(_record(age=5))  # recent: may be live elsewhere (a deploy)
-    assert not _is_left_over(_record(status=STREAM_STATUS_AWAITING_APPROVAL))  # waits for the user
+    assert await _is_left_over(_record())  # RUNNING, nothing running it, long untouched
+    assert not await _is_left_over(_record(age=5))  # recent: may be live elsewhere (a deploy)
+    assert not await _is_left_over(_record(status=STREAM_STATUS_AWAITING_APPROVAL))  # waits for the user
 
     live = asyncio.create_task(asyncio.sleep(1))
     stream_manager.register_task("s-live", live)
     try:
-        assert not _is_left_over(_record(sid="s-live"))  # its generation runs here
+        assert not await _is_left_over(_record(sid="s-live"))  # its generation runs here
     finally:
         live.cancel()
         stream_manager.cleanup_stream("s-live")

@@ -58,6 +58,29 @@ Reasoning is the provider's own (native) output, shown in the chat for models wh
 row says `reasoning_mode = 'native'` (every current model). Its depth follows the user's
 effort (`utils/reasoning_effort.py`); a model marked `'none'` runs plain, with no thinking shown.
 
+## Redis
+
+Optional (`ABYSS_CONFIG.REDIS`, see `.env.example`): without it every server keeps its own state
+in memory, which is exact while one server runs. With it, any number of servers share:
+
+- **Live answers** (`utils/stream_relay.py`): the server running a generation serves its own
+  listeners from memory and copies the chunks to a Redis stream in batches (one command per
+  ~250 ms of output), so a listener on another server, or after a restart, follows or replays
+  the same chunks. While a run is alive its server holds a lease (renewed every 10 s), which
+  tells a run on another server from one lost in a restart. A stop request on any server is
+  published to all; the one running the answer stops it.
+- **Rate limits** (`utils/rate_limit.py`): chat, sign-in and API-key limits counted once for all
+  servers (one atomic script per request). The image proxy is counted per process.
+- **MCP tools** (`utils/mcp_client.py`): loaded when an agent runs, one list per connection shared
+  by every agent on it: this process (5 min), then Redis (24 h), then the server's `tools/list`.
+  Assignments and permissions are read from the database per run; nothing loads at startup.
+- **Caches** (`utils/cache.py`): the model catalog and image searches, in this process and Redis.
+
+Every key starts with the prefix (default `abyss`) and expires. Every command sent is counted per
+day across servers (`utils/redis_usage.py`): `uv run python scripts/redis_usage.py` prints the
+totals, and `daily_command_budget` logs a warning at 80% and 100% of it. If Redis fails, each
+feature falls back to memory and a circuit breaker skips Redis for 30 s after 3 failures.
+
 ## Authentication
 
 Firebase signs the user in; `POST /auth/firebase` exchanges the Firebase ID token for Abyss's own

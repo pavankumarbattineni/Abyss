@@ -14,10 +14,13 @@ from constants import (
     STREAM_STATUS_CANCELLED,
     STREAM_STATUS_COMPLETED,
     STREAM_STATUS_FAILED,
+    STREAM_STATUS_PENDING,
+    STREAM_STATUS_RUNNING,
 )
 from database.models import Message, StreamRecord, Thread
 from database.session import async_session_maker
 import utils.stream_manager as stream_manager
+from utils import stream_relay
 from utils.reasoning_steps import normalize_reasoning
 
 logger = logging.getLogger(__name__)
@@ -146,6 +149,56 @@ async def _recheck_stream_status(stream_id: str) -> Optional[tuple[str, Optional
         return record.status, full_content, record.reasoning
 
 
+def _relay_frames(entries: list[stream_relay.Entry], after_index: int) -> tuple[list[str], int]:
+    """SSE frames for the relayed chunks past `after_index`, and the last index sent."""
+    frames: list[str] = []
+    for _, chunks, _ in entries:
+        for chunk in chunks:
+            if chunk.get("index", -1) > after_index:
+                frames.append(fmt_sse(chunk))
+                after_index = chunk["index"]
+    return frames, after_index
+
+
+async def _follow_relay(
+    stream_id: str, entries: list[stream_relay.Entry], resume_from: int,
+) -> AsyncIterator[str]:
+    """A generation running on another server: what it has written so far, then
+    each new batch as it comes, until the run ends. While nothing comes, a
+    heartbeat -- unless the run has died (no server holds its lease) or ended
+    without a final batch here, which the database then tells."""
+    frames, sent = _relay_frames(entries, resume_from - 1)
+    for frame in frames:
+        yield frame
+    last_id = entries[-1][0] if entries else "0-0"
+    wait = min(SSE_HEARTBEAT_TIMEOUT_SECONDS, stream_relay.redis_client.BLOCK_SECONDS)
+    while True:
+        new = await stream_relay.read_after(stream_id, last_id, wait)
+        if new is None:  # Redis failing: the database decides, at the same pace
+            await asyncio.sleep(wait)
+        elif new:
+            frames, sent = _relay_frames(new, sent)
+            for frame in frames:
+                yield frame
+            if new[-1][2]:
+                return
+            last_id = new[-1][0]
+            continue
+        db_result = await _recheck_stream_status(stream_id)
+        if db_result is not None:
+            db_status, db_full_content, db_reasoning = db_result
+            if db_status == STREAM_STATUS_COMPLETED:
+                for frame in _iter_db_reconstruction(db_full_content, db_reasoning):
+                    yield frame
+            else:
+                yield fmt_sse_raw("error", {"message": f"Stream {db_status.lower()}", "code": db_status.lower()})
+            return
+        if await stream_relay.alive(stream_id) is False:
+            yield fmt_sse_raw("error", {"message": "Stream interrupted", "code": "failed"})
+            return
+        yield ": heartbeat\n\n"
+
+
 async def sse_generator(
     stream_id: str,
     stream_status: str,
@@ -183,6 +236,26 @@ async def sse_generator(
     (needs multi-worker + that exact timing) but real; the initial-connect
     path here is the one that matters for the common case.
     """
+    # Not running in this process and no buffer here: the stream's Redis copy
+    # (stream_relay) -- a run on another server, or one before a restart.
+    if (
+        stream_relay.enabled()
+        and not stream_manager.get_buffer(stream_id)
+        and not stream_manager.is_task_running(stream_id)
+    ):
+        entries = await stream_relay.read_all(stream_id)
+        if entries is not None:
+            if stream_status in (STREAM_STATUS_PENDING, STREAM_STATUS_RUNNING):
+                async for frame in _follow_relay(stream_id, entries, resume_from):
+                    yield frame
+                return
+            if entries and entries[-1][2]:  # the run's end is here: replay it as sent
+                frames, _ = _relay_frames(entries, resume_from - 1)
+                for frame in frames:
+                    yield frame
+                    await asyncio.sleep(SSE_REPLAY_PACING_SECONDS)
+                return
+
     if stream_status in (STREAM_STATUS_FAILED, STREAM_STATUS_CANCELLED) and not stream_manager.get_buffer(stream_id):
         yield fmt_sse_raw("error", {"message": f"Stream {stream_status.lower()}", "code": stream_status.lower()})
         return

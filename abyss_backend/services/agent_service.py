@@ -296,8 +296,6 @@ class AgentService:
         Raises:
             ValueError: On duplicate agent name or sub-agent name collision.
         """
-        from utils.mcp_client import register_tools_for_id
-
         # Duplicate name check (active agents only — soft-delete allows reuse)
         existing = await session.execute(
             select(Agent.id).where(
@@ -325,7 +323,6 @@ class AgentService:
         await _set_agent_tools(session, agent.id, data.tools, user_id)
         await link_skills(session, user_id, agent.id, data.skills)
 
-        sub_registrations: list[tuple[str, list[str]]] = []
         for sub_data in data.sub_agents:
             sub = Agent(
                 user_id=user_id,
@@ -337,38 +334,9 @@ class AgentService:
             session.add(sub)
             await session.flush()
             await _set_agent_tools(session, sub.id, sub_data.tools, user_id)
-            sub_registrations.append((sub.id, sub_data.tools))
 
         await _commit_agent(session, data.name)
         await session.refresh(agent)
-
-        # Batch-resolve tool IDs → names for the registry (one query covers all agents).
-        # register_tools_for_id needs names for LangChain tool filtering.
-        all_ids_to_resolve: set[str] = set(data.tools)
-        for _, sub_tool_ids in sub_registrations:
-            all_ids_to_resolve.update(sub_tool_ids)
-
-        name_by_id: dict[str, str] = {}
-        if all_ids_to_resolve:
-            names_result = await session.execute(
-                select(MCPTool.id, MCPTool.name).where(
-                    MCPTool.id.in_(all_ids_to_resolve),
-                    MCPTool.is_active == True,
-                )
-            )
-            for tid, tname in names_result:
-                name_by_id[tid] = tname
-
-        if data.tools:
-            tool_names = [name_by_id[tid] for tid in data.tools if tid in name_by_id]
-            if tool_names:
-                await register_tools_for_id(agent.id, user_id, tool_names, session)
-
-        for sub_id, sub_tool_ids in sub_registrations:
-            if sub_tool_ids:
-                tool_names = [name_by_id[tid] for tid in sub_tool_ids if tid in name_by_id]
-                if tool_names:
-                    await register_tools_for_id(sub_id, user_id, tool_names, session)
 
         return await _build_agent_response(session, agent)
 
@@ -510,8 +478,6 @@ class AgentService:
         Raises:
             ValueError: If the agent/sub-agent is not found, or name conflicts.
         """
-        from utils.mcp_client import register_tools_for_id, remove_agent_from_registry
-
         # Early return if there is literally nothing to do
         if (
             data.name is None
@@ -547,7 +513,6 @@ class AgentService:
         if data.tools is not None:
             await _set_agent_tools(session, agent.id, data.tools, user_id)
 
-        updated_sub_tools: list[tuple[str, list[str]]] = []
         if data.sub_agents:
             sub_ids = [s.id for s in data.sub_agents]
             subs_result = await session.execute(
@@ -571,7 +536,6 @@ class AgentService:
                     sub.system_prompt = sub_data.system_prompt
                 if sub_data.tools is not None:
                     await _set_agent_tools(session, sub.id, sub_data.tools, user_id)
-                    updated_sub_tools.append((sub.id, sub_data.tools))
 
             if any(sub_data.name is not None for sub_data in data.sub_agents):
                 siblings = (await session.execute(
@@ -583,46 +547,6 @@ class AgentService:
 
         await _commit_agent(session, agent.name)
         await session.refresh(agent)
-
-        # Batch-resolve tool IDs → names for registry (one query, all agents).
-        all_ids_to_resolve: set[str] = set()
-        if data.tools:
-            all_ids_to_resolve.update(data.tools)
-        for _, sub_tool_ids in updated_sub_tools:
-            if sub_tool_ids:
-                all_ids_to_resolve.update(sub_tool_ids)
-
-        name_by_id: dict[str, str] = {}
-        if all_ids_to_resolve:
-            names_result = await session.execute(
-                select(MCPTool.id, MCPTool.name).where(
-                    MCPTool.id.in_(all_ids_to_resolve),
-                    MCPTool.is_active == True,
-                )
-            )
-            for tid, tname in names_result:
-                name_by_id[tid] = tname
-
-        # Sync in-memory registry — handle both populated AND emptied tool lists
-        if data.tools is not None:
-            if data.tools:
-                tool_names = [name_by_id[tid] for tid in data.tools if tid in name_by_id]
-                if tool_names:
-                    await register_tools_for_id(agent.id, user_id, tool_names, session)
-                else:
-                    remove_agent_from_registry(agent.id)
-            else:
-                remove_agent_from_registry(agent.id)
-
-        for sub_id, sub_tool_ids in updated_sub_tools:
-            if sub_tool_ids:
-                tool_names = [name_by_id[tid] for tid in sub_tool_ids if tid in name_by_id]
-                if tool_names:
-                    await register_tools_for_id(sub_id, user_id, tool_names, session)
-                else:
-                    remove_agent_from_registry(sub_id)
-            else:
-                remove_agent_from_registry(sub_id)
 
         return await _build_agent_response(session, agent)
 
@@ -649,8 +573,6 @@ class AgentService:
         Raises:
             ValueError: If the parent is not found, or a name collision exists.
         """
-        from utils.mcp_client import register_tools_for_id
-
         agent = await self._get_agent_orm(session, agent_id, user_id, lock=True)
 
         # Check for node name collision with existing active sub-agents
@@ -679,19 +601,6 @@ class AgentService:
         await session.commit()
         await session.refresh(sub)
 
-        # Register tools for the new sub-agent only
-        if data.tools:
-            names_result = await session.execute(
-                select(MCPTool.id, MCPTool.name).where(
-                    MCPTool.id.in_(data.tools),
-                    MCPTool.is_active == True,
-                )
-            )
-            name_by_id = {tid: tname for tid, tname in names_result}
-            tool_names = [name_by_id[tid] for tid in data.tools if tid in name_by_id]
-            if tool_names:
-                await register_tools_for_id(sub.id, user_id, tool_names, session)
-
         return await _build_agent_response(session, agent)
 
     async def remove_sub_agent(
@@ -699,10 +608,9 @@ class AgentService:
     ) -> AgentResponse:
         """Remove a sub-agent from its parent agent.
 
-        Soft-deletes the sub-agent and its AgentTool links. Evicts its tool
-        registry entry and invalidates the parent's compiled graph so the next
-        request rebuilds without this sub-agent's node. The parent and all
-        remaining sub-agents are left untouched.
+        Soft-deletes the sub-agent and its AgentTool links; the parent's next
+        run is built without it (agents are built per request). The parent and
+        all remaining sub-agents are left untouched.
 
         Args:
             session: Active async database session.
@@ -715,7 +623,6 @@ class AgentService:
         Raises:
             ValueError: If the sub-agent is not found or does not belong to the user.
         """
-        from utils.mcp_client import remove_agent_from_registry
 
         sub_result = await session.execute(
             select(Agent).where(
@@ -738,16 +645,14 @@ class AgentService:
         )
         sub.is_active = False
         await session.commit()
-
-        remove_agent_from_registry(sub_agent_id)
         return await _build_agent_response(session, agent)
 
     async def delete(self, session: AsyncSession, agent_id: str, user_id: str) -> str:
         """Soft-delete an agent and cascade to all its sub-agents.
 
-        Bulk-deactivates AgentTool junction records for all affected agents,
-        commits the DB changes, then — and only then — clears the in-memory
-        registry and graph cache to ensure consistency on commit failure.
+        Bulk-deactivates AgentTool junction records for all affected agents
+        and commits; nothing in memory refers to the agent (tools are loaded
+        per run, utils/mcp_client.py).
 
         Args:
             session: Active async database session.
@@ -757,7 +662,6 @@ class AgentService:
         Raises:
             ValueError: If the agent does not exist or does not belong to the user.
         """
-        from utils.mcp_client import remove_agent_from_registry
 
         agent = await self._get_agent_orm(session, agent_id, user_id)
         agent_name = agent.name
@@ -784,11 +688,5 @@ class AgentService:
             sub.is_active = False
         agent.is_active = False
 
-        # Commit DB changes BEFORE touching in-memory state — if commit fails
-        # the registry stays correct (old tools remain, agent still active in DB)
         await session.commit()
-
-        for sub_id in sub_ids:
-            remove_agent_from_registry(sub_id)
-        remove_agent_from_registry(agent_id)
         return agent_name

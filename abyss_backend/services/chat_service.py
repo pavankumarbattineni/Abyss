@@ -21,6 +21,7 @@ from constants import (
     LLM_SOURCE_DEFAULT,
     MAX_AGENT_ITERATIONS,
     ORPHANED_STREAM_SECONDS,
+    STREAM_ORPHAN_GRACE_SECONDS,
     REASONING_MODE_NATIVE,
     REASONING_MODE_NONE,
     STREAM_CLEANUP_DELAY_SECONDS,
@@ -60,6 +61,7 @@ from utils.db import unique_violation
 from utils.pagination import newest_first, older_than, split_page
 from utils.errors import NotFoundError
 import utils.stream_manager as stream_manager
+from utils import stream_relay
 
 logger = logging.getLogger(__name__)
 
@@ -556,10 +558,35 @@ async def stop_stream(stream_id: str) -> None:
     if task is not None and not task.done():
         task.cancel()
         await asyncio.wait({task}, timeout=CANCEL_GRACE_SECONDS)
+    elif task is None and await stream_relay.alive(stream_id):
+        # Running on another server: it stops it there and saves the reply.
+        await stream_relay.request_stop(stream_id)
+        await _wait_until_saved(stream_id, CANCEL_GRACE_SECONDS)
     if await _save_stopped_on_behalf(stream_id):
         logger.warning("Stream %s: saved the stopped reply on the generation's behalf", stream_id)
     if task is not None and not task.done():
         task.cancel()  # once more: a stuck task may let the next cancel through
+
+
+async def _wait_until_saved(stream_id: str, timeout: float) -> None:
+    """Until the stream is no longer running (saved by its own server), at most `timeout`."""
+    from database.session import async_session_maker
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        await asyncio.sleep(0.5)
+        async with async_session_maker() as session:
+            status = (await session.execute(
+                select(StreamRecord.status).where(StreamRecord.id == stream_id)
+            )).scalar_one_or_none()
+        if status not in _ACTIVE_STATUSES:
+            return
+
+
+async def stop_if_running_here(stream_id: str) -> None:
+    """A stop request from another server (stream_relay): acted on by the one running it."""
+    if stream_manager.is_task_running(stream_id):
+        await stop_stream(stream_id)
 
 
 async def _save_stopped_on_behalf(stream_id: str) -> bool:
@@ -1027,14 +1054,23 @@ async def _run_generation(
                 stream_manager.schedule_cleanup_task(stream_id, delay=STREAM_CLEANUP_DELAY_SECONDS)
 
 
-def _is_left_over(record: StreamRecord) -> bool:
-    """A PENDING/RUNNING stream with no generation running for it in this
-    process, untouched for ORPHANED_STREAM_SECONDS (a live run in another
-    process, e.g. during a deploy, flushes its progress well within that)."""
+async def _is_left_over(record: StreamRecord) -> bool:
+    """A PENDING/RUNNING stream whose generation runs nowhere: not in this
+    process, and no server holds its lease (stream_relay). Without Redis to
+    ask: untouched for ORPHANED_STREAM_SECONDS (a live run in another process,
+    e.g. during a deploy, flushes its progress well within that)."""
     if record.status not in _ACTIVE_STATUSES or stream_manager.is_task_running(record.id):
         return False
+    alive = await stream_relay.alive(record.id)
+    if alive is not None:
+        return not alive and _older_than(record, STREAM_ORPHAN_GRACE_SECONDS)
+    return _older_than(record, ORPHANED_STREAM_SECONDS)
+
+
+def _older_than(record: StreamRecord, seconds: float) -> bool:
+    """Untouched (no progress saved) for `seconds`; a run just created may not hold its lease yet."""
     updated = record.updated_at or record.created_at
-    return updated is None or (utcnow() - updated).total_seconds() > ORPHANED_STREAM_SECONDS
+    return updated is None or (utcnow() - updated).total_seconds() > seconds
 
 
 _IN_PROGRESS = (
@@ -1115,7 +1151,7 @@ class ChatService:
             )
         )
         existing = active.scalar_one_or_none()
-        if existing is not None and _is_left_over(existing):
+        if existing is not None and await _is_left_over(existing):
             # A generation that runs nowhere any more (e.g. its Stop was lost):
             # save it as stopped, so the thread can go on.
             logger.warning("Stream %s was left running; saving it as stopped", existing.id)
@@ -1247,19 +1283,14 @@ class ChatService:
                 resume_map[group.interrupt_id] = {"decisions": resolved}
 
             if always_allow_tool_ids:
-                from utils.mcp_client import set_tool_permission_in_registry
-
                 await session.execute(
                     update(MCPTool)
                     .where(MCPTool.id.in_(always_allow_tool_ids))
                     .values(permission_state="allowed", updated_at=utcnow())
                 )
                 await session.commit()
-                # Permission is per-tool, not per-agent, so it applies from the
-                # next turn to every agent that uses the tool; graphs are built
-                # per request, so there is nothing to invalidate.
-                for tool_id in always_allow_tool_ids:
-                    set_tool_permission_in_registry(tool_id, "allowed")
+                # Permission is per-tool, not per-agent: every agent that uses
+                # the tool reads it when its next run starts (mcp_client).
             else:
                 await session.commit()
         except Exception:
@@ -1399,7 +1430,7 @@ class ChatService:
             .limit(1)
         )
         record = result.scalar_one_or_none()
-        if record is None or _is_left_over(record):
+        if record is None or await _is_left_over(record):
             return ActiveStreamResponse()
         return ActiveStreamResponse(stream_id=record.id, status=record.status)
 
