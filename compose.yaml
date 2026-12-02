@@ -4,9 +4,12 @@
 #
 # --env-file supplies the NEXT_PUBLIC_* values baked into the frontend build.
 # The backend reads abyss_backend/.env.compose (git-ignored; see
-# abyss_backend/.env.example): ABYSS_CONFIG with DB host "postgres", plus the
-# POSTGRES_* values below. Ports avoid other local stacks (3000/8000/5433) and a
-# local Postgres (5432).
+# abyss_backend/.env.example): ABYSS_CONFIG with DB host "postgres" and
+# REDIS.url "redis://redis:6379", plus the POSTGRES_* values below. Ports avoid
+# other local stacks (3000/8000/5433), a local Postgres (5432) and Redis (6379).
+#
+# Redis alone, for a backend run outside Compose (redis://localhost:6380):
+#   docker compose up -d redis
 name: abyss
 
 services:
@@ -25,6 +28,20 @@ services:
       retries: 20
     restart: unless-stopped
 
+  # --- Redis 8: caches and shared state; like production, evicts when full ----
+  # Nothing is saved to disk: what it holds can always be rebuilt.
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
   # --- FastAPI backend: migrates + seeds the catalog on startup ----------------
   backend:
     build: ./abyss_backend
@@ -36,6 +53,8 @@ services:
       - "8100:8000"
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     deploy:
       resources:

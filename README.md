@@ -78,10 +78,11 @@ npm ci
 npm run dev -- -p 3100
 ```
 
-**Or everything in Docker** (Postgres on 5434, backend 8100, frontend 3100):
+**Or everything in Docker** (Postgres on 5434, Redis on 6380, backend 8100, frontend 3100):
 
 ```bash
 # abyss_backend/.env.compose: POSTGRES_USER/PASSWORD/DB + ABYSS_CONFIG with DB host "postgres"
+# (and REDIS.url "redis://redis:6379")
 docker compose --env-file abyss_frontend/.env.local up --build
 ```
 

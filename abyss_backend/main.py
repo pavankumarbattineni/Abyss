@@ -17,6 +17,7 @@ from constants import (
 from database.checkpointer import init_checkpointer, close_checkpointer
 from database.migrations import run_migrations
 from utils.http_client import close_http_client
+from utils.redis_client import check_redis, close_redis
 from database.models import StreamRecord, utcnow
 from database.seed import seed_catalog
 from database.session import async_session_maker
@@ -77,9 +78,11 @@ async def lifespan(app: FastAPI):
     await _mark_orphaned_streams()
     async with async_session_maker() as db:
         await build_agent_tool_registry(db)
+    await check_redis()
     yield
     await close_checkpointer()
     await close_http_client()
+    await close_redis()
 
 
 app = FastAPI(
