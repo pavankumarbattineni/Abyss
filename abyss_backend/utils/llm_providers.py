@@ -18,7 +18,6 @@ from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
 from langchain_google_genai import ChatGoogleGenerativeAI
 
-from config import config
 from constants import GEMINI_MIN_THINKING_LEVEL, GEMINI_THINKING_BUDGET, MODEL_REQUEST_TIMEOUT_SECONDS
 from utils.pricing import input_price
 from utils.reasoning_effort import model_effort_levels
@@ -61,33 +60,12 @@ def _validate_anthropic_key(api_key: str) -> None:
         raise ValueError(f"Could not validate Anthropic API key: {exc}")
 
 
-def _gemini_route() -> dict:
-    """Where Gemini calls go: Google directly, or through the gateway in
-    ABYSS_CONFIG.LLM.gemini_gateway ({"base_url": ..., "token": ...}).
-
-    Google refuses Gemini to callers it places in an unsupported location, by
-    their IP. A gateway (Cloudflare AI Gateway) sends the same requests from
-    its own network; the user's or the platform's Gemini key still goes with
-    them. The token, when set, is the gateway's own (Authenticated Gateway)."""
-    gateway = (config.get("LLM") or {}).get("gemini_gateway") or {}
-    base_url = (gateway.get("base_url") or "").strip().rstrip("/")
-    if not base_url:
-        return {}
-    token = (gateway.get("token") or "").strip()
-    route: dict = {"base_url": base_url}
-    if token:
-        route["headers"] = {"cf-aig-authorization": f"Bearer {token}"}
-    return route
-
-
 def _validate_google_key(api_key: str) -> None:
     from google import genai
     from google.genai.errors import ClientError
-    from google.genai.types import HttpOptions
 
     try:
-        route = _gemini_route()
-        client = genai.Client(api_key=api_key, http_options=HttpOptions(**route) if route else None)
+        client = genai.Client(api_key=api_key)
         client.models.list()
     except ClientError as exc:
         if exc.code in (401, 403):
@@ -164,11 +142,7 @@ def _gemini_thinking(llm: ChatGoogleGenerativeAI) -> dict:
 
 
 def _build_google(model: str, api_key: str, native_reasoning: bool, effort: str | None = None) -> BaseChatModel:
-    route = _gemini_route()
-    base = dict(model=model, google_api_key=api_key, timeout=MODEL_REQUEST_TIMEOUT_SECONDS)
-    if route:
-        base.update(base_url=route["base_url"], additional_headers=route.get("headers"))
-    plain = ChatGoogleGenerativeAI(**base)
+    plain = ChatGoogleGenerativeAI(model=model, google_api_key=api_key, timeout=MODEL_REQUEST_TIMEOUT_SECONDS)
     if native_reasoning:
         # The user's effort as the thinking level; without one (the platform's
         # own models) the level fixed by the model's profile.
@@ -177,7 +151,9 @@ def _build_google(model: str, api_key: str, native_reasoning: bool, effort: str 
         thinking = {"thinking_level": effort}  # thinks at that level; thoughts not returned
     else:
         return plain
-    return ChatGoogleGenerativeAI(**base, **thinking)
+    return ChatGoogleGenerativeAI(
+        model=model, google_api_key=api_key, timeout=MODEL_REQUEST_TIMEOUT_SECONDS, **thinking,
+    )
 
 
 PROVIDERS: dict[str, ProviderSpec] = {
