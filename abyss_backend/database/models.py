@@ -215,6 +215,8 @@ class Skill(BasicModel):
 # One name per user, ignoring case (the agent loads a skill by name). Leading
 # with user_id, it also serves "this user's skills" lookups.
 Index("uq_skills_user_name", Skill.user_id, func.lower(Skill.name), unique=True)
+# The Skills list: a user's skills, most recently updated first, a page at a time.
+Index("ix_skills_user_updated", Skill.user_id, Skill.updated_at.desc(), Skill.id.desc())
 # An active main agent's name is unique per user, ignoring case.
 Index(
     "uq_agents_user_name", Agent.user_id, func.lower(Agent.name), unique=True,

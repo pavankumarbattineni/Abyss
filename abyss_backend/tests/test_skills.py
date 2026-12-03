@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from abyss_agents.factory import _skill_tools
 from abyss_agents.prompts import SKILLS_RULE, build_parent_prompt, build_sub_agent_prompt
 from abyss_agents.skills import LOAD_SKILL_TOOL_NAME, build_skill_tool, skill_tool_description, wrap_skill
-from constants import MAX_SKILLS_PER_USER, SKILL_INSTRUCTIONS_MIN_LENGTH
+from constants import MAX_SKILL_IDS_PER_REQUEST, SKILL_INSTRUCTIONS_MIN_LENGTH
 from schemas.skill import SkillUpsert
 from database.models import AgentSkill
 from services.skill_service import SkillService, SkillSummary
@@ -91,23 +91,28 @@ class _Session:
 
 
 async def test_create_saves_a_new_skill():
-    db = _Session(0, None, executes=[_Rows([])])  # the user row lock; skill count, then "name taken?"
+    db = _Session(None)  # "name taken?": no
     skill, created = await SkillService().upsert_skill(db, "user-1", _upsert())
     assert created and db.added == [skill] and db.commits == 1
-    # Creates hold the user's row while counting, so two at once can't both pass the limit.
-    assert "FOR UPDATE" in str(db.statements[0].compile())
+    # No per-user limit: nothing counts the user's skills or locks their row.
+    assert db.statements == [] and db.scalars == []
     assert (skill.user_id, skill.name) == ("user-1", "Release notes")
 
 
-async def test_create_stops_at_the_per_user_limit():
-    db = _Session(MAX_SKILLS_PER_USER, executes=[_Rows([])])
-    with pytest.raises(ValueError, match=f"up to {MAX_SKILLS_PER_USER} skills"):
-        await SkillService().upsert_skill(db, "user-1", _upsert())
-    assert db.commits == 0
+def test_assigning_takes_up_to_the_request_bound_of_skill_ids():
+    from schemas.agent import AgentCreate
+    from schemas.skill import AgentSkillsAssign
+
+    ids = [f"s{i}" for i in range(MAX_SKILL_IDS_PER_REQUEST)]
+    assert len(AgentSkillsAssign(skill_ids=ids).skill_ids) == MAX_SKILL_IDS_PER_REQUEST
+    with pytest.raises(ValidationError):
+        AgentSkillsAssign(skill_ids=[*ids, "one-more"])
+    with pytest.raises(ValidationError):
+        AgentCreate(name="a", system_prompt="p", skills=[*ids, "one-more"])
 
 
 async def test_a_name_is_used_once_per_user():
-    db = _Session(3, "other-skill-id", executes=[_Rows([])])
+    db = _Session("other-skill-id")
     with pytest.raises(ValueError, match="already have a skill named 'Release notes'"):
         await SkillService().upsert_skill(db, "user-1", _upsert())
     assert db.commits == 0 and not db.added
@@ -122,7 +127,7 @@ async def test_update_changes_the_users_own_skill():
 
 
 async def test_created_in_the_agent_builder_it_is_assigned_to_that_agent_only():
-    db = _Session("agent-1", 0, None, executes=[_Rows([]), _Rows([])])  # agent ok, lock, count, name free; no links yet
+    db = _Session("agent-1", None, executes=[_Rows([])])  # agent ok, name free; no links yet
     skill, created = await SkillService().upsert_skill(db, "user-1", _upsert(agent_id="agent-1"))
     links = [o for o in db.added if isinstance(o, AgentSkill)]
     assert created and [(l.agent_id, l.skill_id) for l in links] == [("agent-1", skill.id)]

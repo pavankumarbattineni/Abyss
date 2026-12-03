@@ -25,11 +25,13 @@ interface ArtifactCardProps {
   detail?: string;
   /** inline: what this version changed. */
   note?: string;
+  /** tile: a shorter thumbnail on wide screens, so a 3 x 3 grid fits one screen (the Artifacts page). */
+  compact?: boolean;
   excerpt?: string | null;
 }
 
 /** An artifact: opens it full screen. */
-export function ArtifactCard({ id, title, type, version, layout, updatedAt, detail, note, excerpt }: ArtifactCardProps) {
+export function ArtifactCard({ id, title, type, version, layout, updatedAt, detail, note, excerpt, compact = false }: ArtifactCardProps) {
   const viewer = useArtifactViewer();
   const label = ARTIFACT_TYPE_LABELS[type];
   const open = () => viewer.open(id, layout === "inline" ? version : undefined);
@@ -63,7 +65,10 @@ export function ArtifactCard({ id, title, type, version, layout, updatedAt, deta
       onClick={open}
       className="group/artifact flex w-full min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card text-left font-sans transition-colors hover:border-foreground/20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
     >
-      <ArtifactFrame type={type} className="aspect-[16/9] w-full border-b border-border-soft px-[12%] pt-[7%]">
+      <ArtifactFrame
+        type={type}
+        className={cn("aspect-[16/9] w-full border-b border-border-soft px-[12%] pt-[7%]", compact && "lg:aspect-[2/1] lg:pt-[5%]")}
+      >
         <ArtifactThumbnail id={id} type={type} version={version} excerpt={excerpt} />
       </ArtifactFrame>
       <span className="flex min-w-0 items-baseline justify-between gap-3 px-3.5 py-2.5">

@@ -2,16 +2,19 @@
 
 import { useState, type ReactElement, type ReactNode } from "react";
 import Link from "next/link";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { ArrowLeft, Bot, Library, MessageSquare, Pencil, Plug, Plus, Trash2, Wrench, X } from "lucide-react";
 
 import { AddServerDialog } from "@/components/pages/mcp/add-server-dialog";
-import { SkillDrawer, useSkills } from "@/components/pages/skills";
+import { SkillDrawer } from "@/components/pages/skills";
 import { CharacterCount } from "@/components/shared/character-count";
 import { Button, FormError, Input, Label, Skeleton, Textarea, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui";
 import { COMPACT_QUERY, useMediaQuery, useResizablePanel } from "@/hooks";
 import { AGENT_TEXT_LIMITS, MAX_SUB_AGENTS } from "@/lib/agent-limits";
-import { SKILL_LIMITS } from "@/lib/skill-limits";
+import { skillKeys } from "@/lib/skill-limits";
 import { cn, type NameConflict } from "@/lib/utils";
+import { skillService } from "@/services";
 import type { AgentSkillRef, AgentToolRef, Skill, SubAgent, Tool } from "@/types";
 import { SkillsPickerPopover } from "./skills-picker-popover";
 import { ToolboxToolsPopover } from "./toolbox-tools-popover";
@@ -427,10 +430,17 @@ function SubAgentsSection({ items, onAdd, onEdit, onDelete }: BuilderWorkbenchPr
  * existing ones. Removing a skill here only unassigns it: it stays in Skills.
  */
 function SkillsSection({ skills, agentId, onAdd, onRemove, onSaved, isUpdating }: BuilderSkills) {
-  const { data: library = [] } = useSkills();
+  const queryClient = useQueryClient();
   // undefined = closed, null = new skill, Skill = editing that skill.
   const [editing, setEditing] = useState<Skill | null | undefined>(undefined);
-  const atLimit = library.length >= SKILL_LIMITS.perUser;
+  // The agent lists only names and descriptions: editing loads the whole skill.
+  const edit = async ({ id }: AgentSkillRef) => {
+    try {
+      setEditing(await queryClient.fetchQuery({ queryKey: skillKeys.detail(id), queryFn: () => skillService.getSkill(id) }));
+    } catch {
+      toast.error("Couldn't open this skill. Please try again.");
+    }
+  };
 
   return (
     <Section
@@ -444,8 +454,6 @@ function SkillsSection({ skills, agentId, onAdd, onRemove, onSaved, isUpdating }
             type="button"
             variant="outline"
             size="xs"
-            disabled={atLimit}
-            title={atLimit ? `You can have up to ${SKILL_LIMITS.perUser} skills` : undefined}
             onClick={() => setEditing(null)}
           >
             <Plus className="size-3.5" />
@@ -475,7 +483,7 @@ function SkillsSection({ skills, agentId, onAdd, onRemove, onSaved, isUpdating }
               </div>
               <IconAction
                 label={`Edit ${skill.name}`}
-                onClick={() => setEditing(library.find((item) => item.id === skill.id) ?? null)}
+                onClick={() => void edit(skill)}
               >
                 <Pencil className="size-3.5" />
               </IconAction>

@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
-import { Button, Heading, Skeleton, Textarea } from "@/components/ui";
+import { Button, Heading, Skeleton, Textarea, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui";
 import {
   backgroundActivity,
   buildReasoningTrace,
@@ -287,16 +287,23 @@ export function ChatPanel({
         <div className="flex shrink-0 items-center gap-1.5">
         <MicHint />
         {isStreaming ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="icon-sm"
-            className="rounded-full"
-            aria-label="Stop generating"
-            onClick={onCancelStream}
-          >
-            <Square className="size-3 fill-current" />
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                className="rounded-full"
+                aria-label="Stop generating"
+                onClick={onCancelStream}
+              >
+                <Square className="size-3 fill-current" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top" sideOffset={6}>
+              Stop
+            </TooltipContent>
+          </Tooltip>
         ) : (
           <Button
             type="button"

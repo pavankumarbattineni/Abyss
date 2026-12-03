@@ -10,13 +10,13 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Optional
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from constants import MAX_SKILLS_PER_USER
-from database.models import Agent, AgentSkill, Skill, User
+from database.models import Agent, AgentSkill, Skill
 from schemas.skill import SkillUpsert
+from utils.pagination import newest_first, older_than, split_page
 
 
 @dataclass(frozen=True)
@@ -31,18 +31,46 @@ class SkillSummary:
 class SkillService:
     # -- Library ----------------------------------------------------------------
 
-    async def list_skills(self, db: AsyncSession, user_id: str) -> list[tuple[Skill, int]]:
-        """The user's skills, most recently updated first, each with its count of assigned agents."""
+    async def list_skills(
+        self, db: AsyncSession, user_id: str, cursor: str | None, limit: int, query: str | None = None,
+    ) -> tuple[list[tuple[Skill, int]], str | None, int]:
+        """One page of the user's skills, most recently updated first, each with
+        its count of assigned agents; optionally only those whose name or
+        description contains `query` (any case).
+
+        Returns:
+            (the page, the next page's cursor or None at the end, how many
+            skills match in all).
+        """
+        filters = [Skill.user_id == user_id]
+        if query and query.strip():
+            like = f"%{_escape_like(query.strip())}%"
+            filters.append(or_(Skill.name.ilike(like, escape="\\"), Skill.description.ilike(like, escape="\\")))
         assigned = (
             select(func.count(AgentSkill.id))
             .join(Agent, Agent.id == AgentSkill.agent_id)
             .where(AgentSkill.skill_id == Skill.id, Agent.is_active == True)
             .scalar_subquery()
         )
+        total = await db.scalar(select(func.count(Skill.id)).where(*filters)) or 0
         result = await db.execute(
-            select(Skill, assigned).where(Skill.user_id == user_id).order_by(Skill.updated_at.desc())
+            select(Skill, assigned)
+            .where(*filters, *older_than(Skill.updated_at, Skill.id, cursor))
+            .order_by(*newest_first(Skill.updated_at, Skill.id))
+            .limit(limit + 1)
         )
-        return [(skill, count) for skill, count in result.all()]
+        rows = [(skill, count) for skill, count in result.all()]
+        page, next_cursor = split_page(rows, limit, lambda row: (row[0].updated_at, row[0].id))
+        return page, next_cursor, total
+
+    async def get_skill(self, db: AsyncSession, user_id: str, skill_id: str) -> tuple[Skill, int]:
+        """The user's skill with its count of assigned agents.
+
+        Raises:
+            ValueError: unknown skill, or another user's.
+        """
+        skill = await self._get(db, user_id, skill_id)
+        return skill, await self.agent_count(db, skill.id)
 
     async def agent_count(self, db: AsyncSession, skill_id: str) -> int:
         """How many active agents the skill is assigned to."""
@@ -59,22 +87,14 @@ class SkillService:
         same transaction); without it, the library is the only change.
 
         Raises:
-            ValueError: unknown skill or agent, a name the user already uses,
-                or the per-user limit reached (returned to the client as 422).
+            ValueError: unknown skill or agent, or a name the user already uses
+                (returned to the client as 422).
         """
         if data.agent_id:
             await _owned_agent(db, user_id, data.agent_id)
         if data.id:
             skill = await self._get(db, user_id, data.id)
         else:
-            # Hold the user's row while counting, so two creates at the same moment
-            # take turns instead of both passing the limit.
-            await db.execute(select(User.id).where(User.id == user_id).with_for_update())
-            count = await db.scalar(select(func.count(Skill.id)).where(Skill.user_id == user_id))
-            if (count or 0) >= MAX_SKILLS_PER_USER:
-                raise ValueError(
-                    f"You can have up to {MAX_SKILLS_PER_USER} skills. Delete one to add another."
-                )
             skill = Skill(user_id=user_id)
 
         same_name = [Skill.user_id == user_id, func.lower(Skill.name) == data.name.lower()]
@@ -213,3 +233,8 @@ async def _owned_agent(db: AsyncSession, user_id: str, agent_id: str) -> None:
 
 def _name_taken(name: str) -> str:
     return f"You already have a skill named '{name}'. Choose another name."
+
+
+def _escape_like(text: str) -> str:
+    """`text` matched literally in a LIKE pattern (escape character: backslash)."""
+    return text.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
