@@ -300,7 +300,12 @@ export function ChatPanel({
                 <Square className="size-3 fill-current" />
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="top" sideOffset={6}>
+            <TooltipContent
+              side="top"
+              sideOffset={6}
+              className="bg-primary text-primary-foreground"
+              arrowClassName="fill-primary"
+            >
               Stop
             </TooltipContent>
           </Tooltip>
