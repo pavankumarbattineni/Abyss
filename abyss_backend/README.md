@@ -54,6 +54,13 @@ Each user picks one model, in the chat box, for all of their agents (`users.llm_
 from `ABYSS_CONFIG.LLM.api_keys` (`utils/platform_llm.py`); thread titles use the default
 model. Any other model runs on the user's own key.
 
+Google refuses Gemini to servers it places in an unsupported location (by IP: "User location
+is not supported"). `ABYSS_CONFIG.LLM.gemini_gateway` sends every Gemini call (platform and
+user keys, and the check of a user's key) through a gateway instead, such as Cloudflare AI
+Gateway: `{"base_url": "https://gateway.ai.cloudflare.com/v1/<account-id>/<gateway>/google-ai-studio",
+"token": "<gateway token>"}`. The token is the gateway's own (Authenticated Gateway; leave it
+out for an open gateway). Without the setting, calls go to Google directly.
+
 Reasoning is the provider's own (native) output, shown in the chat for models whose catalog
 row says `reasoning_mode = 'native'` (every current model). Its depth follows the user's
 effort (`utils/reasoning_effort.py`); a model marked `'none'` runs plain, with no thinking shown.
