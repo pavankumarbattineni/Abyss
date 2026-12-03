@@ -1,8 +1,11 @@
-from fastapi import APIRouter, Depends, Response, status
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from constants import SKILLS_PAGE_MAX, SKILLS_PAGE_SIZE
 from database.session import get_async_session
-from schemas.skill import SkillResponse, SkillUpsert
+from schemas.skill import SkillPage, SkillResponse, SkillUpsert
 from services.skill_service import SkillService
 from utils.auth import get_current_user, get_current_user_flexible
 from utils.idempotency import idempotency_key, run_once
@@ -38,7 +41,7 @@ async def upsert_skill(
 
     Raises:
         HTTPException 422: Invalid fields, unknown skill or agent, a name
-            already used by this user, or the per-user skill limit reached.
+            already used by this user.
     """
     async def save() -> SkillResponse:
         skill, created = await skill_service.upsert_skill(db, user_id, request)
@@ -54,24 +57,48 @@ async def upsert_skill(
     return await run_once(db, user_id, key, "skills.create", save, status.HTTP_201_CREATED)
 
 
-@router.get("", response_model=list[SkillResponse])
+@router.get("", response_model=SkillPage)
 async def list_skills(
+    q: Optional[str] = Query(None, max_length=200, description="Only skills whose name or description contains this."),
+    cursor: Optional[str] = Query(None, max_length=200, description="next_cursor of the previous page."),
+    limit: int = Query(SKILLS_PAGE_SIZE, ge=1, le=SKILLS_PAGE_MAX),
     user_id: str = Depends(get_current_user_flexible),
     db: AsyncSession = Depends(get_async_session),
 ):
-    """List the user's skills library, most recently updated first.
+    """One page of the user's skills library, most recently updated first.
 
     Args:
+        q: Optional search (name or description, any case).
+        cursor: The previous page's next_cursor (omit for the first page).
+        limit: Skills per page.
         user_id: JWT or API-key authenticated user ID (injected by dependency).
         db: Async database session (injected by dependency).
 
     Returns:
-        List of SkillResponse objects, each with the number of agents it is assigned to.
+        SkillPage: the skills (each with the number of agents it is assigned
+        to), next_cursor (null on the last page) and total (how many match).
     """
-    return [
-        SkillResponse.model_validate(skill).model_copy(update={"agent_count": count})
-        for skill, count in await skill_service.list_skills(db, user_id)
-    ]
+    rows, next_cursor, total = await skill_service.list_skills(db, user_id, cursor, limit, q)
+    return SkillPage(
+        items=[SkillResponse.model_validate(skill).model_copy(update={"agent_count": count}) for skill, count in rows],
+        next_cursor=next_cursor,
+        total=total,
+    )
+
+
+@router.get("/{skill_id}", response_model=SkillResponse)
+async def get_skill(
+    skill_id: str,
+    user_id: str = Depends(get_current_user_flexible),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """One of the user's skills, with its instructions.
+
+    Raises:
+        HTTPException 422: If not found or not owned by the user.
+    """
+    skill, count = await skill_service.get_skill(db, user_id, skill_id)
+    return SkillResponse.model_validate(skill).model_copy(update={"agent_count": count})
 
 
 @router.delete("/{skill_id}")

@@ -1,9 +1,16 @@
 import { api, idempotent } from "@/lib/axios";
-import type { Skill, SkillUpsertRequest } from "@/types";
+import type { Skill, SkillPage, SkillUpsertRequest } from "@/types";
 
 class SkillService {
-  async getSkills(): Promise<Skill[]> {
-    const { data } = await api.get<Skill[]>("/skills");
+  /** One page of the user's skills, most recently updated first; `q` searches names and descriptions. */
+  async getSkills(params: { q?: string; cursor?: string; limit?: number } = {}): Promise<SkillPage> {
+    const { data } = await api.get<SkillPage>("/skills", { params });
+    return data;
+  }
+
+  /** One skill with its instructions. */
+  async getSkill(id: string): Promise<Skill> {
+    const { data } = await api.get<Skill>(`/skills/${id}`);
     return data;
   }
 

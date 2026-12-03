@@ -54,8 +54,13 @@ GRAPH_STEP_LIMIT = 10_007
 
 # Skills (abyss_agents/skills.py): user-written playbooks that every agent of
 # the user can load on demand. Only names + descriptions are in each model
-# call; instructions are fetched when a skill is used.
-MAX_SKILLS_PER_USER = 20
+# call; instructions are fetched when a skill is used. A user's library has
+# no size limit; the Skills list is read a page at a time.
+SKILLS_PAGE_SIZE = 10
+SKILLS_PAGE_MAX = 100
+# Skill ids in one request (assigning to an agent): a bound on the request's
+# size, not on how many skills a user or an agent can have.
+MAX_SKILL_IDS_PER_REQUEST = 100
 SKILL_NAME_MAX_LENGTH = 64
 SKILL_DESCRIPTION_MAX_LENGTH = 1024
 SKILL_INSTRUCTIONS_MIN_LENGTH = 1024

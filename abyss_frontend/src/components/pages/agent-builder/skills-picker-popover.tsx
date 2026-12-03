@@ -15,6 +15,8 @@ import {
   Skeleton,
 } from "@/components/ui";
 import { useSkills } from "@/components/pages/skills/use-skills";
+import { LoadMore } from "@/components/shared/load-more";
+import { useDebounce } from "@/hooks";
 import type { AgentSkillRef } from "@/types";
 
 interface SkillsPickerPopoverProps {
@@ -27,30 +29,31 @@ interface SkillsPickerPopoverProps {
 
 /** Pick one or more skills from the user's library to add to the agent. */
 export function SkillsPickerPopover({ trigger, assignedIds, onAdd, isAdding = false }: SkillsPickerPopoverProps) {
-  const { data: skills = [], isLoading } = useSkills();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const [picked, setPicked] = useState<Set<string>>(new Set());
+  // Searched on the server, so it finds skills not loaded yet.
+  const query = useDebounce(search.trim(), 300);
+  const { skills, total, isLoading, hasMore, isLoadingMore, loadMore } = useSkills(query);
+  // Without a search: the whole library (whether to offer search, and whether anything is left to add).
+  const library = useSkills();
+  // Picked skills by id: they stay picked when a search hides them.
+  const [picked, setPicked] = useState<Map<string, AgentSkillRef>>(new Map());
   const uid = useId();
 
-  const query = search.trim().toLowerCase();
-  const filtered = skills.filter(
-    (skill) => skill.name.toLowerCase().includes(query) || skill.description.toLowerCase().includes(query),
-  );
-  const available = skills.filter((skill) => !assignedIds.has(skill.id));
+  const anyToAdd = library.total > assignedIds.size;
 
-  const toggle = (id: string) =>
+  const toggle = ({ id, name, description }: AgentSkillRef) =>
     setPicked((prev) => {
-      const next = new Set(prev);
+      const next = new Map(prev);
       if (next.has(id)) next.delete(id);
-      else next.add(id);
+      else next.set(id, { id, name, description });
       return next;
     });
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (!next) {
-      setPicked(new Set());
+      setPicked(new Map());
       setSearch("");
     }
   };
@@ -66,7 +69,7 @@ export function SkillsPickerPopover({ trigger, assignedIds, onAdd, isAdding = fa
           </Button>
         </div>
 
-        {skills.length > 5 && (
+        {library.total > 5 && (
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -84,9 +87,9 @@ export function SkillsPickerPopover({ trigger, assignedIds, onAdd, isAdding = fa
             <Skeleton className="h-4 w-full" />
             <Skeleton className="h-4 w-3/4" />
           </div>
-        ) : filtered.length > 0 ? (
+        ) : skills.length > 0 ? (
           <div className="flex max-h-72 flex-col gap-0.5 overflow-y-auto">
-            {filtered.map((skill) => {
+            {skills.map((skill) => {
               const assigned = assignedIds.has(skill.id);
               return (
                 <Label
@@ -98,7 +101,7 @@ export function SkillsPickerPopover({ trigger, assignedIds, onAdd, isAdding = fa
                     id={`${uid}-skill-${skill.id}`}
                     checked={assigned || picked.has(skill.id)}
                     disabled={assigned || isAdding}
-                    onCheckedChange={() => toggle(skill.id)}
+                    onCheckedChange={() => toggle(skill)}
                     className="mt-0.5"
                   />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -115,10 +118,17 @@ export function SkillsPickerPopover({ trigger, assignedIds, onAdd, isAdding = fa
                 </Label>
               );
             })}
+            {/* The next page loads as the end of the list scrolls into view. */}
+            <LoadMore onLoad={loadMore} active={!!hasMore && !isLoadingMore} />
+            {isLoadingMore && (
+              <p className="px-2 py-1 text-xs text-muted-foreground" role="status">
+                Loading more…
+              </p>
+            )}
           </div>
         ) : (
           <p className="px-2 py-1.5 text-sm text-muted-foreground">
-            {skills.length === 0 ? (
+            {total === 0 && !query ? (
               <>
                 No skills yet. Create one with Add, or in{" "}
                 <Link href="/skills" className="underline hover:text-foreground">
@@ -132,14 +142,14 @@ export function SkillsPickerPopover({ trigger, assignedIds, onAdd, isAdding = fa
           </p>
         )}
 
-        {available.length > 0 && (
+        {anyToAdd && (
           <Button
             type="button"
             size="sm"
             disabled={picked.size === 0 || isAdding}
             loading={isAdding}
             onClick={() => {
-              onAdd(skills.filter((skill) => picked.has(skill.id)).map(({ id, name, description }) => ({ id, name, description })));
+              onAdd([...picked.values()]);
               handleOpenChange(false);
             }}
           >

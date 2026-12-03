@@ -2,7 +2,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
-from constants import MAX_SKILLS_PER_USER, MAX_SUB_AGENTS_PER_AGENT
+from constants import MAX_SKILL_IDS_PER_REQUEST, MAX_SUB_AGENTS_PER_AGENT
 
 
 class SubAgentCreate(BaseModel):
@@ -49,7 +49,7 @@ class AgentCreate(BaseModel):
     system_prompt: str = Field(min_length=1, max_length=32_000)
     tools: list[str] = Field(default=[], max_length=50, description="MCPTool IDs to assign")
     skills: list[str] = Field(
-        default=[], max_length=MAX_SKILLS_PER_USER, description="Skill IDs from the user's library to assign"
+        default=[], max_length=MAX_SKILL_IDS_PER_REQUEST, description="Skill IDs from the user's library to assign"
     )
     sub_agents: list[SubAgentCreate] = Field(default=[], max_length=MAX_SUB_AGENTS_PER_AGENT)
 

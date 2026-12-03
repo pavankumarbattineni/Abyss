@@ -1,14 +1,15 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { format } from "date-fns";
 import { Plus } from "lucide-react";
 
+import { LoadMore } from "@/components/shared/load-more";
 import { PageHeader } from "@/components/shared/page-header";
 import { SearchInput } from "@/components/shared/search-input";
 import { Button, Card, DataTable } from "@/components/ui";
-import { SKILL_LIMITS } from "@/lib/skill-limits";
+import { useDebounce } from "@/hooks";
 import { parseServerDate } from "@/lib/server-date";
 import type { Skill } from "@/types";
 import { SkillActions } from "./skill-actions";
@@ -65,20 +66,14 @@ function buildColumns(onEdit: (skill: Skill) => void): ColumnDef<Skill>[] {
 }
 
 export const SkillsPage = () => {
-  const { data: skills = [], isLoading, isError } = useSkills();
+  // Search by name or description, on the server: it covers skills not loaded yet.
+  const [search, setSearch] = useState("");
+  const query = useDebounce(search.trim(), 300);
+  const { skills, total, isLoading, isError, hasMore, isLoadingMore, loadMore } = useSkills(query);
+  // Without a search, total is the whole library (whether to show the search box).
+  const { total: libraryTotal } = useSkills();
   // undefined = closed, null = new skill, Skill = editing that skill.
   const [editing, setEditing] = useState<Skill | null | undefined>(undefined);
-  const atLimit = skills.length >= SKILL_LIMITS.perUser;
-  // Search by name or description, as the agent builder's skill picker does.
-  const [search, setSearch] = useState("");
-  const query = search.trim().toLowerCase();
-  const shown = useMemo(
-    () =>
-      query
-        ? skills.filter((skill) => skill.name.toLowerCase().includes(query) || skill.description.toLowerCase().includes(query))
-        : skills,
-    [skills, query],
-  );
 
   return (
     <div className="flex flex-col gap-5 p-6">
@@ -89,8 +84,6 @@ export const SkillsPage = () => {
           <Button
             type="button"
             onClick={() => setEditing(null)}
-            disabled={isLoading || atLimit}
-            title={atLimit ? `You can have up to ${SKILL_LIMITS.perUser} skills` : undefined}
           >
             <Plus className="size-4" />
             New skill
@@ -99,17 +92,19 @@ export const SkillsPage = () => {
       />
 
       <Card className="overflow-hidden p-0" suppressHydrationWarning>
-        {!isLoading && (
+        {(libraryTotal > 0 || !isLoading) && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-3 text-sm text-muted-foreground">
-            {skills.length} of {SKILL_LIMITS.perUser} skills
-            {skills.length > 0 && (
+            <span aria-live="polite">
+              {query ? `${total} matching` : `${total} skill${total === 1 ? "" : "s"}`}
+            </span>
+            {libraryTotal > 0 && (
               <SearchInput value={search} onChange={setSearch} label="Search skills" className="w-full sm:w-64" />
             )}
           </div>
         )}
         <DataTable
           columns={buildColumns(setEditing)}
-          data={shown}
+          data={skills}
           isLoading={isLoading}
           onRowClick={setEditing}
           emptyMessage={
@@ -120,6 +115,13 @@ export const SkillsPage = () => {
                 : "No skills yet. Create one here, then add it to any agent in Agent Studio."
           }
         />
+        {/* The next page loads as the end of the list scrolls into view. */}
+        <LoadMore onLoad={loadMore} active={!!hasMore && !isLoadingMore} />
+        {isLoadingMore && (
+          <p className="border-t border-border px-6 py-3 text-center text-xs text-muted-foreground" role="status">
+            Loading more skills…
+          </p>
+        )}
       </Card>
 
       <SkillDrawer

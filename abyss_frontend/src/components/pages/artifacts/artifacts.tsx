@@ -4,9 +4,10 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { parseAsString, parseAsStringLiteral, useQueryStates } from "nuqs";
 
 import { ArtifactCard } from "@/components/shared/artifacts";
+import { LoadMore } from "@/components/shared/load-more";
 import { PageHeader } from "@/components/shared/page-header";
 import { SearchInput } from "@/components/shared/search-input";
-import { Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui";
 import { useDebounce } from "@/hooks";
 import { ARTIFACT_TYPE_LABELS, artifactKeys } from "@/lib/artifacts";
 import { agentService, artifactService } from "@/services";
@@ -14,7 +15,10 @@ import type { Agent, ArtifactType } from "@/types";
 
 const TYPES = Object.keys(ARTIFACT_TYPE_LABELS) as ArtifactType[];
 const ALL = "all";
-const PAGE_SIZE = 24;
+// Four rows of three: the first page fills a screen (3 x 3) with a row below it,
+// and the next page loads as the end of the list scrolls into view.
+const PAGE_SIZE = 12;
+const GRID = "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3";
 
 /**
  * Every artifact the user's agents wrote, most recently changed first; filter
@@ -86,9 +90,9 @@ export function ArtifactsPage() {
       </div>
 
       {isLoading ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: 6 }).map((_, index) => (
-            <div key={index} className="aspect-[16/12] animate-pulse rounded-xl border border-border bg-muted/30" />
+        <div className={GRID}>
+          {Array.from({ length: 9 }).map((_, index) => (
+            <div key={index} className="aspect-[16/12] animate-pulse rounded-xl border border-border bg-muted/30 lg:aspect-[16/10]" />
           ))}
         </div>
       ) : isError ? (
@@ -106,7 +110,7 @@ export function ArtifactsPage() {
         </div>
       ) : (
         <>
-          <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <ul className={GRID}>
             {artifacts.map((artifact) => (
               <li key={artifact.id} className="flex">
                 <ArtifactCard
@@ -118,14 +122,16 @@ export function ArtifactsPage() {
                   updatedAt={artifact.updated_at}
                   detail={`${artifact.agent_name} · ${ARTIFACT_TYPE_LABELS[artifact.type]}`}
                   layout="tile"
+                  compact
                 />
               </li>
             ))}
           </ul>
-          {hasNextPage && (
-            <Button variant="outline" className="self-center" onClick={() => fetchNextPage()} disabled={isFetchingNextPage}>
-              {isFetchingNextPage ? "Loading…" : "Show more"}
-            </Button>
+          <LoadMore onLoad={() => void fetchNextPage()} active={!!hasNextPage && !isFetchingNextPage} />
+          {isFetchingNextPage && (
+            <p className="text-center text-xs text-muted-foreground" role="status">
+              Loading more artifacts…
+            </p>
           )}
         </>
       )}

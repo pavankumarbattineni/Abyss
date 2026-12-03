@@ -3,8 +3,10 @@ from typing import Annotated, Optional
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
+from schemas.pagination import CursorPage
+
 from constants import (
-    MAX_SKILLS_PER_USER,
+    MAX_SKILL_IDS_PER_REQUEST,
     SKILL_DESCRIPTION_MAX_LENGTH,
     SKILL_INSTRUCTIONS_MAX_LENGTH,
     SKILL_INSTRUCTIONS_MIN_LENGTH,
@@ -62,7 +64,13 @@ class SkillResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class SkillPage(CursorPage[SkillResponse]):
+    """One page of the Skills list, with how many skills match in all."""
+
+    total: int
+
+
 class AgentSkillsAssign(BaseModel):
     """Skills from the user's library to assign to an agent (already assigned ones are skipped)."""
 
-    skill_ids: list[str] = Field(min_length=1, max_length=MAX_SKILLS_PER_USER)
+    skill_ids: list[str] = Field(min_length=1, max_length=MAX_SKILL_IDS_PER_REQUEST)
