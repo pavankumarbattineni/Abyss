@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppWindow, CodeXml, Copy, Download, Play, RotateCw, TriangleAlert } from "lucide-react";
 import { useTheme } from "next-themes";
 
@@ -103,6 +103,11 @@ export function CodePreview({ kind, language, code, variant = "block" }: CodePre
   const [fullscreen, setFullscreen] = useFullscreen();
   const [reloadKey, setReloadKey] = useState<number>(0);
   const frameRef = useRef<HTMLIFrameElement>(null);
+  // The page sees the browser's light/dark setting, not the app's: the app's
+  // theme is sent in (lib/code-preview.ts previewColorScheme) when the page
+  // starts, when it's ready, and whenever the theme changes.
+  const appTheme = resolvedTheme === "dark" || resolvedTheme === "light" ? resolvedTheme : null;
+  const appThemeRef = useRef(appTheme);
   // Safety net for navigation the frame can't stop by itself (lib/code-preview.ts
   // turns "#..." links and location changes into in-page hash changes). Every
   // load of our own page reports "alive" on this run's channel as its very
@@ -167,6 +172,15 @@ export function CodePreview({ kind, language, code, variant = "block" }: CodePre
       return { ...current, ...change(current) };
     });
 
+  const sendTheme = useCallback(() => {
+    const theme = appThemeRef.current;
+    if (theme) frameRef.current?.contentWindow?.postMessage({ channel, type: "theme", data: theme }, "*");
+  }, [channel]);
+  useEffect(() => {
+    appThemeRef.current = appTheme;
+    sendTheme();
+  }, [sendTheme, appTheme]);
+
   // Messages from this preview's frame only: height, ready, errors.
   useEffect(() => {
     if (!doc) return;
@@ -194,8 +208,10 @@ export function CodePreview({ kind, language, code, variant = "block" }: CodePre
         const seen = alives.current.channel === channel ? alives.current.count + 1 : 1;
         alives.current = { channel, count: seen };
         updateFrame(() => ({ alive: true }));
+        sendTheme();
       } else if (data.type === "ready") {
         updateFrame(() => ({ ready: true, alive: true }));
+        sendTheme();
       } else if (data.type === "environment") {
         const message = String((data.data as { message?: unknown } | null)?.message ?? "").slice(0, 300);
         if (message) updateFrame((c) => ({ notices: c.notices.includes(message) ? c.notices : [...c.notices, message] }));
