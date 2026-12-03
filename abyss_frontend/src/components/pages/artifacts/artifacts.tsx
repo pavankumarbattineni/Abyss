@@ -18,7 +18,7 @@ const ALL = "all";
 // Four rows of three: the first page fills a screen (3 x 3) with a row below it,
 // and the next page loads as the end of the list scrolls into view.
 const PAGE_SIZE = 12;
-const GRID = "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3";
+const GRID = "grid grid-cols-1 gap-4.5 sm:grid-cols-2 lg:grid-cols-3";
 
 /**
  * Every artifact the user's agents wrote, most recently changed first; filter
