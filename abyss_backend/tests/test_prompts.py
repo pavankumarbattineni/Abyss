@@ -128,7 +128,9 @@ def test_prompts_stay_within_their_size_budget():
     received it. -~1,470 (parent) with the abyss-ui component reference and the
     live-preview rules fetched on demand (get_visual_format guides), and a
     repeated parallel-calls line dropped. +~690 (parent) for the Artifacts
-    section (when to write one, edit instead of rewriting, long pages in parts)."""
+    section (when to write one, edit instead of rewriting, long pages in parts).
+    +~26 (parent) for Excel workbooks as spreadsheet artifacts (CSV and datasets
+    in answers stay spreadsheet blocks)."""
     assert len(build_parent_prompt("", [])) < 7100
     assert len(build_parent_prompt("", SUBS)) < 8450  # + delegation rules
     assert len(build_sub_agent_prompt("")) < 2650

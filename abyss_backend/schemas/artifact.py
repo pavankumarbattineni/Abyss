@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from constants import ARTIFACT_TITLE_MAX_LENGTH
 
-ArtifactType = Literal["html", "react", "markdown"]
+ArtifactType = Literal["html", "react", "markdown", "spreadsheet"]
 
 
 class ArtifactSummary(BaseModel):

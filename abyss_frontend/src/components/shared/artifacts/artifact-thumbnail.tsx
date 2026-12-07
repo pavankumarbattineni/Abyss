@@ -4,7 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText } from "lucide-react";
 
-import { artifactKeys, artifactPreviewKind, artifactLanguage } from "@/lib/artifacts";
+import { artifactKeys, artifactPreviewKind, artifactLanguage, parseWorkbook } from "@/lib/artifacts";
+import { cn } from "@/lib/utils";
+import type { SpreadsheetData } from "@/lib/visuals/schemas";
+import { displayCell } from "@/lib/visuals/spreadsheet";
 import { artifactService } from "@/services";
 import type { ArtifactType } from "@/types";
 import { CodePreview } from "../code-preview";
@@ -55,7 +58,8 @@ const dataUrlToBlob = (url: string) => {
  * What an artifact looks like, small. A page or component: its stored picture
  * when there is one of this version; otherwise it runs, scaled down from
  * desktop width (still, not interactive), and the picture it makes is stored
- * for next time. A document: its opening lines. Fills its box (the card's
+ * for next time. A spreadsheet: the top of its first sheet. A document: its
+ * opening lines. Fills its box (the card's
  * frame). Loaded only once it scrolls into view.
  */
 export function ArtifactThumbnail({ id, type, version, excerpt, thumbnailVersion }: ArtifactThumbnailProps) {
@@ -114,6 +118,8 @@ export function ArtifactThumbnail({ id, type, version, excerpt, thumbnailVersion
         <img src={stored} alt="" className="size-full object-cover object-top" draggable={false} />
       ) : kind && data && live ? (
         <CodePreview kind={kind} language={artifactLanguage(type)} code={data.content} variant="thumbnail" onCapture={keep} />
+      ) : type === "spreadsheet" ? (
+        data ? <WorkbookThumbnail workbook={parseWorkbook(data.content, "")} /> : <div className="size-full animate-pulse bg-muted/40" />
       ) : !kind && (excerpt ?? data?.content) ? (
         <div className="absolute inset-0 overflow-hidden px-3 pt-2.5 text-[10px] leading-snug text-muted-foreground">
           <FileText className="mb-1.5 size-3.5 text-foreground/60" aria-hidden="true" />
@@ -123,5 +129,44 @@ export function ArtifactThumbnail({ id, type, version, excerpt, thumbnailVersion
         <div className="size-full animate-pulse bg-muted/40" />
       )}
     </div>
+  );
+}
+
+const NUMERIC = new Set(["number", "integer", "currency", "percent"]);
+
+/** The top left of a workbook's first sheet: its header and first rows, like a spreadsheet app. */
+function WorkbookThumbnail({ workbook }: { workbook: SpreadsheetData | null }) {
+  const sheet = workbook?.sheets[0];
+  if (!sheet) return <div className="size-full bg-muted/30" />;
+  const columns = sheet.columns.slice(0, 5);
+  return (
+    <table className="w-full table-fixed border-collapse font-sans text-[9px] leading-tight">
+      <thead>
+        <tr className="bg-muted/60">
+          {columns.map((column, c) => (
+            <th key={c} className="truncate border-r border-b border-border-soft px-1.5 py-1 text-left font-semibold text-foreground last:border-r-0">
+              {column.label}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {sheet.rows.slice(0, 8).map((row, r) => (
+          <tr key={r}>
+            {columns.map((column, c) => (
+              <td
+                key={c}
+                className={cn(
+                  "truncate border-r border-b border-border-soft px-1.5 py-1 text-muted-foreground last:border-r-0",
+                  NUMERIC.has(column.type) && "text-right tabular-nums",
+                )}
+              >
+                {displayCell(row[c] ?? null, column)}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }

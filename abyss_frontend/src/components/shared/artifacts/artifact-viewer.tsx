@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactElement, useEffect, useRef, useState } from "react";
+import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, CodeXml, Copy, Download, Eye, Maximize2, MessagesSquare, Minimize2, Pencil, RotateCcw, Trash2, X } from "lucide-react";
@@ -24,18 +24,21 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui";
+import { SpreadsheetVisual } from "@/components/visuals/spreadsheet";
 import {
   ARTIFACT_TYPE_LABELS,
   artifactFile,
   artifactKeys,
   artifactLanguage,
   artifactPreviewKind,
+  parseWorkbook,
   useArtifactBesideChat,
   useArtifactViewer,
 } from "@/lib/artifacts";
 import { formatCode } from "@/lib/format-code";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { parseServerDate } from "@/lib/server-date";
+import { fileBase, workbookBlob } from "@/lib/visuals/spreadsheet";
 import { cn } from "@/lib/utils";
 import { artifactService } from "@/services";
 import type { ArtifactDetail } from "@/types";
@@ -197,6 +200,24 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
     staleTime: Infinity,
   });
   const code = formatted ?? content?.content;
+  // A spreadsheet's workbook, shown as its sheets and saved as .xlsx (its code is the JSON).
+  const isSheet = detail?.type === "spreadsheet";
+  const title = detail?.title ?? "";
+  const workbook = useMemo(() => (isSheet && content ? parseWorkbook(content.content, title) : null), [isSheet, title, content]);
+  const download = async () => {
+    if (!content || !detail) return;
+    if (detail.type === "spreadsheet") {
+      if (!workbook) return;
+      try {
+        downloadBlob(await workbookBlob(workbook.sheets), `${fileBase(workbook.filename ?? detail.title)}.xlsx`);
+      } catch {
+        toast.error("The Excel file couldn't be created. Try again.");
+      }
+      return;
+    }
+    const file = artifactFile(detail.title, detail.type, formatted ?? (await formatCode(content.content, detail.type)));
+    downloadBlob(file.blob, file.name);
+  };
 
   const changed =(next: ArtifactDetail) => {
     queryClient.setQueryData(artifactKeys.detail(id), next);
@@ -318,16 +339,8 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
                 >
                   <Copy /> Copy
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={!content}
-                  onSelect={async () => {
-                    if (!content) return;
-                    const text = formatted ?? (await formatCode(content.content, detail.type));
-                    const file = artifactFile(detail.title, detail.type, text);
-                    downloadBlob(file.blob, file.name);
-                  }}
-                >
-                  <Download /> Download
+                <DropdownMenuItem disabled={!content || (detail.type === "spreadsheet" && !workbook)} onSelect={download}>
+                  <Download /> {detail.type === "spreadsheet" ? "Download Excel" : "Download"}
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={startRename}>
                   <Pencil /> Rename
@@ -400,6 +413,17 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
         ) : kind ? (
           // A new key per version: the page restarts from that version's code.
           <CodePreview key={`${id}-${content.version}`} kind={kind} language={language} code={content.content} variant="fill" />
+        ) : detail.type === "spreadsheet" ? (
+          workbook ? (
+            // A new key per version: tabs, search and sort start over.
+            <div key={`${id}-${content.version}`} className="h-full p-3 sm:p-4">
+              <SpreadsheetVisual data={workbook} csv={false} fill />
+            </div>
+          ) : (
+            <p className="mx-auto max-w-md px-6 py-16 text-center font-sans text-sm text-muted-foreground">
+              This version&apos;s data can&apos;t be read as a workbook. View its code to see it.
+            </p>
+          )
         ) : (
           <div className="h-full overflow-auto">
             <article className="mx-auto max-w-3xl px-5 py-8 sm:px-8">

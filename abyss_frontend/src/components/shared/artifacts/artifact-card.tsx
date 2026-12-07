@@ -89,6 +89,7 @@ const FRAME_TINT: Record<ArtifactType, string> = {
   html: "bg-primary/20",
   react: "bg-highlight-soft",
   markdown: "bg-muted",
+  spreadsheet: "bg-success-soft",
 };
 
 /** The preview as a page set in a tinted frame: space left, right and above, cut off at the bottom. */

@@ -10,6 +10,7 @@ is deleted (is_active false) it isn't listed; deleting them for good deletes it.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -25,6 +26,10 @@ from constants import (
     ARTIFACT_THUMBNAIL_MAX_BYTES,
     ARTIFACT_TITLE_MAX_LENGTH,
     ARTIFACT_TYPES,
+    SPREADSHEET_COLUMN_TYPES,
+    SPREADSHEET_MAX_COLUMNS,
+    SPREADSHEET_MAX_ROWS,
+    SPREADSHEET_MAX_SHEETS,
 )
 from database.models import Agent, Artifact, ArtifactVersion, Thread, utcnow
 from utils.errors import ConflictError, NotFoundError
@@ -257,6 +262,7 @@ _HTML_PART = re.compile(
 _HTML_NAME = re.compile(r"""\b(?:id|aria-label)\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 _TAGS = re.compile(r"<[^>]+>")
 _REACT_PART = re.compile(r"^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|const|let|class)\s+\w+")
+_SHEET_NAME = re.compile(r'"name"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _OUTLINE_MAX_ENTRIES = 30
 _OUTLINE_ENTRY_CHARS = 70
 
@@ -274,6 +280,10 @@ def _outline_entries(type: str, lines: list[str]) -> list[tuple[int, str, int]]:
         elif type == "react":
             if _REACT_PART.match(line):
                 entries.append((n, line.strip().rstrip("{").strip(), 1))
+        elif type == "spreadsheet":
+            # Each sheet, where it starts (its rows follow, one per line).
+            if sheet := _SHEET_NAME.search(line):
+                entries.append((n, f'sheet "{sheet.group(1)}"', 1))
         else:
             for match in _HTML_PART.finditer(line):
                 if match.group(1):
@@ -314,6 +324,55 @@ def image_type(data: bytes) -> str | None:
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
     return None
+
+
+_SPREADSHEET_SHAPE = (
+    'A spreadsheet is JSON: {"filename"?, "sheets": [{"name", "columns": [{"label", "type"?, "currency"?}], '
+    '"rows": [[cells in column order], ...]}]}.'
+)
+
+
+def check_workbook(content: str) -> None:
+    """A spreadsheet artifact's content is a workbook the viewer can show and
+    save as .xlsx: said exactly what is wrong otherwise, so the agent fixes it."""
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise ArtifactError(f"The spreadsheet isn't valid JSON (line {exc.lineno}, column {exc.colno}: {exc.msg}).") from None
+    sheets = data.get("sheets") if isinstance(data, dict) else None
+    if not isinstance(sheets, list) or not sheets:
+        raise ArtifactError(f"No sheets. {_SPREADSHEET_SHAPE}")
+    if len(sheets) > SPREADSHEET_MAX_SHEETS:
+        raise ArtifactError(f"{len(sheets)} sheets; at most {SPREADSHEET_MAX_SHEETS}.")
+    for s, sheet in enumerate(sheets, 1):
+        where = f"Sheet {s}" + (f" ({sheet['name']})" if isinstance(sheet, dict) and isinstance(sheet.get("name"), str) else "")
+        columns = sheet.get("columns") if isinstance(sheet, dict) else None
+        if not isinstance(columns, list) or not columns:
+            raise ArtifactError(f"{where} has no columns. {_SPREADSHEET_SHAPE}")
+        if len(columns) > SPREADSHEET_MAX_COLUMNS:
+            raise ArtifactError(f"{where} has {len(columns)} columns; at most {SPREADSHEET_MAX_COLUMNS}.")
+        for c, column in enumerate(columns, 1):
+            label = column if isinstance(column, str) else column.get("label") if isinstance(column, dict) else None
+            if not isinstance(label, str) or not label.strip():
+                raise ArtifactError(f'{where}, column {c}: give it a "label".')
+            kind = column.get("type", "text") if isinstance(column, dict) else "text"
+            if kind not in SPREADSHEET_COLUMN_TYPES:
+                raise ArtifactError(f'{where}, column {c}: type {kind!r} isn\'t one of {", ".join(SPREADSHEET_COLUMN_TYPES)}.')
+        rows = sheet.get("rows", [])
+        if not isinstance(rows, list):
+            raise ArtifactError(f'{where}: "rows" must be a list of rows.')
+        if len(rows) > SPREADSHEET_MAX_ROWS:
+            raise ArtifactError(f"{where} has {len(rows)} rows; at most {SPREADSHEET_MAX_ROWS} per sheet (use more sheets).")
+        for r, row in enumerate(rows, 1):
+            if isinstance(row, dict):
+                continue  # keyed by column label
+            if not isinstance(row, list):
+                raise ArtifactError(f"{where}, row {r}: a row is a list of cells in column order.")
+            if len(row) > len(columns):
+                raise ArtifactError(f"{where}, row {r} has {len(row)} cells for {len(columns)} columns.")
+            for cell in row:
+                if cell is not None and not isinstance(cell, (str, int, float, bool)):
+                    raise ArtifactError(f"{where}, row {r}: a cell is text, a number, true/false or null.")
 
 
 def _check_size(content: str) -> None:
@@ -362,6 +421,8 @@ class ArtifactService:
         wrote the current version changes it again, as that version: one answer,
         one version (its first note kept unless it had none)."""
         _check_size(content)
+        if artifact.type == "spreadsheet":
+            check_workbook(content)
         artifact.updated_at = utcnow()
         if stream_id:
             current = (await session.execute(select(ArtifactVersion).where(
@@ -415,6 +476,10 @@ class ArtifactService:
         artifact = await self._locked(session, user_id, artifact_id)
         if title and title.strip() and not append:
             artifact.title = title.strip()[:ARTIFACT_TITLE_MAX_LENGTH]
+        if append and artifact.type == "spreadsheet":
+            raise ArtifactError(
+                "A spreadsheet is saved whole (it must stay valid JSON): replace it, or change it with edit_artifact."
+            )
         if append:
             content = await self._content(session, artifact.id, artifact.current_version) + content
         elif not content.strip():

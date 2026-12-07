@@ -24,7 +24,7 @@ from database.models import Artifact
 from services.artifact_service import ArtifactError, ArtifactService, Edit, find_lines, numbered, outline
 from utils.errors import NotFoundError
 
-ArtifactType = Literal["html", "react", "markdown"]
+ArtifactType = Literal["html", "react", "markdown", "spreadsheet"]
 # The tools whose call carries an artifact's code: the chat shows it as it is written.
 ARTIFACT_WRITE_TOOLS = frozenset({"write_artifact", "edit_artifact"})
 _service = ArtifactService()
@@ -39,7 +39,9 @@ class WriteArtifactInput(BaseModel):
     )
     title: Optional[str] = Field(None, description="Short title (create; optional on replace to rename).")
     type: Optional[ArtifactType] = Field(
-        None, description="create: html (a page), react (a component with export default) or markdown (a document).",
+        None,
+        description="create: html (a page), react (a component with export default), markdown (a document) "
+        "or spreadsheet (an Excel workbook, as JSON).",
     )
     artifact_id: Optional[str] = Field(None, description="The artifact to replace or append to.")
     note: Optional[str] = Field(None, description="What this version is, in a few words.")

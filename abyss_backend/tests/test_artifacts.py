@@ -374,3 +374,81 @@ async def test_a_thumbnail_is_stored_only_for_the_current_version_of_a_page(monk
             return SimpleNamespace(scalar_one_or_none=lambda: jpeg)
     assert await service.thumbnail(Session(), "u1", "a1", 3) == jpeg
     assert await service.thumbnail(Session(), "u1", "a1", 4) is None
+
+
+WORKBOOK = """{
+  "filename": "Budget 2027",
+  "sheets": [
+    {
+      "name": "Summary",
+      "columns": [{"label": "Item"}, {"label": "Amount", "type": "currency", "currency": "INR"}],
+      "rows": [
+        ["Rent", 25000],
+        ["Food", 12000.5],
+        ["Notes", null]
+      ]
+    },
+    {
+      "name": "Q1",
+      "columns": ["Month", {"label": "Spent", "type": "number"}],
+      "rows": [["Jan", 1], {"Month": "Feb", "Spent": 2}]
+    }
+  ]
+}
+"""
+
+
+def test_a_spreadsheet_is_a_workbook_the_viewer_can_show():
+    from services.artifact_service import check_workbook
+
+    check_workbook(WORKBOOK)  # labels or column objects, rows as lists or keyed by label
+    bad = {
+        '{"sheets": [': "isn't valid JSON (line 1",
+        '{"sheets": []}': "No sheets",
+        "[1, 2]": "No sheets",
+        '{"sheets": [{"name": "A", "rows": []}]}': "Sheet 1 (A) has no columns",
+        '{"sheets": [{"columns": [{"type": "text"}]}]}': 'column 1: give it a "label"',
+        '{"sheets": [{"columns": [{"label": "x", "type": "money"}]}]}': "type 'money' isn't one of",
+        '{"sheets": [{"columns": ["x"], "rows": [[1, 2]]}]}': "row 1 has 2 cells for 1 columns",
+        '{"sheets": [{"columns": ["x"], "rows": [[{"f": "SUM(A1)"}]]}]}': "a cell is text, a number",
+        '{"sheets": [{"columns": ["x"], "rows": "1,2"}]}': '"rows" must be a list',
+        '{"sheets": [{"columns": ["x"], "rows": [5]}]}': "a row is a list of cells",
+    }
+    for content, why in bad.items():
+        with pytest.raises(ArtifactError, match=__import__("re").escape(why)):
+            check_workbook(content)
+    with pytest.raises(ArtifactError, match="501 rows; at most 500 per sheet"):
+        check_workbook(json.dumps({"sheets": [{"columns": ["x"], "rows": [[i] for i in range(501)]}]}))
+    with pytest.raises(ArtifactError, match="at most 10"):
+        check_workbook(json.dumps({"sheets": [{"columns": ["x"]}] * 11}))
+
+
+def test_a_spreadsheets_outline_names_its_sheets():
+    assert outline("spreadsheet", WORKBOOK) == [(5, 'sheet "Summary"'), (14, 'sheet "Q1"')]
+
+
+async def test_a_spreadsheet_is_checked_on_every_save_and_never_appended(monkeypatch):
+    from database.models import Artifact
+    from services.artifact_service import ArtifactService
+
+    service = ArtifactService()
+
+    class Session:
+        def add(self, row):
+            pass
+
+        async def execute(self, statement):
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
+
+    sheet = Artifact(id="s1", type="spreadsheet", current_version=1)
+    async def locked(session, user_id, artifact_id):
+        return sheet
+    monkeypatch.setattr(service, "_locked", locked)
+
+    with pytest.raises(ArtifactError, match="saved whole"):
+        await service.write(Session(), "u1", "s1", '], "x": 1}', append=True)
+    with pytest.raises(ArtifactError, match="isn't valid JSON"):
+        await service.write(Session(), "u1", "s1", "{not json", append=False)
+    assert sheet.current_version == 1  # nothing saved
+    await service.write(Session(), "u1", "s1", WORKBOOK, append=False)
+    assert sheet.current_version == 2

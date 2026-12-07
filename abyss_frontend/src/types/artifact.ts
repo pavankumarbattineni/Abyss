@@ -1,5 +1,8 @@
-/** html: a web page; react: a component (export default); markdown: a document. */
-export type ArtifactType = "html" | "react" | "markdown";
+/**
+ * html: a web page; react: a component (export default); markdown: a document;
+ * spreadsheet: an Excel workbook, stored as JSON (lib/artifacts.ts parseWorkbook).
+ */
+export type ArtifactType = "html" | "react" | "markdown" | "spreadsheet";
 
 /** An artifact as listed on cards: no content, except a document's opening lines. */
 export interface ArtifactSummary {

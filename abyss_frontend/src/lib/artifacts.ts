@@ -3,6 +3,7 @@ import { usePathname } from "next/navigation";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 
 import { useMediaQuery } from "@/hooks/use-media-query";
+import { type SpreadsheetData, spreadsheetSchema } from "@/lib/visuals/schemas";
 import type { ArtifactType } from "@/types";
 import type { PreviewKind } from "./code-preview";
 
@@ -10,6 +11,7 @@ export const ARTIFACT_TYPE_LABELS: Record<ArtifactType, string> = {
   html: "Web page",
   react: "React component",
   markdown: "Document",
+  spreadsheet: "Spreadsheet",
 };
 
 /** How each type is shown as code, and saved. */
@@ -17,6 +19,8 @@ const CODE: Record<ArtifactType, { language: string; extension: string; mime: st
   html: { language: "html", extension: "html", mime: "text/html" },
   react: { language: "jsx", extension: "jsx", mime: "text/javascript" },
   markdown: { language: "markdown", extension: "md", mime: "text/markdown" },
+  // Its code is the workbook's JSON; its download is the .xlsx (workbookBlob).
+  spreadsheet: { language: "json", extension: "json", mime: "application/json" },
 };
 
 export const artifactLanguage = (type: ArtifactType) => CODE[type].language;
@@ -24,6 +28,23 @@ export const artifactLanguage = (type: ArtifactType) => CODE[type].language;
 /** The live-preview kind of a page or component; null for a document (rendered as Markdown). */
 export const artifactPreviewKind = (type: ArtifactType): PreviewKind | null =>
   type === "html" ? "html" : type === "react" ? "react" : null;
+
+/**
+ * A spreadsheet artifact's workbook, read with the chat spreadsheet block's
+ * rules (sheet names made Excel-safe, rows padded to their columns); null when
+ * its JSON can't be read. The file is named after the workbook, else the artifact.
+ */
+export function parseWorkbook(content: string, title: string): SpreadsheetData | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(content);
+  } catch {
+    return null;
+  }
+  if (!json || typeof json !== "object" || Array.isArray(json)) return null;
+  const parsed = spreadsheetSchema.safeParse({ ...json, format: "spreadsheet", title });
+  return parsed.success ? parsed.data : null;
+}
 
 /** "Pricing page" + html -> pricing-page.html */
 export function artifactFile(title: string, type: ArtifactType, content: string): { name: string; blob: Blob } {
