@@ -382,6 +382,8 @@ GUIDES["artifact"] = (
     "closed tags, every function and variable defined before use, ids and "
     "selectors that match, no imports or files beyond those allowed below. "
     "Don't read it back afterwards to check it: it is in your own message.\n"
+    "- Write code as a person would read it: indented, one statement, rule or "
+    "element per line, never minified or crammed onto a few long lines.\n"
     "- Later changes: edit_artifact with exact replacements of only what must "
     "change, keeping the existing design; replace it whole only for a redesign. "
     "A long page: write its first part, then add the rest with mode append.\n\n"

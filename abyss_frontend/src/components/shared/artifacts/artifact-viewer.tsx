@@ -25,6 +25,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui";
 import { ARTIFACT_TYPE_LABELS, artifactFile, artifactKeys, artifactLanguage, artifactPreviewKind, useArtifactViewer } from "@/lib/artifacts";
+import { formatCode } from "@/lib/format-code";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { parseServerDate } from "@/lib/server-date";
 import { artifactService } from "@/services";
@@ -80,8 +81,19 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
     enabled: shown !== null,
     staleTime: Infinity,
   });
+  // The code laid out for reading (lib/format-code.ts), for the code view, Copy and
+  // Download; the preview runs it as stored. Prepared once the code or the menu is
+  // opened, so a preview alone never loads the formatter.
+  const [wantsCode, setWantsCode] = useState(false);
+  const { data: formatted } = useQuery({
+    queryKey: [...artifactKeys.version(id, shown ?? 0), "formatted"],
+    queryFn: () => formatCode(content!.content, detail!.type),
+    enabled: !!content && !!detail && (wantsCode || mode === "code"),
+    staleTime: Infinity,
+  });
+  const code = formatted ?? content?.content;
 
-  const changed = (next: ArtifactDetail) => {
+  const changed =(next: ArtifactDetail) => {
     queryClient.setQueryData(artifactKeys.detail(id), next);
     void queryClient.invalidateQueries({ queryKey: ["artifacts", "list"] });
   };
@@ -178,7 +190,7 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
             </Hint>
           )}
           {detail && renaming === null && (
-            <DropdownMenu>
+            <DropdownMenu onOpenChange={(open) => open && setWantsCode(true)}>
               <Hint label="Options">
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="icon-sm" aria-label="Options" className="shrink-0 data-[state=open]:bg-surface-hover">
@@ -196,16 +208,17 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
                   {mode === "preview" ? "View code" : "View preview"}
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  disabled={!content}
-                  onSelect={() => content && copyText(content.content, detail.type === "markdown" ? "Document" : "Code")}
+                  disabled={!code}
+                  onSelect={() => code && copyText(code, detail.type === "markdown" ? "Document" : "Code")}
                 >
                   <Copy /> Copy
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   disabled={!content}
-                  onSelect={() => {
+                  onSelect={async () => {
                     if (!content) return;
-                    const file = artifactFile(detail.title, detail.type, content.content);
+                    const text = formatted ?? (await formatCode(content.content, detail.type));
+                    const file = artifactFile(detail.title, detail.type, text);
                     downloadBlob(file.blob, file.name);
                   }}
                 >
@@ -263,7 +276,7 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
           <div className="size-full animate-pulse bg-muted/30" />
         ) : mode === "code" ? (
           <div className="h-full overflow-auto p-3 sm:p-4">
-            <CodeBlock language={language} code={content.content} />
+            <CodeBlock language={language} code={code ?? content.content} />
           </div>
         ) : kind ? (
           // A new key per version: the page restarts from that version's code.
