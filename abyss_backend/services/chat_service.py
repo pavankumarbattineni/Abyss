@@ -20,6 +20,7 @@ from constants import (
     GRAPH_STEP_LIMIT,
     LLM_SOURCE_BYOK,
     LLM_SOURCE_DEFAULT,
+    MESSAGE_PAGE_QUESTIONS,
     ORPHANED_STREAM_SECONDS,
     STREAM_ORPHAN_GRACE_SECONDS,
     REASONING_MODE_NATIVE,
@@ -59,7 +60,7 @@ from utils.reasoning_steps import normalize_reasoning
 from utils.structured_output import ask_structured
 from utils.thread_title import TITLE_SYSTEM_PROMPT, ThreadTitle, clean_title, fallback_title, title_request
 from utils.db import unique_violation
-from utils.pagination import newest_first, older_than, split_page
+from utils.pagination import from_row_on, newest_first, older_than, split_page
 from utils.errors import NotFoundError
 import utils.stream_manager as stream_manager
 from utils import stream_relay
@@ -1436,10 +1437,14 @@ class ChatService:
         return ActiveStreamResponse(stream_id=record.id, status=record.status)
 
     async def get_messages(
-        self, session: AsyncSession, thread_id: str, user_id: str, before: str | None = None, limit: int = 20,
+        self, session: AsyncSession, thread_id: str, user_id: str, before: str | None = None,
+        limit: int = MESSAGE_PAGE_QUESTIONS,
     ) -> dict:
-        """One page of a thread's messages: the newest `limit` (or the ones before
-        `before`, a previous page's next_cursor), oldest first within the page.
+        """One page of a thread: its newest `limit` questions (or the ones before
+        `before`, a previous page's next_cursor) with everything that followed
+        each -- answer, error notice, summary -- oldest first. Paged by question,
+        so a question and its answer are never on different pages, however many
+        rows a turn left.
 
         Assistant messages include the reasoning dict from the associated
         StreamRecord so the UI can show query → reasoning → final response
@@ -1455,14 +1460,20 @@ class ChatService:
         if not thread_result.scalar_one_or_none():
             raise NotFoundError("Thread not found")
 
-        msg_result = await session.execute(
-            select(Message)
-            .where(Message.thread_id == thread_id, *older_than(Message.created_at, Message.id, before))
+        in_range = [Message.thread_id == thread_id, *older_than(Message.created_at, Message.id, before)]
+        # The page's questions, newest first, and one more to know if older ones remain.
+        questions = (await session.execute(
+            select(Message.created_at, Message.id)
+            .where(*in_range, Message.role == "user")
             .order_by(*newest_first(Message.created_at, Message.id))
             .limit(limit + 1)
-        )
-        newest, next_cursor = split_page(msg_result.scalars().all(), limit, lambda m: (m.created_at, m.id))
-        messages = list(reversed(newest))
+        )).all()
+        page, next_cursor = split_page(questions, limit, lambda q: (q.created_at, q.id))
+        if next_cursor:  # older questions remain: this page starts at its oldest question
+            in_range.append(from_row_on(Message.created_at, Message.id, page[-1].created_at, page[-1].id))
+        messages = (await session.execute(
+            select(Message).where(*in_range).order_by(Message.created_at, Message.id)
+        )).scalars().all()
 
         # Each answer's reasoning steps, from its run.
         answer_ids = [m.id for m in messages if m.role == "assistant"]

@@ -57,6 +57,9 @@ GRAPH_STEP_LIMIT = 10_007
 # call; instructions are fetched when a skill is used. A user's library has
 # no size limit; the Skills list is read a page at a time.
 SKILLS_PAGE_SIZE = 10
+# A thread's messages are read a page at a time: this many questions, each
+# with what followed it (its answer, an error notice, a summary).
+MESSAGE_PAGE_QUESTIONS = 10
 SKILLS_PAGE_MAX = 100
 # Skill ids in one request (assigning to an agent): a bound on the request's
 # size, not on how many skills a user or an agent can have.
