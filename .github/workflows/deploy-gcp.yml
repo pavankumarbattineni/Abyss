@@ -1,0 +1,222 @@
+# Continuous Deployment to Google Cloud Run (backend) + Vercel (frontend).
+#
+#   CI green on development (push/merge)
+#     -> migrate-staging : migrations + catalog seed on the Neon *staging* branch
+#     -> deploy          : PAUSES for approval (environment "production"), then
+#                          migrates Neon production, builds the backend image,
+#                          pushes it to Artifact Registry, deploys that exact
+#                          commit to Cloud Run, waits until /health reports it,
+#                          then deploys the frontend to Vercel.
+#
+# Replaces the Render deploy (deploy.yml) while the backend runs on GCP; that
+# workflow and every Render setting are kept as they are, only switched off in
+# the Actions tab, for moving back to Render later.
+#
+# Manual run (Actions tab -> Deploy (GCP) -> Run workflow) deploys any commit,
+# e.g. to roll back; "frontend" off deploys only the backend.
+#
+# Sign-in: Workload Identity Federation -- GitHub's short-lived token is
+# exchanged for the abyss-deployer service account; no key is stored anywhere.
+# Secrets live in Secret Manager (ABYSS_CONFIG, ABYSS_FIREBASE_ADMIN_CONFIG)
+# and are read by the service's own account (abyss-backend) at run time.
+# GitHub configuration used here (unchanged from deploy.yml):
+#   Environment staging    : secret ABYSS_CONFIG (DB = Neon staging branch)
+#   Environment production : secrets ABYSS_CONFIG (DB = Neon production),
+#                            VERCEL_DEPLOY_HOOK_URL; required reviewer = you
+name: Deploy (GCP)
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [development]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit SHA to deploy (empty = latest development)"
+        required: false
+        default: ""
+      frontend:
+        description: "Also deploy the frontend (Vercel)"
+        type: boolean
+        default: true
+
+# One production deploy at a time (the same group as deploy.yml), never
+# cancelling one that may be half-way through migrating the database.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GCP_PROJECT: abyss-prod-517005
+  GCP_REGION: asia-southeast1
+  SERVICE: abyss-backend
+  IMAGE: asia-southeast1-docker.pkg.dev/abyss-prod-517005/abyss/backend
+  WIF_PROVIDER: projects/165315952954/locations/global/workloadIdentityPools/github/providers/abyss-repo
+  DEPLOYER: abyss-deployer@abyss-prod-517005.iam.gserviceaccount.com
+  RUNTIME: abyss-backend@abyss-prod-517005.iam.gserviceaccount.com
+  ALLOWED_ORIGINS: https://abyss-fleet.vercel.app
+
+jobs:
+  # ---------------------------------------------------------------------------
+  resolve:
+    name: Resolve commit
+    # Only after a *successful* CI run for a push to development (a merge),
+    # never for pull-request CI runs -- or a manual run.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: development
+          fetch-depth: 0
+      - id: sha
+        env:
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          ref="${CI_SHA:-${INPUT_REF:-development}}"
+          sha=$(git rev-parse --verify "${ref}^{commit}")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Deploying commit \`$sha\` to Cloud Run" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  migrate-staging:
+    name: Migrate staging (rehearsal)
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    defaults:
+      run:
+        working-directory: abyss_backend
+    env:
+      ABYSS_CONFIG: ${{ secrets.ABYSS_CONFIG }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: abyss_backend/uv.lock
+      - run: uv sync --frozen --no-dev
+      - name: Migrate + seed (Neon staging)
+        run: uv run python scripts/migrate.py
+
+  # ---------------------------------------------------------------------------
+  deploy:
+    name: Deploy production (Cloud Run)
+    needs: [resolve, migrate-staging]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # Required reviewers on this environment make the job wait for approval.
+    environment:
+      name: production
+      url: ${{ steps.url.outputs.url }}
+    permissions:
+      contents: read
+      id-token: write # GitHub's OIDC token, exchanged for the deployer account
+    env:
+      SHA: ${{ needs.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: abyss_backend/uv.lock
+      - run: uv sync --frozen --no-dev
+        working-directory: abyss_backend
+
+      # 1) Schema first: the new code may need it; the running old code keeps
+      #    working as long as migrations only add (expand, then contract later).
+      - name: Migrate + seed (Neon production)
+        working-directory: abyss_backend
+        env:
+          ABYSS_CONFIG: ${{ secrets.ABYSS_CONFIG }}
+        run: uv run python scripts/migrate.py
+
+      # 2) Sign in to Google Cloud as the deployer (no stored key).
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      # 3) The same image CI builds and scans, tagged with the commit.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build and push the backend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: abyss_backend
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.SHA }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend,ignore-error=true
+
+      # 4) Deploy exactly this image. Always-on CPU (answers stream and work
+      #    continues in the background), 2 GiB, one instance kept warm, one
+      #    uvicorn worker (state of running streams lives in the process).
+      #    --no-invoker-iam-check makes the API public without an "allUsers"
+      #    grant, which an organisation's domain-restriction policy can refuse.
+      - name: Deploy to Cloud Run
+        run: |
+          gcloud run deploy "$SERVICE" \
+            --project="$GCP_PROJECT" --region="$GCP_REGION" \
+            --image="$IMAGE:$SHA" \
+            --service-account="$RUNTIME" \
+            --set-secrets="ABYSS_CONFIG=ABYSS_CONFIG:latest,ABYSS_FIREBASE_ADMIN_CONFIG=ABYSS_FIREBASE_ADMIN_CONFIG:latest" \
+            --set-env-vars="^@^ABYSS_ALLOWED_ORIGINS=$ALLOWED_ORIGINS@IMAGE_TAG=$SHA" \
+            --cpu=1 --memory=2Gi --no-cpu-throttling --cpu-boost \
+            --min-instances=1 --max-instances=1 --concurrency=80 \
+            --timeout=3600 --execution-environment=gen2 \
+            --no-invoker-iam-check \
+            --quiet
+
+      # 5) "Deployed" isn't "serving": wait until /health reports this commit.
+      - id: url
+        name: Wait for the new backend version
+        run: |
+          url=$(gcloud run services describe "$SERVICE" --project="$GCP_PROJECT" \
+                --region="$GCP_REGION" --format='value(status.url)')
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          deadline=$((SECONDS + 600))
+          until body=$(curl -fsS --max-time 30 "$url/health") \
+                && echo "$body" | grep -q "\"version\":\"$SHA\""; do
+            if [ $SECONDS -ge $deadline ]; then
+              echo "::error::Backend did not report version $SHA within 10 minutes. Last /health: ${body:-unreachable}"
+              exit 1
+            fi
+            echo "waiting... (/health: ${body:-unreachable})"
+            sleep 15
+          done
+          echo "Backend is live at $url: $body"
+
+      # 6) Frontend last, so it never runs against an older backend.
+      - name: Deploy frontend (Vercel)
+        if: github.event_name != 'workflow_dispatch' || inputs.frontend
+        env:
+          HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+        run: curl -fsS -o /dev/null -X POST "$HOOK" && echo "Vercel deploy triggered"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Production deploy (Cloud Run)"
+            echo "- Commit: \`$SHA\`"
+            echo "- Backend: ${{ steps.url.outputs.url }}/health"
+            echo "- Rollback: Cloud Run -> $SERVICE -> Revisions -> route traffic to an earlier one;"
+            echo "  or run this workflow manually with an earlier commit SHA."
+          } >> "$GITHUB_STEP_SUMMARY"
