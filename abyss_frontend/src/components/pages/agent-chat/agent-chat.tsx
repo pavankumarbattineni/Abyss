@@ -14,6 +14,7 @@ import {
   useThreadGone,
   useThreadMessages,
 } from "@/hooks";
+import { useArtifactBesideChat } from "@/lib/artifacts";
 import { mergeMessages } from "@/lib/chat-messages";
 import { cn } from "@/lib/utils";
 import { agentService } from "@/services";
@@ -52,7 +53,15 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
   const mobileThreadsOpen = threadsOpenOn === threadKey;
   const setMobileThreadsOpen = (open: boolean) =>
     setThreadsOpenOn(open ? threadKey : null);
-  const threadsCollapsed = isMobile ? !mobileThreadsOpen : collapsed;
+  // With an artifact open beside the chat, the thread list starts folded to
+  // its rail (room for both); opening it there doesn't change the usual state.
+  const { beside: artifactBeside } = useArtifactBesideChat();
+  const [threadsOpenBeside, setThreadsOpenBeside] = useState(false);
+  const threadsCollapsed = isMobile
+    ? !mobileThreadsOpen
+    : artifactBeside
+      ? !threadsOpenBeside
+      : collapsed;
   const { width, isDragging, handlePointerDown } = useResizablePanel({
     initialWidth: 380,
     minWidth: 220,
@@ -115,7 +124,11 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
           width={isMobile ? 300 : width}
           collapsed={threadsCollapsed}
           onCollapsedChange={
-            isMobile ? (value) => setMobileThreadsOpen(!value) : setCollapsed
+            isMobile
+              ? (value) => setMobileThreadsOpen(!value)
+              : artifactBeside
+                ? (value) => setThreadsOpenBeside(!value)
+                : setCollapsed
           }
           isResizing={isDragging}
           className={

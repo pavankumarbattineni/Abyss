@@ -13,9 +13,10 @@ export default function DashboardLayout({
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <MobileTopBar />
-        <div className="relative min-h-0 flex-1">
-          <main className="h-full overflow-y-auto">{children}</main>
-          {/* Any artifact card opens it here, over the page beside the sidebar (?artifact=<id>). */}
+        <div className="relative flex min-h-0 flex-1">
+          <main className="h-full min-w-0 flex-1 overflow-y-auto">{children}</main>
+          {/* Any artifact card opens it here (?artifact=<id>): beside a chat when
+              there's room, otherwise over the page beside the sidebar. */}
           <Suspense>
             <ArtifactViewerHost />
           </Suspense>

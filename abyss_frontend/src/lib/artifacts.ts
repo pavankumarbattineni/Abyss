@@ -1,5 +1,8 @@
+import { useMemo } from "react";
+import { usePathname } from "next/navigation";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 
+import { useMediaQuery } from "@/hooks/use-media-query";
 import type { ArtifactType } from "@/types";
 import type { PreviewKind } from "./code-preview";
 
@@ -44,11 +47,35 @@ export const artifactKeys = {
  */
 export function useArtifactViewer() {
   const [state, setState] = useQueryStates({ artifact: parseAsString, v: parseAsInteger });
-  return {
-    artifactId: state.artifact,
-    version: state.v,
-    open: (artifactId: string, version?: number) => setState({ artifact: artifactId, v: version ?? null }),
-    showVersion: (version: number) => setState({ v: version }),
-    close: () => setState({ artifact: null, v: null }),
-  };
+  // Stable across renders (setState is), so effects can depend on them.
+  const actions = useMemo(
+    () => ({
+      open: (artifactId: string, version?: number) => setState({ artifact: artifactId, v: version ?? null }),
+      showVersion: (version: number) => setState({ v: version }),
+      /** Show the current version, and keep following it as new ones are written. */
+      followLatest: () => setState({ v: null }),
+      close: () => setState({ artifact: null, v: null }),
+    }),
+    [setState],
+  );
+  return { artifactId: state.artifact, version: state.v, ...actions };
+}
+
+/** From this width a chat page has room for the open artifact beside it (Tailwind's `xl`). */
+export const ARTIFACT_BESIDE_QUERY = "(min-width: 1280px)";
+
+/** An agent's chat: a new one (/agents/<id>) or a thread (/agents/<id>/threads/<threadId>). */
+const CHAT_PATH = /^\/agents\/(?!create$)[^/]+(?:\/threads\/([^/]+))?\/?$/;
+
+/**
+ * Whether the open artifact sits beside the chat (a chat page on a wide
+ * screen) rather than over the page, and the thread of that chat (null for a
+ * new one). Shared by the viewer and the chat page, so they agree.
+ */
+export function useArtifactBesideChat(): { beside: boolean; threadId: string | null } {
+  const { artifactId } = useArtifactViewer();
+  const pathname = usePathname();
+  const wide = useMediaQuery(ARTIFACT_BESIDE_QUERY);
+  const chat = CHAT_PATH.exec(pathname ?? "");
+  return { beside: !!artifactId && !!chat && wide, threadId: chat?.[1] ?? null };
 }
