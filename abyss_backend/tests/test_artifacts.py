@@ -445,6 +445,94 @@ def test_a_spreadsheet_is_a_workbook_the_viewer_can_show():
         check_workbook(json.dumps({"sheets": [{"columns": ["x"]}] * 11}))
 
 
+CELLS_WORKBOOK = {
+    "filename": "Household Budget",
+    "sheets": [
+        {
+            "name": "Summary",
+            "widths": [28, 16, None],
+            "freeze": 4,
+            "merges": ["A1:C1"],
+            "cells": [
+                [{"v": "Monthly Household Budget", "style": "title"}],
+                [{"v": "Sample figures - replace with your own.", "style": "note"}],
+                [],
+                [{"v": "Category", "style": "header"}, {"v": "Budget", "style": "header"}, {"v": "Share", "style": "header"}],
+                ["Rent", {"v": 25000, "fmt": "INR", "style": "input"}, {"f": "=B5/$B$7", "fmt": "percent"}],
+                ["Food", {"v": 12000, "fmt": "INR", "style": "input"}, {"f": "B6/$B$7", "fmt": "percent", "decimals": 1}],
+                [{"v": "Total", "style": "total"}, {"f": "=SUM(B5:B6)", "fmt": "INR", "style": "total"}, {"f": "=SUM(C5:C6)", "fmt": "percent"}],
+            ],
+        },
+        {
+            "name": "Jan-Mar Spending",
+            "cells": [
+                ["Rent", 25000, {"f": "=Summary!B5-B1"}, {"f": "='Jan-Mar Spending'!B1*2"}, {"f": "=IFERROR(B1/0,#N/A)"}],
+                [None, {"v": "2026-01-15", "fmt": "date"}, {"f": "=XLOOKUP(\"Rent\",A1:A2,B1:B2,\"none\")"}, {"f": "=SUM(B:B)+1.5E+3"}, True],
+            ],
+        },
+    ],
+}
+
+
+def test_a_spreadsheet_in_cells_has_working_formulas_formats_and_styles():
+    from services.artifact_service import check_workbook
+
+    check_workbook(json.dumps(CELLS_WORKBOOK))
+
+    def broken(sheet: int, change) -> str:
+        book = json.loads(json.dumps(CELLS_WORKBOOK))
+        change(book["sheets"][sheet])
+        return json.dumps(book)
+
+    def cell(row: int, col: int, value):
+        def change(sheet):
+            sheet["cells"][row][col] = value
+
+        return change
+
+    bad = {
+        broken(0, cell(4, 2, "=B5/B7")): 'text is always text; write a formula as {"f": "=B5/B7"}',
+        broken(0, cell(4, 2, {"v": "=B5"})): 'put a formula in "f"',
+        broken(0, cell(4, 2, {"f": "=VLOOKUPX(A1)"})): "VLOOKUPX() isn't a function the viewer can work out",
+        broken(0, cell(4, 2, {"f": "=SUM(B5:B6"})): "unbalanced parentheses",
+        broken(0, cell(4, 2, {"f": "=Budget!B5"})): "refers to sheet 'Budget', which isn't one of Summary, Jan-Mar Spending",
+        broken(0, cell(4, 2, {"f": "=Jan-Mar Spending!B1"})): "Quote a name with spaces or dashes",
+        broken(0, cell(4, 2, {"f": "=Total*2"})): "uses 'Total', which isn't a cell, a range or a function",
+        broken(0, cell(4, 2, {"f": "=[Book1]Sheet1!A1"})): "uses [ ] or { }",
+        broken(0, cell(4, 2, {"f": '="open'})): 'has an unclosed "text"',
+        broken(0, cell(4, 2, {"f": "=C7*2"})): "A circular reference: Summary!C5 -> Summary!C7 -> Summary!C5.",
+        broken(0, cell(4, 2, {"f": "=C5+1"})): "A circular reference: Summary!C5 -> Summary!C5.",
+        broken(0, cell(4, 2, {"fmt": "money"})): "\"fmt\" 'money' isn't one of text, number, integer, percent, date or a currency code",
+        broken(0, cell(4, 2, {"style": "fancy"})): "\"style\" 'fancy' isn't one of title, note, header, input, total, bold",
+        broken(0, cell(4, 2, {"value": 1})): "'value' isn't a cell key",
+        broken(0, cell(4, 2, {"v": "Jan 5", "fmt": "date"})): 'a date is "YYYY-MM-DD"',
+        broken(0, cell(4, 2, {"v": 1, "decimals": 12})): '"decimals" is a whole number from 0 to 10',
+        broken(0, cell(4, 2, [1])): "a cell is null, text, a number, true/false or an object",
+        broken(0, lambda s: s.update(merges=["A1:B1", "B1:C1"])): "merge 'B1:C1' overlaps another merge",
+        broken(0, lambda s: s.update(merges=["A1"])): "isn't a range like",
+        broken(0, lambda s: s.update(merges=["A1:A1"])): "must cover two or more cells",
+        broken(0, lambda s: s.update(freeze=9)): '"freeze" is how many top rows stay in view, from 0 to its 7 rows',
+        broken(0, lambda s: s.update(widths=[500])): "a column width is from 2 to 100 characters",
+        broken(0, lambda s: s.update(name="Q1/Q2")): "can't be an Excel sheet name",
+        broken(0, lambda s: s.update(name="jan-mar spending")): 'Two sheets are named "Jan-Mar Spending"',
+        broken(0, lambda s: s.pop("cells")): 'Sheet "Summary" has no "cells"',
+        broken(1, lambda s: s["cells"].append([1] * 51)): "row 3 has 51 cells; at most 50",
+    }
+    for content, why in bad.items():
+        with pytest.raises(ArtifactError, match=__import__("re").escape(why)):
+            check_workbook(content)
+    with pytest.raises(ArtifactError, match="501 rows; at most 500 per sheet"):
+        check_workbook(json.dumps({"sheets": [{"name": "S", "cells": [[i] for i in range(501)]}]}))
+    with pytest.raises(ArtifactError, match="at most 1,000"):
+        check_workbook(json.dumps({"sheets": [{"name": "S", "cells": [[{"f": "=" + "+".join(["A1"] * 400)}]]}]}))
+    # A long chain is fine (no recursion limit), and a loop through a range is found.
+    chain = [[1]] + [[{"f": f"=A{r}+1"}] for r in range(1, 500)]
+    check_workbook(json.dumps({"sheets": [{"name": "S", "cells": chain}]}))
+    loop = {"sheets": [{"name": "S", "cells": [[1, {"f": "=SUM(A1:A3)"}], [2], [{"f": "=B1*2"}]]}]}
+    with pytest.raises(ArtifactError, match=r"A circular reference: S!B1 -> S!A3 -> S!B1\."):
+        check_workbook(json.dumps(loop))
+
+
 def test_a_spreadsheets_outline_names_its_sheets():
     assert outline("spreadsheet", WORKBOOK) == [(5, 'sheet "Summary"'), (14, 'sheet "Q1"')]
 

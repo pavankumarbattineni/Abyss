@@ -429,4 +429,6 @@ ARTIFACT_DATA_MAX_BYTES = 1_000_000
 SPREADSHEET_MAX_SHEETS = 10
 SPREADSHEET_MAX_COLUMNS = 50
 SPREADSHEET_MAX_ROWS = 500
+# A formula in a spreadsheet cell, in characters.
+SPREADSHEET_FORMULA_MAX_CHARS = 1000
 SPREADSHEET_COLUMN_TYPES = ("text", "number", "integer", "currency", "percent", "date", "url")

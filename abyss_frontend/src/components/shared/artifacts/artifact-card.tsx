@@ -35,7 +35,8 @@ interface ArtifactCardProps {
 /** An artifact: opens it full screen. */
 export function ArtifactCard({ id, title, type, version, layout, updatedAt, detail, note, excerpt, thumbnailVersion, compact = false }: ArtifactCardProps) {
   const viewer = useArtifactViewer();
-  const label = ARTIFACT_TYPE_LABELS[type];
+  // A spreadsheet is an Excel file: its card says so.
+  const label = type === "spreadsheet" ? `${ARTIFACT_TYPE_LABELS[type]} · XLSX` : ARTIFACT_TYPE_LABELS[type];
   const open = () => viewer.open(id, layout === "inline" ? version : undefined);
 
   if (layout === "inline") {
