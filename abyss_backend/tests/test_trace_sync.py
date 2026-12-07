@@ -219,3 +219,20 @@ def test_large_messages_keep_the_system_prompt_and_the_newest():
 def json_size(value):
     import json
     return json.dumps(value, ensure_ascii=False)
+
+
+def test_turn_output_keeps_only_this_turn():
+    earlier = [{"type": "human", "id": "q1", "content": "first"}, {"type": "ai", "id": "a1", "content": "one"}]
+    this_turn = [{"type": "human", "id": "q2", "content": "second"}, {"type": "ai", "id": "a2", "content": "two"}]
+    inputs = {"messages": [this_turn[0]]}
+    assert ts.turn_output(inputs, {"messages": earlier + this_turn}) == {"messages": this_turn}
+
+
+def test_turn_output_falls_back_to_last_human_and_leaves_others():
+    msgs = [{"type": "human", "content": "a"}, {"type": "ai", "content": "b"},
+            {"type": "human", "content": "c"}, {"type": "ai", "content": "d"}]
+    assert ts.turn_output({"messages": [{"content": "c"}]}, {"messages": msgs})["messages"] == msgs[2:]
+    # First turn, no messages, or not a message payload: unchanged.
+    assert ts.turn_output({"messages": [msgs[0]]}, {"messages": msgs[:2]}) == {"messages": msgs[:2]}
+    assert ts.turn_output({"x": 1}, {"y": 2}) == {"y": 2}
+    assert ts.turn_output(None, "text") == "text"

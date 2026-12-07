@@ -149,6 +149,7 @@ export function TraceWorkspace({ turns, header }: TraceWorkspaceProps) {
             spanId={spanParam}
             turnLabel={labels.get(selectedTraceId)?.text ?? "Trace"}
             actions={turns.length > 1 ? navigation : undefined}
+            onOpenRun={(spanId) => selectSpan(selectedTraceId, spanId)}
           />
         ) : (
           <p className="p-10 text-center text-sm text-muted-foreground">No turns recorded.</p>
@@ -158,8 +159,16 @@ export function TraceWorkspace({ turns, header }: TraceWorkspaceProps) {
   );
 }
 
-/** The chosen run of the chosen turn; the turn itself when no run is chosen. */
-function SelectedRun({ traceId, spanId, turnLabel, actions }: { traceId: string; spanId: string | null; turnLabel: string; actions?: React.ReactNode }) {
+interface SelectedRunProps {
+  traceId: string;
+  spanId: string | null;
+  turnLabel: string;
+  actions?: React.ReactNode;
+  onOpenRun: (spanId: string) => void;
+}
+
+/** The chosen run of the chosen turn: only this turn's runs are looked at. */
+function SelectedRun({ traceId, spanId, turnLabel, actions, onOpenRun }: SelectedRunProps) {
   const { data: trace, isLoading, isError } = useTraceDetail(traceId);
   const spans = useMemo(() => trace?.spans ?? [], [trace]);
   const { timings } = useTimeline(spans);
@@ -187,10 +196,12 @@ function SelectedRun({ traceId, spanId, turnLabel, actions }: { traceId: string;
       <SpanInspector
         key={span.id}
         span={span}
+        spans={spans}
         offsetMs={timings.get(span.id)?.offset ?? 0}
         turnLabel={turnLabel}
         trace={span.id === root?.id ? trace : undefined}
         actions={actions}
+        onOpenRun={onOpenRun}
       />
     </>
   );

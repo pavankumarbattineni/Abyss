@@ -58,7 +58,8 @@ RUN_NAMES = {KIND_AGENT_TURN: "abyss.agent_turn", KIND_THREAD_TITLE: "abyss.thre
 
 # Span metadata worth keeping (LangSmith/LangGraph keys; the rest is noise).
 _META_KEYS = ("ls_provider", "ls_model_name", "ls_model_type", "ls_temperature", "ls_max_tokens",
-              "langgraph_node", "langgraph_step", "langgraph_triggers", "agent_name", "abyss_kind")
+              "langgraph_node", "langgraph_step", "langgraph_triggers", "agent_name", "abyss_kind",
+              "agent_id", "thread_id", "stream_id", "revision_id")
 
 
 # ── Pure helpers (unit-tested) ────────────────────────────────────────────────
@@ -152,6 +153,39 @@ def trim_payload(value: Any, limit: int = PAYLOAD_LIMIT) -> tuple[Any, bool]:
     if len(text) <= limit:
         return json.loads(text), False
     return {"_truncated": text[:limit]}, True
+
+
+def _message_id(message: Any) -> Any:
+    if not isinstance(message, dict):
+        return None
+    kwargs = message.get("kwargs")
+    return message.get("id") if "id" in message and not isinstance(message.get("id"), list) else (
+        kwargs.get("id") if isinstance(kwargs, dict) else None)
+
+
+def _is_human(message: Any) -> bool:
+    if not isinstance(message, dict):
+        return False
+    lc_id = message.get("id")
+    if isinstance(lc_id, list) and lc_id:
+        return lc_id[-1] == "HumanMessage"
+    return message.get("type") == "human" or message.get("role") == "user"
+
+
+def turn_output(inputs: Any, outputs: Any) -> Any:
+    """A turn's own output. The agent returns the whole conversation, so keep
+    its messages from this turn's question on (the question is the input's
+    last message; else the output's last human message). Anything else as-is."""
+    if not isinstance(inputs, dict) or not isinstance(outputs, dict):
+        return outputs
+    asked, said = inputs.get("messages"), outputs.get("messages")
+    if not isinstance(asked, list) or not asked or not isinstance(said, list):
+        return outputs
+    question = _message_id(asked[-1])
+    start = next((i for i, m in enumerate(said) if question is not None and _message_id(m) == question), -1)
+    if start < 0:
+        start = next((i for i in range(len(said) - 1, -1, -1) if _is_human(said[i])), -1)
+    return {**outputs, "messages": said[start:]} if start > 0 else outputs
 
 
 def shape_payload(run_type: str, value: Any) -> tuple[Any, bool]:
@@ -269,7 +303,9 @@ def build_spans(runs: list[Any]) -> list[dict]:
         start, end = to_naive_utc(run.start_time), to_naive_utc(run.end_time)
         details = _token_details(run)
         inputs, in_cut = shape_payload(run.run_type, run.inputs)
-        outputs, out_cut = shape_payload(run.run_type, run.outputs)
+        # The root's output: this turn's messages only, not the conversation so far.
+        raw_out = turn_output(run.inputs, run.outputs) if run.parent_run_id is None else run.outputs
+        outputs, out_cut = shape_payload(run.run_type, raw_out)
         meta = {k: v for k, v in ((run.extra or {}).get("metadata") or {}).items() if k in _META_KEYS}
         if run.tags:
             meta["tags"] = list(run.tags)[:10]

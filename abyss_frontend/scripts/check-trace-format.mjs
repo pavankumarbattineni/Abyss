@@ -27,7 +27,7 @@ const bundled = await build({
     },
   }],
 });
-const { formatCost, formatTokens, formatTokensExact, previewLine, topModels } = await import(
+const { formatCost, formatTokens, formatTokensExact, previewLine, topModels, turnOutput } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 );
 
@@ -73,4 +73,11 @@ for (const key of ["total_tokens", "input_tokens", "output_tokens", "cache_read_
 }
 assert.equal(topModels(seven.slice(0, 5)).length, 5);
 assert.equal(topModels(seven.slice(0, 5)).some((r) => r.others), false);
+// A turn's output: only its own messages (the agent returns the whole conversation).
+const q1 = { type: "human", id: "q1", content: "first" }, a1 = { type: "ai", id: "a1", content: "one" };
+const q2 = { type: "human", id: "q2", content: "second" }, a2 = { type: "ai", id: "a2", content: "two" };
+assert.deepEqual(turnOutput({ messages: [q2] }, { messages: [q1, a1, q2, a2] }), { value: { messages: [q2, a2] }, leftOut: 2 });
+assert.deepEqual(turnOutput({ messages: [{ content: "x" }] }, { messages: [q1, a1, q2, a2] }).value, { messages: [q2, a2] });
+assert.deepEqual(turnOutput({ messages: [q1] }, { messages: [q1, a1] }), { value: { messages: [q1, a1] }, leftOut: 0 });
+assert.deepEqual(turnOutput({ a: 1 }, "text"), { value: "text", leftOut: 0 });
 console.log("trace-format: all cases pass");
