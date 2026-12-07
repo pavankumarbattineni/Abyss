@@ -13,7 +13,8 @@ import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, Select
 import { useCursorPages, useDebounce } from "@/hooks";
 import { cn } from "@/lib/utils";
 import { traceService } from "@/services";
-import type { TraceListResponse, TraceStats } from "@/types";
+import type { TraceListResponse, TraceStats, TraceThreadListResponse } from "@/types";
+import { ThreadTable } from "./thread-table";
 import { TraceActivityChart } from "./trace-activity-chart";
 import { TraceKpis } from "./trace-kpis";
 import { TraceTable } from "./trace-table";
@@ -25,6 +26,11 @@ const PERIODS = [
 ] as const;
 const STATUSES = ["all", "success", "error"] as const;
 const KINDS = ["all", "agent_turn", "thread_title"] as const;
+const TABS = [
+  { value: "threads", label: "Threads" },
+  { value: "traces", label: "Traces" },
+] as const;
+const TAB_VALUES = ["threads", "traces"] as const;
 const PAGE_SIZE = 25;
 
 export const TracingPage = () => {
@@ -32,6 +38,7 @@ export const TracingPage = () => {
   const [days, setDays] = useQueryState("days", parseAsInteger.withDefault(7));
   const [status, setStatus] = useQueryState("status", parseAsStringLiteral(STATUSES).withDefault("all"));
   const [kind, setKind] = useQueryState("kind", parseAsStringLiteral(KINDS).withDefault("agent_turn"));
+  const [tab, setTab] = useQueryState("tab", parseAsStringLiteral(TAB_VALUES).withDefault("threads"));
   const pages = useCursorPages();
   const resetPage = pages.reset;
   const [q, setQ] = useQueryState("q", { defaultValue: "" });
@@ -46,12 +53,26 @@ export const TracingPage = () => {
   }, [debouncedSearch, q, setQ, resetPage]);
 
   const listQuery = useQuery<TraceListResponse>({
+    enabled: tab === "traces",
     queryKey: ["traces", "list", days, status, kind, q, pages.cursor],
     queryFn: () =>
       traceService.list({
         days,
         status: status === "all" ? undefined : status,
         kind: kind === "all" ? undefined : kind,
+        q: q || undefined,
+        cursor: pages.cursor,
+        limit: PAGE_SIZE,
+      }),
+    placeholderData: (previous) => previous,
+  });
+  const threadsQuery = useQuery<TraceThreadListResponse>({
+    enabled: tab === "threads",
+    queryKey: ["traces", "threads", days, status, q, pages.cursor],
+    queryFn: () =>
+      traceService.threads({
+        days,
+        status: status === "all" ? undefined : status,
         q: q || undefined,
         cursor: pages.cursor,
         limit: PAGE_SIZE,
@@ -74,8 +95,9 @@ export const TracingPage = () => {
     onError: () => toast.error("Couldn't reach LangSmith. Try again in a moment."),
   });
 
-  const data = listQuery.data;
-  const filtersActive = status !== "all" || kind !== "agent_turn" || !!q;
+  const active = tab === "threads" ? threadsQuery : listQuery;
+  const data = active.data;
+  const filtersActive = status !== "all" || (tab === "traces" && kind !== "agent_turn") || !!q;
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 p-4 sm:p-6">
@@ -130,15 +152,38 @@ export const TracingPage = () => {
           <TraceKpis stats={statsQuery.data} isLoading={statsQuery.isLoading} />
           <TraceActivityChart days={days} data={statsQuery.data?.by_day} isLoading={statsQuery.isLoading} />
 
-          {/* Filters */}
+          {/* Threads | Traces, then their filters */}
           <div className="flex flex-wrap items-center gap-2">
+            <div role="tablist" aria-label="View" className="inline-flex rounded-lg border border-border bg-card p-0.5">
+              {TABS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === option.value}
+                  onClick={() => {
+                    void setTab(option.value);
+                    resetPage();
+                  }}
+                  className={cn(
+                    "rounded-md px-3 py-1.5 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                    tab === option.value ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {option.label}
+                  {tab === option.value && data && (
+                    <span className="ml-1.5 font-mono text-xs tabular-nums text-muted-foreground">{data.total}</span>
+                  )}
+                </button>
+              ))}
+            </div>
             <div className="relative min-w-0 flex-1 basis-full sm:max-w-xs sm:basis-auto">
               <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
               <Input
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search questions and answers"
-                aria-label="Search runs"
+                placeholder={tab === "threads" ? "Search titles, questions and answers" : "Search questions and answers"}
+                aria-label={tab === "threads" ? "Search threads" : "Search traces"}
                 className="pl-9"
               />
             </div>
@@ -152,30 +197,36 @@ export const TracingPage = () => {
                 <SelectItem value="error">Failed</SelectItem>
               </SelectContent>
             </Select>
-            <Select value={kind} onValueChange={(value) => { void setKind(value as (typeof KINDS)[number]); resetPage(); }}>
-              <SelectTrigger className="min-w-0 flex-1 sm:w-40 sm:flex-none" aria-label="Run type">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="agent_turn">Agent runs</SelectItem>
-                <SelectItem value="thread_title">Thread titles</SelectItem>
-                <SelectItem value="all">All runs</SelectItem>
-              </SelectContent>
-            </Select>
+            {tab === "traces" && (
+              <Select value={kind} onValueChange={(value) => { void setKind(value as (typeof KINDS)[number]); resetPage(); }}>
+                <SelectTrigger className="min-w-0 flex-1 sm:w-40 sm:flex-none" aria-label="Trace type">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="agent_turn">Agent turns</SelectItem>
+                  <SelectItem value="thread_title">Thread titles</SelectItem>
+                  <SelectItem value="all">All traces</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
           </div>
 
           {/* Runs */}
-          {listQuery.isLoading ? (
+          {active.isLoading ? (
             <div className="flex flex-col gap-px overflow-hidden rounded-xl border border-border">
               {Array.from({ length: 6 }).map((_, index) => (
                 <Skeleton key={index} className="h-14 rounded-none" />
               ))}
             </div>
-          ) : listQuery.isError ? (
-            <EmptyPanel title="Runs didn't load" body="Reload the page to try again." />
+          ) : active.isError ? (
+            <EmptyPanel title={`${tab === "threads" ? "Threads" : "Traces"} didn't load`} body="Reload the page to try again." />
           ) : data && data.items.length > 0 ? (
             <>
-              <TraceTable traces={data.items} />
+              {tab === "threads" && threadsQuery.data ? (
+                <ThreadTable threads={threadsQuery.data.items} />
+              ) : listQuery.data ? (
+                <TraceTable traces={listQuery.data.items} />
+              ) : null}
               {(pages.pageIndex > 0 || data.next_cursor) && (
                 <CursorPager
                   pageIndex={pages.pageIndex}
@@ -189,7 +240,7 @@ export const TracingPage = () => {
               )}
             </>
           ) : filtersActive ? (
-            <EmptyPanel title="No runs match these filters" body="Try another period, status or search term." />
+            <EmptyPanel title={`No ${tab} match these filters`} body="Try another period, status or search term." />
           ) : (
             <EmptyPanel
               title="No runs yet"

@@ -1,9 +1,15 @@
 import { api } from "@/lib/axios";
-import type { UsageRunsQuery, UsageRunsResponse, UsageSummary } from "@/types";
+import type { TokenUsageResponse, UsageRunsQuery, UsageRunsResponse, UsageSummary } from "@/types";
 
 class UsageService {
   async getSummary(): Promise<UsageSummary> {
     const { data } = await api.get<UsageSummary>("/usage/summary");
+    return data;
+  }
+
+  /** Tokens by category, per day and per model; days omitted = all time. */
+  async getTokens(query: { days?: number; model?: string }): Promise<TokenUsageResponse> {
+    const { data } = await api.get<TokenUsageResponse>("/usage/tokens", { params: query });
     return data;
   }
 

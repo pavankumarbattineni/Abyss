@@ -157,3 +157,65 @@ def test_cache_tokens_are_kept_per_call_and_summed_per_trace():
     assert next(s for s in spans if s["run_type"] == "tool")["cache_read_tokens"] == 0
     trace = ts.summarize(root, spans)
     assert (trace["prompt_tokens"], trace["cache_read_tokens"], trace["cache_write_tokens"]) == (100, 80, 10)
+
+
+# ── LangSmith's own figures, as LangSmith shows them ────────────────────────
+
+def test_first_token_time_from_langsmith():
+    root, runs = sample_trace()
+    root.first_token_time = T0 + timedelta(seconds=1.75)
+    llm = next(r for r in runs if r.run_type == "llm")
+    llm.first_token_time = T0 + timedelta(seconds=1.75)
+    spans = ts.build_spans(runs)
+    assert next(s for s in spans if s["run_type"] == "llm")["first_token_ms"] == 750
+    assert next(s for s in spans if s["run_type"] == "tool")["first_token_ms"] is None
+    assert ts.summarize(root, spans)["first_token_ms"] == 1750
+
+
+def test_first_token_falls_back_to_the_first_streaming_call():
+    root, runs = sample_trace()
+    llm = next(r for r in runs if r.run_type == "llm")
+    llm.first_token_time = T0 + timedelta(seconds=1.5)  # the call starts at 1 s
+    assert ts.summarize(root, ts.build_spans(runs))["first_token_ms"] == 1500
+
+
+def test_costs_are_langsmiths_when_it_has_them():
+    root, runs = sample_trace()
+    spans = ts.build_spans(runs)
+    assert next(s for s in spans if s["run_type"] == "llm")["total_cost"] == 0.0005
+    assert ts.summarize(root, spans)["total_cost"] == 0.0005
+
+
+def test_a_call_langsmith_has_no_price_for_is_priced_at_abyss_prices():
+    root, runs = sample_trace()
+    llm = next(r for r in runs if r.run_type == "llm")
+    llm.total_cost = None
+    llm.extra["metadata"]["ls_provider"] = "google_genai"
+    cost = next(s for s in ts.build_spans(runs) if s["run_type"] == "llm")["total_cost"]
+    from utils.pricing import compute_cost_usd
+    assert cost == compute_cost_usd("google", "gemini-3.5-flash-lite", 100, 0, 20)
+
+
+# ── An LLM call's messages, kept readable when large ─────────────────────────
+
+def test_small_messages_are_kept_whole():
+    messages = [{"role": "system", "content": "be brief"}, {"role": "user", "content": "hi"}]
+    assert ts.fit_messages(messages) == ({"messages": messages}, False)
+
+
+def test_large_messages_keep_the_system_prompt_and_the_newest():
+    messages = [{"role": "system", "content": "S" * 5000}] + [
+        {"role": "user" if i % 2 else "assistant", "content": f"{i}:" + "x" * 3000} for i in range(40)
+    ]
+    value, cut = ts.fit_messages(messages)
+    kept = value["messages"]
+    assert cut and len(json_size(value)) <= ts.PAYLOAD_LIMIT
+    assert kept[0]["role"] == "system" and kept[0]["content"].startswith("S" * 100)
+    assert "earlier messages left out" in kept[1]["content"]
+    assert kept[-1]["content"].startswith("39:")  # the newest, never dropped
+    assert "more characters" in kept[-2]["content"]  # older ones shortened
+
+
+def json_size(value):
+    import json
+    return json.dumps(value, ensure_ascii=False)

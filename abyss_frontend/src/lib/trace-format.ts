@@ -12,20 +12,30 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${minutes} m ${String(seconds).padStart(2, "0")} s`;
 }
 
-/** 980, 12.4k, 1.2M. */
+/** Up to four significant digits, as LangSmith shows them: 980, 38.9K, 450K, 1.179M. */
 export function formatTokens(value: number | null | undefined): string {
   if (!value) return "0";
   if (value < 1000) return String(value);
-  if (value < 1_000_000) return `${(value / 1000).toFixed(value < 10_000 ? 1 : 0)}k`;
-  return `${(value / 1_000_000).toFixed(1)}M`;
+  // 999,960 rounds to 1000K: that is 1M.
+  const inK = Number((value / 1000).toFixed(Math.max(0, 4 - String(Math.floor(value / 1000)).length)));
+  if (value < 1_000_000 && inK < 1000) return `${inK}K`;
+  const inM = value / 1_000_000;
+  return `${Number(inM.toFixed(Math.max(0, 4 - String(Math.floor(inM)).length)))}M`;
 }
 
-/** $0.0012, $0.48, $12.30 -- small amounts keep significant digits. */
+/** Every token: 1,149,354. */
+export function formatTokensExact(value: number | null | undefined): string {
+  return (value ?? 0).toLocaleString("en-US");
+}
+
+/** As LangSmith shows cost: to four decimals, trailing zeros dropped
+ * ($0.047, $0.0161, <$0.0001); two decimals from a dollar up. */
 export function formatCost(value: number | null | undefined): string {
   if (value == null) return "—";
   if (value === 0) return "$0";
-  if (value < 0.01) return `$${value.toPrecision(2)}`;
-  return `$${value.toFixed(2)}`;
+  if (value < 0.0001) return "<$0.0001";
+  if (value >= 1) return `$${value.toFixed(2)}`;
+  return `$${Number(value.toFixed(4))}`;
 }
 
 export function formatPercent(rate: number): string {
@@ -74,4 +84,29 @@ export function spanDisplayName(span: TraceSpan): string {
     return words.charAt(0).toUpperCase() + words.slice(1);
   }
   return span.name;
+}
+
+/**
+ * A trace's input or output as one readable line for a table: a title call's
+ * JSON reply as its title, code and visual blocks left out ("Visual" when
+ * that's all there was), Markdown marks and extra spaces removed.
+ */
+export function previewLine(text: string | null | undefined): string | null {
+  if (!text?.trim()) return null;
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{")) {
+    const title = /"title"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(trimmed)?.[1];
+    if (title) return title.replace(/\\"/g, '"');
+  }
+  const prose = trimmed
+    .replace(/```[\s\S]*?(```|$)/g, " ") // code and visual blocks, finished or cut off
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ") // images
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1") // links: their text
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "") // headings, quotes, list marks
+    .replace(/(\*\*|__|`)/g, "") // bold, inline code
+    .replace(/(^|\s)[*_](?=\S)|(?<=\S)[*_](?=\s|[.,;:!?]|$)/g, "$1") // italics, not snake_case
+    .replace(/\s+/g, " ")
+    .trim();
+  if (prose) return prose;
+  return /```/.test(trimmed) ? "Visual" : null;
 }

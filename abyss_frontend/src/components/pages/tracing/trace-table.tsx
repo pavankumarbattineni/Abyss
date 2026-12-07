@@ -1,8 +1,11 @@
-import Link from "next/link";
-import { Brain, Wrench } from "lucide-react";
+"use client";
 
-import { RelativeTime } from "@/components/shared/relative-time";
-import { formatCost, formatDuration, formatTokens } from "@/lib/trace-format";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+
+import { formatFullDateTime } from "@/lib/relative-time";
+import { parseServerDate } from "@/lib/server-date";
+import { formatCost, formatDuration, formatTokens, formatTokensExact, previewLine } from "@/lib/trace-format";
 import { cn } from "@/lib/utils";
 import type { TraceStatus, TraceSummary } from "@/types";
 
@@ -24,100 +27,171 @@ export function StatusDot({ status, className }: { status: TraceStatus; classNam
   );
 }
 
-/** What the run was about: the user's question, else the run's name. */
-function runTitle(trace: TraceSummary): string {
-  return trace.input_preview?.split("\n")[0] || trace.name;
+/** Where a trace opens: its conversation's waterfall, at this trace. */
+export function traceHref(trace: Pick<TraceSummary, "id" | "thread_id">): string {
+  return trace.thread_id ? `/tracing/threads/${trace.thread_id}?trace=${trace.id}` : `/tracing/${trace.id}`;
 }
 
-const GRID = "md:grid md:grid-cols-[minmax(0,1fr)_7rem_9rem_5rem_5.5rem_6rem] md:items-center md:gap-4";
+/** "Dec 7, 12:30 PM" in the reader's time zone; the full date on hover. */
+export function StartTime({ value, className }: { value: string; className?: string }) {
+  const date = parseServerDate(value);
+  return (
+    <time dateTime={date.toISOString()} title={formatFullDateTime(date)} className={cn("whitespace-nowrap", className)}>
+      {date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+    </time>
+  );
+}
 
+/** A duration; colored only when it stands out (amber from 30 s, red from 2 min). */
+export function Latency({ ms, className }: { ms: number | null; className?: string }) {
+  const tone = ms == null ? null : ms >= 120_000 ? "slow" : ms >= 30_000 ? "long" : null;
+  return (
+    <span
+      className={cn(
+        "font-mono tabular-nums whitespace-nowrap",
+        tone === "long" && "text-[var(--viz-4)]",
+        tone === "slow" && "text-destructive",
+        className,
+      )}
+    >
+      {formatDuration(ms)}
+    </span>
+  );
+}
+
+/** Tokens as LangSmith shows them; every token on hover. */
+export function Tokens({ value, className }: { value: number; className?: string }) {
+  return (
+    <span title={`${formatTokensExact(value)} tokens`} className={cn("font-mono tabular-nums whitespace-nowrap", className)}>
+      {formatTokens(value)}
+    </span>
+  );
+}
+
+function kindLabel(trace: TraceSummary): string {
+  return trace.kind === "thread_title" ? "Thread title" : "Agent turn";
+}
+
+const HEAD = "px-3 py-2 text-left text-xs font-medium whitespace-nowrap text-muted-foreground";
+const CELL = "px-3 py-2.5 align-top text-sm";
+
+/** The Traces tab: one row per trace -- what was asked, what came back, and what it took. */
 export function TraceTable({ traces }: { traces: TraceSummary[] }) {
-  const maxLatency = Math.max(1, ...traces.map((t) => t.latency_ms ?? 0));
+  const router = useRouter();
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card">
-      <div
-        className={cn(GRID, "hidden border-b border-border bg-muted/50 px-4 py-2 text-xs font-medium text-muted-foreground")}
-        role="row"
-      >
-        <span>Run</span>
-        <span>Started</span>
-        <span>Duration</span>
-        <span className="text-right">Tokens</span>
-        <span className="text-right">Cost</span>
-        <span>Steps</span>
+      {/* Wide screens: a table */}
+      <div className="hidden overflow-x-auto md:block">
+        <table className="w-full min-w-[56rem] table-fixed border-collapse">
+          <colgroup>
+            <col className="w-32" />
+            <col />
+            <col />
+            <col className="w-28" />
+            <col className="w-20" />
+            <col className="w-[5.5rem]" />
+            <col className="w-20" />
+            <col className="w-20" />
+          </colgroup>
+          <thead className="border-b border-border bg-muted/50">
+            <tr>
+              <th scope="col" className={HEAD}>Name</th>
+              <th scope="col" className={HEAD}>Input</th>
+              <th scope="col" className={HEAD}>Output</th>
+              <th scope="col" className={HEAD}>Start time</th>
+              <th scope="col" className={cn(HEAD, "text-right")}>Latency</th>
+              <th scope="col" className={cn(HEAD, "text-right")}>First token</th>
+              <th scope="col" className={cn(HEAD, "text-right")}>Tokens</th>
+              <th scope="col" className={cn(HEAD, "text-right")}>Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {traces.map((trace) => (
+              <tr
+                key={trace.id}
+                onClick={() => router.push(traceHref(trace))}
+                className="cursor-pointer border-b border-border transition-colors last:border-b-0 hover:bg-accent/60"
+              >
+                <td className={CELL}>
+                  <Link
+                    href={traceHref(trace)}
+                    onClick={(event) => event.stopPropagation()}
+                    className="flex min-w-0 items-center gap-2 rounded font-medium text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    <StatusDot status={trace.status} />
+                    <span className="truncate">{kindLabel(trace)}</span>
+                  </Link>
+                  {trace.error_count > 0 && (
+                    <span className="mt-0.5 block pl-4 text-xs text-destructive">
+                      {trace.error_count} error{trace.error_count === 1 ? "" : "s"}
+                    </span>
+                  )}
+                </td>
+                <td className={CELL}>
+                  <Preview role="You" text={trace.input_preview} />
+                </td>
+                <td className={CELL}>
+                  <Preview role="AI" text={trace.output_preview} />
+                </td>
+                <td className={cn(CELL, "text-muted-foreground")}>
+                  <StartTime value={trace.start_time} />
+                </td>
+                <td className={cn(CELL, "text-right")}>
+                  <Latency ms={trace.latency_ms} />
+                </td>
+                <td className={cn(CELL, "text-right text-muted-foreground")}>
+                  <span className="font-mono tabular-nums">{formatDuration(trace.first_token_ms)}</span>
+                </td>
+                <td className={cn(CELL, "text-right")}>
+                  <Tokens value={trace.total_tokens} />
+                </td>
+                <td className={cn(CELL, "text-right font-mono tabular-nums")}>{formatCost(trace.total_cost)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-      <ul>
+
+      {/* Phones: one card per trace */}
+      <ul className="md:hidden">
         {traces.map((trace) => (
           <li key={trace.id} className="border-b border-border last:border-b-0">
             <Link
-              href={`/tracing/${trace.id}`}
-              className={cn(
-                GRID,
-                "group block px-4 py-3 transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none",
-              )}
+              href={traceHref(trace)}
+              className="flex flex-col gap-1.5 px-4 py-3 transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none"
             >
-              {/* Run */}
-              <span className="flex min-w-0 items-start gap-3">
-                <StatusDot status={trace.status} className="mt-1.5" />
-                <span className="min-w-0">
-                  <span className="block truncate text-sm font-medium text-foreground group-hover:underline group-hover:underline-offset-2">
-                    {runTitle(trace)}
-                  </span>
-                  <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                    <span className="truncate">{trace.kind === "thread_title" ? "Thread title" : trace.name}</span>
-                    {trace.models[0] && (
-                      <span className="hidden truncate font-mono text-[11px] sm:inline">{trace.models[0]}</span>
-                    )}
-                    {trace.error_count > 0 && (
-                      <span className="shrink-0 text-destructive">
-                        {trace.error_count} error{trace.error_count === 1 ? "" : "s"}
-                      </span>
-                    )}
-                  </span>
+              <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="flex items-center gap-2">
+                  <StatusDot status={trace.status} />
+                  <span className="font-medium text-foreground">{kindLabel(trace)}</span>
                 </span>
+                <StartTime value={trace.start_time} />
               </span>
-
-              {/* Mobile: one compact metrics line */}
-              <span className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 pl-5 font-mono text-xs tabular-nums text-muted-foreground md:hidden">
-                <RelativeTime value={trace.start_time} className="font-sans" />
-                <span>{formatDuration(trace.latency_ms)}</span>
-                <span>{formatTokens(trace.total_tokens)} tok</span>
-                <span>{formatCost(trace.total_cost)}</span>
-              </span>
-
-              {/* Desktop columns */}
-              <RelativeTime value={trace.start_time} className="hidden text-sm text-muted-foreground md:inline" />
-              <span className="hidden min-w-0 items-center gap-2 md:flex">
-                <span className="w-14 shrink-0 font-mono text-sm tabular-nums text-foreground">
-                  {formatDuration(trace.latency_ms)}
+              <Preview role="You" text={trace.input_preview} />
+              <Preview role="AI" text={trace.output_preview} />
+              <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <Latency ms={trace.latency_ms} />
+                <span className="font-mono tabular-nums">first {formatDuration(trace.first_token_ms)}</span>
+                <span>
+                  <Tokens value={trace.total_tokens} /> tok
                 </span>
-                <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                  <span
-                    className={cn("block h-full rounded-full", trace.status === "error" ? "bg-destructive" : "bg-[var(--sage-text)]")}
-                    style={{ width: `${Math.max(4, ((trace.latency_ms ?? 0) / maxLatency) * 100)}%` }}
-                  />
-                </span>
-              </span>
-              <span className="hidden text-right font-mono text-sm tabular-nums text-foreground md:block">
-                {formatTokens(trace.total_tokens)}
-              </span>
-              <span className="hidden text-right font-mono text-sm tabular-nums text-foreground md:block">
-                {formatCost(trace.total_cost)}
-              </span>
-              <span className="hidden items-center gap-3 font-mono text-xs tabular-nums text-muted-foreground md:flex">
-                <span className="flex items-center gap-1" title={`${trace.llm_calls} LLM calls`}>
-                  <Brain className="size-3.5 text-[var(--viz-1)]" aria-hidden="true" />
-                  {trace.llm_calls}
-                </span>
-                <span className="flex items-center gap-1" title={`${trace.tool_calls} tool calls`}>
-                  <Wrench className="size-3.5 text-[var(--viz-4)]" aria-hidden="true" />
-                  {trace.tool_calls}
-                </span>
+                <span className="font-mono tabular-nums">{formatCost(trace.total_cost)}</span>
               </span>
             </Link>
           </li>
         ))}
       </ul>
     </div>
+  );
+}
+
+/** One line of a question or answer, with who said it. */
+export function Preview({ role, text }: { role: "You" | "AI"; text: string | null }) {
+  const line = previewLine(text);
+  return (
+    <span className="flex min-w-0 items-baseline gap-1.5" title={line ?? undefined}>
+      <span className="shrink-0 text-xs font-medium text-muted-foreground">{role}</span>
+      <span className={cn("min-w-0 truncate", line ? "text-foreground" : "text-muted-foreground")}>{line ?? "—"}</span>
+    </span>
   );
 }

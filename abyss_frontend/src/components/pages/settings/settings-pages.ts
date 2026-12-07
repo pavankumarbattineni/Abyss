@@ -1,4 +1,4 @@
-import { CodeXml, Gauge, KeyRound, Palette, UserRound, UserRoundPen, type LucideIcon } from "lucide-react";
+import { ChartColumnStacked, CodeXml, Gauge, KeyRound, Palette, UserRound, UserRoundPen, type LucideIcon } from "lucide-react";
 
 /**
  * The account's pages, in one place: the Settings tabs (settings-nav) and the
@@ -24,3 +24,6 @@ export const SETTINGS_PAGES: AccountPage[] = [
 
 /** Usage is a report you come back to, not a setting: its own page, outside Settings. */
 export const USAGE_PAGE: AccountPage = { href: "/usage", label: "Usage", icon: Gauge };
+
+/** Every token used, by kind and by model: a report beside Usage. */
+export const TOKEN_USAGE_PAGE: AccountPage = { href: "/usage/tokens", label: "Token usage", icon: ChartColumnStacked };

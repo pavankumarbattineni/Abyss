@@ -76,3 +76,40 @@ export interface UsageRunsResponse {
   /** The next (older) page's cursor; null on the last page. */
   next_cursor: string | null;
 }
+
+/** Tokens of a set of model calls. input_tokens = uncached_input_tokens +
+ * cache_read_tokens + cache_write_tokens; output_tokens includes
+ * reasoning_tokens; total_tokens = input_tokens + output_tokens. */
+export interface TokenTally {
+  input_tokens: number;
+  uncached_input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  /** Model calls, where recorded. */
+  calls: number;
+}
+
+export interface TokenUsageDay extends TokenTally {
+  /** YYYY-MM-DD (UTC). */
+  date: string;
+}
+
+export interface TokenUsageModel extends TokenTally {
+  provider: string | null;
+  model: string;
+}
+
+export interface TokenUsageResponse {
+  /** Null: all time. */
+  days: number | null;
+  model: string | null;
+  runs: number;
+  totals: TokenTally;
+  by_day: TokenUsageDay[];
+  /** Every model in the period (unfiltered), most tokens first. */
+  by_model: TokenUsageModel[];
+}

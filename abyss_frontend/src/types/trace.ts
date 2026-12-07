@@ -13,6 +13,8 @@ export interface TraceSummary {
   start_time: string;
   end_time: string | null;
   latency_ms: number | null;
+  /** ms from the start to the first streamed token (null: nothing streamed). */
+  first_token_ms: number | null;
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
@@ -71,6 +73,8 @@ export interface TraceSpan {
   start_time: string;
   end_time: string | null;
   latency_ms: number | null;
+  /** ms from the start to the first streamed token (null: nothing streamed). */
+  first_token_ms: number | null;
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
@@ -87,6 +91,41 @@ export interface TraceSpan {
   inputs_truncated: boolean;
   outputs_truncated: boolean;
   meta: Record<string, unknown> | null;
+}
+
+/** One conversation's traces in the period. */
+export interface TraceThreadSummary {
+  thread_id: string;
+  /** Null when the thread has been deleted since. */
+  title: string | null;
+  agent_id: string | null;
+  /** Agent turns (title calls aren't turns). */
+  turns: number;
+  traces: number;
+  errors: number;
+  first_input: string | null;
+  last_output: string | null;
+  first_start: string;
+  last_start: string;
+  p50_latency_ms: number | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cache_read_tokens: number;
+  total_cost: number | null;
+}
+
+export interface TraceThreadListResponse {
+  items: TraceThreadSummary[];
+  total: number;
+  next_cursor: string | null;
+  enabled: boolean;
+  last_synced_at: string | null;
+}
+
+export interface TraceThreadDetail extends TraceThreadSummary {
+  /** The thread's traces, oldest first (spans: traceService.get). */
+  items: TraceSummary[];
 }
 
 export interface TraceDetail extends TraceSummary {

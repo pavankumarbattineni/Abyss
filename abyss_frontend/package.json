@@ -5,7 +5,7 @@
   "scripts": {
     "predev": "node scripts/build-preview-runtime.mjs && node scripts/check-preview-libraries.mjs",
     "dev": "next dev",
-    "prebuild": "node scripts/build-preview-runtime.mjs && node scripts/check-preview-libraries.mjs && node scripts/check-answer-parts.mjs && node scripts/check-math.mjs && node scripts/check-visuals.mjs && node scripts/check-labels.mjs && node scripts/check-gallery.mjs && node scripts/check-spreadsheet.mjs && node scripts/check-mermaid.mjs && node scripts/check-mermaid-repair.mjs && node scripts/check-greeting.mjs && node scripts/check-image-runs.mjs && node scripts/check-image-layouts.mjs && node scripts/check-format-code.mjs",
+    "prebuild": "node scripts/build-preview-runtime.mjs && node scripts/check-preview-libraries.mjs && node scripts/check-answer-parts.mjs && node scripts/check-math.mjs && node scripts/check-visuals.mjs && node scripts/check-labels.mjs && node scripts/check-gallery.mjs && node scripts/check-spreadsheet.mjs && node scripts/check-mermaid.mjs && node scripts/check-mermaid-repair.mjs && node scripts/check-greeting.mjs && node scripts/check-image-runs.mjs && node scripts/check-image-layouts.mjs && node scripts/check-format-code.mjs && node scripts/check-trace-format.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",

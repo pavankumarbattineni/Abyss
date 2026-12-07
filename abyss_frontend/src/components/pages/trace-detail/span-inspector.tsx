@@ -4,9 +4,10 @@ import { useState } from "react";
 import { AlertTriangle, Wrench } from "lucide-react";
 
 import { CopyButton } from "@/components/shared/copy-button";
+import { MarkdownContent } from "@/components/shared/markdown-content";
 import { formatFullDateTime } from "@/lib/relative-time";
 import { parseServerDate } from "@/lib/server-date";
-import { formatCost, formatDuration, formatTokens, spanDisplayName, spanTypeStyle } from "@/lib/trace-format";
+import { formatCost, formatDuration, formatTokens, formatTokensExact, spanDisplayName, spanTypeStyle } from "@/lib/trace-format";
 import { cn } from "@/lib/utils";
 import type { TraceMessage, TraceSpan } from "@/types";
 import { tokenDetail } from "@/utils/cache-rate";
@@ -22,6 +23,7 @@ interface SpanInspectorProps {
 
 export function SpanInspector({ span, offsetMs }: SpanInspectorProps) {
   const [tab, setTab] = useState<Tab>("input");
+  const [raw, setRaw] = useState<boolean>(false);
   const style = spanTypeStyle(span.run_type);
   const Icon = style.icon;
   const payload = tab === "input" ? span.inputs : tab === "output" ? span.outputs : span.meta;
@@ -55,11 +57,13 @@ export function SpanInspector({ span, offsetMs }: SpanInspectorProps) {
           value={`+${formatDuration(offsetMs)}`}
           title={formatFullDateTime(parseServerDate(span.start_time))}
         />
+        {span.first_token_ms != null && <Metric label="First token" value={formatDuration(span.first_token_ms)} />}
         {span.total_tokens > 0 && (
           <Metric
             label="Tokens"
             value={formatTokens(span.total_tokens)}
             detail={tokenDetail(span)}
+            title={`${formatTokensExact(span.total_tokens)} tokens: ${formatTokensExact(span.prompt_tokens)} in, ${formatTokensExact(span.completion_tokens)} out`}
           />
         )}
         {span.total_cost != null && <Metric label="Cost" value={formatCost(span.total_cost)} />}
@@ -101,14 +105,26 @@ export function SpanInspector({ span, offsetMs }: SpanInspectorProps) {
             </button>
           ))}
         </div>
-        {payload != null && <CopyButton label={`Copy ${tab}`} text={JSON.stringify(payload, null, 2)} />}
+        {payload != null && (
+          <span className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setRaw((value) => !value)}
+              aria-pressed={raw}
+              className="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              {raw ? "Formatted" : "Raw JSON"}
+            </button>
+            <CopyButton label={`Copy ${tab}`} text={JSON.stringify(payload, null, 2)} />
+          </span>
+        )}
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-4 pt-2 pb-4" role="tabpanel">
         {/* Keyed by tab: each tab starts with fresh fold states. */}
-        <Payload key={tab} value={payload} />
+        {raw && payload != null ? <CodeView text={JSON.stringify(payload, null, 2)} /> : <Payload key={tab} value={payload} />}
         {truncated && (
           <p className="mt-2 text-xs text-muted-foreground">
-            Trimmed to 16 KB; the copy above is the stored part.
+            Shortened to fit (16 KB kept); LangSmith has it in full.
           </p>
         )}
       </div>
@@ -142,7 +158,57 @@ function Payload({ value }: { value: unknown }) {
   if (typeof value === "object" && "_truncated" in (value as object)) {
     return <CodeView text={String((value as { _truncated: string })._truncated)} />;
   }
+  if (typeof value === "string") return <TextBlock text={value} />;
+  if (typeof value === "object" && !Array.isArray(value)) return <Fields value={value as Record<string, unknown>} />;
   return <CodeView text={JSON.stringify(value, null, 2)} />;
+}
+
+/** Text a field holds: a string, or a message's content (a tool's reply is often one). */
+function asText(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object") {
+    const data = (value as { kwargs?: unknown }).kwargs ?? value;
+    const content = (data as { content?: unknown }).content;
+    if (typeof content === "string") return content;
+  }
+  return null;
+}
+
+/** A tool's or step's inputs/outputs: each field under its name, as text where it is text. */
+function Fields({ value }: { value: Record<string, unknown> }) {
+  const entries = Object.entries(value).filter(([, v]) => v != null && v !== "");
+  if (!entries.length) return <p className="py-6 text-center text-sm text-muted-foreground">Nothing recorded.</p>;
+  return (
+    <div className="flex flex-col gap-3">
+      {entries.map(([key, field]) => {
+        const text = asText(field);
+        return (
+          <section key={key} className="min-w-0">
+            <h3 className="mb-1 font-mono text-[11px] font-semibold text-muted-foreground">{key}</h3>
+            {text != null ? <TextBlock text={text} /> : <CodeView text={JSON.stringify(field, null, 2)} />}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+/** JSON as indented code; anything else as Markdown. */
+function TextBlock({ text }: { text: string }) {
+  const json = prettyJson(text);
+  if (json != null) return <CodeView text={json} />;
+  return <MarkdownContent content={text} className="font-sans text-sm leading-relaxed" />;
+}
+
+/** The text indented, when it is JSON; null otherwise. */
+function prettyJson(text: string): string | null {
+  const trimmed = text.trim();
+  if (!/^[[{]/.test(trimmed)) return null;
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
+  } catch {
+    return null; // not JSON after all
+  }
 }
 
 function CodeView({ text }: { text: string }) {
@@ -202,9 +268,12 @@ function MessageText({ text, collapsible }: { text: string; collapsible: boolean
   const [open, setOpen] = useState<boolean>(!collapsible || !long);
   return (
     <div>
-      <p className={cn("text-sm leading-relaxed whitespace-pre-wrap break-words text-foreground", collapsible && !open && "line-clamp-6")}>
-        {text}
-      </p>
+      <div className={cn("relative", collapsible && !open && "max-h-36 overflow-hidden")}>
+        <TextBlock text={text} />
+        {collapsible && !open && (
+          <span className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-card to-transparent" aria-hidden="true" />
+        )}
+      </div>
       {collapsible && long && (
         <button
           type="button"

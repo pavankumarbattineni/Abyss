@@ -188,7 +188,9 @@ STREAM_STATUS_AWAITING_APPROVAL = "AWAITING_APPROVAL"
 # Streaming Timings
 
 STREAM_ORPHAN_GRACE_SECONDS = 30
-STREAM_CLEANUP_DELAY_SECONDS: float = 300.0
+# How long a finished answer stays replayable from memory (and its Redis copy);
+# a browser reconnecting later reads the saved message instead.
+STREAM_CLEANUP_DELAY_SECONDS: float = 60.0
 SSE_HEARTBEAT_TIMEOUT_SECONDS = 30
 # Delay between chunks when replaying an already-completed stream's buffer, so
 # a late-connecting client's reader gets them as separate reads instead of one burst.
