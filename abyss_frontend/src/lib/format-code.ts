@@ -12,7 +12,8 @@ import type { ArtifactType } from "@/types";
 const PRINT_WIDTH = 100;
 
 export async function formatCode(code: string, type: ArtifactType): Promise<string> {
-  if (type === "markdown" || !code.trim()) return code;
+  // A document reads as written; a spreadsheet's JSON is already one row per line.
+  if (type === "markdown" || type === "spreadsheet" || !code.trim()) return code;
   try {
     const [prettier, html, babel, estree, postcss] = await Promise.all([
       import("prettier/standalone"),

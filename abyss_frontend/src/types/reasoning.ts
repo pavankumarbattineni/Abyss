@@ -59,5 +59,7 @@ export interface ArtifactDraft {
   title: string;
   /** html, react or markdown: an edit's draft doesn't say. */
   type: string;
+  /** The file being written, of a page or component in several files ("" for its entry). */
+  path?: string;
   text: string;
 }

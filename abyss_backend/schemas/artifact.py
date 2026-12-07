@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from constants import ARTIFACT_TITLE_MAX_LENGTH
 
-ArtifactType = Literal["html", "react", "markdown"]
+ArtifactType = Literal["html", "react", "markdown", "spreadsheet"]
 
 
 class ArtifactSummary(BaseModel):
@@ -19,6 +19,8 @@ class ArtifactSummary(BaseModel):
     current_version: int
     size: int
     excerpt: Optional[str] = None
+    # The version the stored thumbnail shows (GET /artifacts/{id}/thumbnail), if any.
+    thumbnail_version: Optional[int] = None
     created_at: datetime
     updated_at: datetime
 
@@ -51,7 +53,10 @@ class ArtifactDetail(BaseModel):
 
 class ArtifactContent(BaseModel):
     version: int
+    # The entry file (index.html, App.jsx) of a page or component in several files.
     content: str
+    # Its other files, path -> text; null for a single file.
+    files: Optional[dict[str, str]] = None
     note: Optional[str] = None
     size: int
     created_at: datetime

@@ -171,9 +171,9 @@ class _Tools:
 
         class Service:
             async def version(self, session, user_id, artifact_id, version=None):
-                return artifact, SimpleNamespace(version=4, content=tools.content, size=len(tools.content))
+                return artifact, SimpleNamespace(version=4, content=tools.content, files=None, size=len(tools.content))
 
-            async def edit(self, session, user_id, artifact_id, edits, *, note=None, stream_id=None):
+            async def edit(self, session, user_id, artifact_id, edits, *, note=None, stream_id=None, path=None):
                 tools.edits = edits
                 edited, spans = apply_edits(tools.content, edits)
                 return artifact, changed_lines(edited, spans)
@@ -250,16 +250,19 @@ def test_the_prompt_says_when_to_use_artifacts_and_lists_this_threads():
         return SimpleNamespace(id=id, title=title, type=type, current_version=3, updated_at=datetime(2026, 12, 1, updated))
 
     page = "<html>\n<h1>Plans</h1>\n</html>"
-    note = thread_artifacts_note([(row("a1", "Pricing page", "html", 9), page)])
+    note = thread_artifacts_note([(row("a1", "Pricing page", "html", 9), page, None)])
     assert note == (
         "## Artifacts in this conversation\nOutlines: line number, then the part that starts there.\n"
         '- a1: "Pricing page" (html, version 3, 3 lines)\n  2: <h1> Plans'
     )
     assert thread_artifacts_note([]) == ""
     # Outlines for the three most recently changed only.
-    rows = [(row(f"a{n}", f"Doc {n}", "markdown", n), "# Title") for n in range(1, 6)]
+    rows = [(row(f"a{n}", f"Doc {n}", "markdown", n), "# Title", None) for n in range(1, 6)]
     outlined = [line for line in thread_artifacts_note(rows).splitlines() if line.startswith("  1:")]
     assert len(outlined) == 3 and "Doc 1\"" in thread_artifacts_note(rows)
+    # A page in several files lists them, the outline being its entry's.
+    split = thread_artifacts_note([(row("a1", "Pricing page", "html", 9), page, {"styles.css": "a\nb"})])
+    assert '(html, version 3, index.html (3 lines), styles.css (2 lines))\n  2: <h1> Plans' in split
     prompt = build_parent_prompt("Role.", [], thread_artifacts=note)
     assert "## Artifacts\n" in prompt and "write_artifact" in prompt
     # How to build one well is the central guide, fetched before creating or rewriting one;
@@ -293,6 +296,7 @@ def test_the_code_streams_to_the_chat_while_the_call_is_written():
     drafts = [c["data"] for c in sent if c.get("event_type") == "artifact_draft"]
     assert drafts and drafts[0]["title"] == "Hello page" and drafts[0]["tool"] == "write_artifact"
     assert drafts[0]["type"] == "html"  # the code is the last argument: its title and type come first
+    assert drafts[0]["path"] == ""  # its entry; another file's path comes before the code too
     shown = "".join(d["text"] for d in drafts)
     assert page.startswith(shown) and len(shown) > len(page) * 0.8  # nearly all, in order, nothing repeated
     sent.clear()
@@ -315,6 +319,9 @@ async def test_one_answer_makes_one_version():
         def add(self, row):
             self.added.append(row)
 
+        async def flush(self):
+            pass
+
     artifact = Artifact(id="a1", current_version=1)
     v1 = ArtifactVersion(artifact_id="a1", version=1, content="<p>v1</p>", size=9, note="First", stream_id="run1")
     # The same answer changes it again (a fix after checking it): version 1 is amended.
@@ -326,3 +333,325 @@ async def test_one_answer_makes_one_version():
     later = Session(None)
     row = await ArtifactService()._add_version(later, artifact, "<p>v2</p>", "Blue", "run2")
     assert later.added == [row] and row.version == 2 and artifact.current_version == 2
+
+
+def test_thumbnails_are_recognised_by_their_bytes_not_their_claimed_type():
+    from services.artifact_service import image_type
+
+    assert image_type(b"\xff\xd8\xff\xe0rest") == "image/jpeg"
+    assert image_type(b"\x89PNG\r\n\x1a\nrest") == "image/png"
+    assert image_type(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == "image/webp"
+    for not_an_image in (b"", b"<svg onload=alert(1)>", b"<html>", b"RIFF\x00\x00\x00\x00WAVE", b"GIF89a"):
+        assert image_type(not_an_image) is None
+
+
+class Writes:
+    """A session that records what an UPDATE of artifacts sets: the values it
+    stores (updated_at, kept as it is so lists keep the order of edits, left out)."""
+
+    def __init__(self):
+        self.values = []
+
+    async def execute(self, statement):
+        sets = {c.key: v for c, v in statement._values.items()}
+        updated = sets.pop("updated_at")
+        assert str(updated) == "artifacts.updated_at", "updated_at must be left as it is"
+        self.values.append({k: getattr(v, "value", v) for k, v in sets.items()})
+
+
+async def test_a_thumbnail_is_stored_only_for_the_current_version_of_a_page(monkeypatch):
+    from database.models import Artifact
+    from services.artifact_service import ArtifactService
+    from utils.errors import ConflictError
+
+    service = ArtifactService()
+    jpeg = b"\xff\xd8\xff" + b"x" * 100
+    page = Artifact(id="a1", type="html", current_version=3)
+
+    async def get(session, user_id, artifact_id):
+        return page
+    monkeypatch.setattr(service, "get", get)
+
+    writes = Writes()
+    await service.save_thumbnail(writes, "u1", "a1", 3, jpeg)
+    assert writes.values == [{"thumbnail": jpeg, "thumbnail_version": 3}]
+    # An older version's picture would show as the current one.
+    with pytest.raises(ConflictError, match="isn't the current version"):
+        await service.save_thumbnail(writes, "u1", "a1", 2, jpeg)
+    with pytest.raises(ArtifactError, match="JPEG, PNG or WebP"):
+        await service.save_thumbnail(writes, "u1", "a1", 3, b"<svg/>")
+    with pytest.raises(ArtifactError, match="at most"):
+        await service.save_thumbnail(writes, "u1", "a1", 3, b"\xff\xd8\xff" + b"x" * 200_000)
+    # Documents show their opening lines instead.
+    page.type = "markdown"
+    with pytest.raises(ArtifactError, match="Only pages and components"):
+        await service.save_thumbnail(writes, "u1", "a1", 3, jpeg)
+    assert len(writes.values) == 1  # nothing rejected was stored
+
+    # Reading: only the picture of the version asked for.
+    page.type, page.thumbnail_version = "html", 3
+
+    class Session:
+        async def execute(self, statement):
+            return SimpleNamespace(scalar_one_or_none=lambda: jpeg)
+    assert await service.thumbnail(Session(), "u1", "a1", 3) == jpeg
+    assert await service.thumbnail(Session(), "u1", "a1", 4) is None
+
+
+WORKBOOK = """{
+  "filename": "Budget 2027",
+  "sheets": [
+    {
+      "name": "Summary",
+      "columns": [{"label": "Item"}, {"label": "Amount", "type": "currency", "currency": "INR"}],
+      "rows": [
+        ["Rent", 25000],
+        ["Food", 12000.5],
+        ["Notes", null]
+      ]
+    },
+    {
+      "name": "Q1",
+      "columns": ["Month", {"label": "Spent", "type": "number"}],
+      "rows": [["Jan", 1], {"Month": "Feb", "Spent": 2}]
+    }
+  ]
+}
+"""
+
+
+def test_a_spreadsheet_is_a_workbook_the_viewer_can_show():
+    from services.artifact_service import check_workbook
+
+    check_workbook(WORKBOOK)  # labels or column objects, rows as lists or keyed by label
+    bad = {
+        '{"sheets": [': "isn't valid JSON (line 1",
+        '{"sheets": []}': "No sheets",
+        "[1, 2]": "No sheets",
+        '{"sheets": [{"name": "A", "rows": []}]}': "Sheet 1 (A) has no columns",
+        '{"sheets": [{"columns": [{"type": "text"}]}]}': 'column 1: give it a "label"',
+        '{"sheets": [{"columns": [{"label": "x", "type": "money"}]}]}': "type 'money' isn't one of",
+        '{"sheets": [{"columns": ["x"], "rows": [[1, 2]]}]}': "row 1 has 2 cells for 1 columns",
+        '{"sheets": [{"columns": ["x"], "rows": [[{"f": "SUM(A1)"}]]}]}': "a cell is text, a number",
+        '{"sheets": [{"columns": ["x"], "rows": "1,2"}]}': '"rows" must be a list',
+        '{"sheets": [{"columns": ["x"], "rows": [5]}]}': "a row is a list of cells",
+    }
+    for content, why in bad.items():
+        with pytest.raises(ArtifactError, match=__import__("re").escape(why)):
+            check_workbook(content)
+    with pytest.raises(ArtifactError, match="501 rows; at most 500 per sheet"):
+        check_workbook(json.dumps({"sheets": [{"columns": ["x"], "rows": [[i] for i in range(501)]}]}))
+    with pytest.raises(ArtifactError, match="at most 10"):
+        check_workbook(json.dumps({"sheets": [{"columns": ["x"]}] * 11}))
+
+
+def test_a_spreadsheets_outline_names_its_sheets():
+    assert outline("spreadsheet", WORKBOOK) == [(5, 'sheet "Summary"'), (14, 'sheet "Q1"')]
+
+
+async def test_a_spreadsheet_is_checked_on_every_save_and_never_appended(monkeypatch):
+    from database.models import Artifact
+    from services.artifact_service import ArtifactService
+
+    service = ArtifactService()
+
+    class Session:
+        def add(self, row):
+            pass
+
+        async def flush(self):
+            pass
+
+        async def execute(self, statement):
+            return SimpleNamespace(
+                scalar_one_or_none=lambda: None, one_or_none=lambda: SimpleNamespace(content=WORKBOOK, files=None),
+            )
+
+    sheet = Artifact(id="s1", type="spreadsheet", current_version=1)
+    async def locked(session, user_id, artifact_id):
+        return sheet
+    monkeypatch.setattr(service, "_locked", locked)
+
+    with pytest.raises(ArtifactError, match="saved whole"):
+        await service.write(Session(), "u1", "s1", '], "x": 1}', append=True)
+    with pytest.raises(ArtifactError, match="isn't valid JSON"):
+        await service.write(Session(), "u1", "s1", "{not json", append=False)
+    assert sheet.current_version == 1  # nothing saved
+    await service.write(Session(), "u1", "s1", WORKBOOK, append=False)
+    assert sheet.current_version == 2
+
+
+async def test_a_pages_saved_data_is_text_kept_quietly_and_capped(monkeypatch):
+    from constants import ARTIFACT_DATA_MAX_BYTES
+    from database.models import Artifact
+    from services.artifact_service import ArtifactService, data_size
+
+    service = ArtifactService()
+    page = Artifact(id="a1", type="react", current_version=2)
+
+    async def get(session, user_id, artifact_id):
+        return page
+    monkeypatch.setattr(service, "get", get)
+
+    writes = Writes()
+    await service.save_data(writes, "u1", "a1", {"todos": '[{"t":"milk"}]', "theme": "dark"})
+    assert writes.values == [{"data": {"todos": '[{"t":"milk"}]', "theme": "dark"}}]
+    await service.save_data(writes, "u1", "a1", {})  # cleared
+    assert writes.values[-1] == {"data": None}
+
+    # Counted as the preview counts it: the UTF-8 bytes of keys and values.
+    assert data_size({"k": "é", "₹": ""}) == 1 + 2 + 3
+    await service.save_data(writes, "u1", "a1", {"k": "x" * (ARTIFACT_DATA_MAX_BYTES - 1)})
+    with pytest.raises(ArtifactError, match="at most"):
+        await service.save_data(writes, "u1", "a1", {"k": "x" * ARTIFACT_DATA_MAX_BYTES})
+    for not_text in ([], "x", {"n": 1}, {"o": {"a": "b"}}, {"none": None}):
+        with pytest.raises(ArtifactError, match="text keys and text values"):
+            await service.save_data(writes, "u1", "a1", not_text)
+    page.type = "spreadsheet"
+    with pytest.raises(ArtifactError, match="Only pages and components"):
+        await service.save_data(writes, "u1", "a1", {"a": "b"})
+    assert len(writes.values) == 3  # nothing rejected was stored
+
+    # Reading: {} when nothing is saved, and for types without a page.
+    assert await service.data(None, "u1", "a1") == {}
+    page.type = "html"
+
+    class Session:
+        def __init__(self, stored):
+            self.stored = stored
+
+        async def execute(self, statement):
+            return SimpleNamespace(scalar_one_or_none=lambda: self.stored)
+    assert await service.data(Session({"a": "b"}), "u1", "a1") == {"a": "b"}
+    assert await service.data(Session(None), "u1", "a1") == {}
+
+
+class _Versions:
+    """A session holding one artifact's versions in memory: what the service's
+    writes save (session.add), read back by _content."""
+
+    def __init__(self, artifact, content, files=None):
+        from database.models import ArtifactVersion
+
+        self.artifact = artifact
+        self.rows = {1: ArtifactVersion(artifact_id=artifact.id, version=1, content=content, files=files, size=0)}
+
+    def add(self, row):
+        self.rows[row.version] = row
+
+    async def flush(self):
+        pass
+
+    @property
+    def current(self):
+        return self.rows[self.artifact.current_version]
+
+    def install(self, monkeypatch, service):
+        async def locked(session, user_id, artifact_id):
+            return self.artifact
+
+        async def content(session, artifact_id, version):
+            row = self.rows[version]
+            return row.content, dict(row.files or {})
+        monkeypatch.setattr(service, "_locked", locked)
+        monkeypatch.setattr(service, "_content", content)
+
+
+async def test_a_page_in_several_files_is_written_edited_and_read_by_path(monkeypatch):
+    from constants import ARTIFACT_MAX_CHARS, ARTIFACT_MAX_FILES
+    from database.models import Artifact
+    from services.artifact_service import ArtifactService
+
+    service = ArtifactService()
+    page = Artifact(id="a1", type="html", current_version=1)
+    store = _Versions(page, "<link rel=stylesheet href=styles.css>")
+    store.install(monkeypatch, service)
+
+    # A new file; the entry is unchanged and the size counts every file.
+    await service.write(store, "u", "a1", "body { color: red; }", append=False, path="styles.css")
+    assert (store.current.version, store.current.content) == (2, "<link rel=stylesheet href=styles.css>")
+    assert store.current.files == {"styles.css": "body { color: red; }"}
+    assert store.current.size == len("<link rel=stylesheet href=styles.css>") + len("body { color: red; }")
+    # Appended to, edited, and the entry named or not is the same file.
+    await service.write(store, "u", "a1", "\nh1 { margin: 0; }", append=True, path="./styles.css")
+    _, changed = await service.edit(store, "u", "a1", [Edit("red", "blue")], path="styles.css")
+    assert store.current.files["styles.css"] == "body { color: blue; }\nh1 { margin: 0; }" and "blue" in changed
+    await service.edit(store, "u", "a1", [Edit("stylesheet", "stylesheet")], path="index.html")
+    await service.write(store, "u", "a1", "app();", append=False, path="js/app.js")
+    assert sorted(store.current.files) == ["js/app.js", "styles.css"]
+    # The older versions keep what they had.
+    assert store.rows[2].files == {"styles.css": "body { color: red; }"}
+
+    # Paths: relative, a kind the page can use, never the way out.
+    for bad in ("../x.css", "/x.css", "x.py", "about.html", "a/b/c/d/e.css", ".env.js", "a//b.css", "a b.css"):
+        with pytest.raises(ArtifactError, match="isn't a file this page can have"):
+            await service.write(store, "u", "a1", "x", append=False, path=bad)
+    with pytest.raises(ArtifactError, match="no file 'missing.css'.*Its files: js/app.js, styles.css"):
+        await service.edit(store, "u", "a1", [Edit("a", "b")], path="missing.css")
+
+    # Deleting: a file, never the entry.
+    await service.remove_file(store, "u", "a1", "js/app.js", note="No script")
+    assert list(store.current.files) == ["styles.css"]
+    with pytest.raises(ArtifactError, match="entry and can't be deleted"):
+        await service.remove_file(store, "u", "a1", "index.html")
+    with pytest.raises(ArtifactError, match="no file 'js/app.js'"):
+        await service.remove_file(store, "u", "a1", "js/app.js")
+    await service.remove_file(store, "u", "a1", "styles.css")
+    assert store.current.files is None  # a single file again
+
+    # Limits: the size is all files together; a number of files.
+    before = page.current_version
+    with pytest.raises(ArtifactError, match="all its files together"):
+        await service.write(store, "u", "a1", "x" * ARTIFACT_MAX_CHARS, append=False, path="big.css")
+    for n in range(ARTIFACT_MAX_FILES):
+        await service.write(store, "u", "a1", "x", append=False, path=f"f{n}.css")
+    with pytest.raises(ArtifactError, match=f"at most {ARTIFACT_MAX_FILES} files"):
+        await service.write(store, "u", "a1", "x", append=False, path="one-more.css")
+    assert page.current_version == before + ARTIFACT_MAX_FILES
+
+    # Components import their own kinds of file; documents and workbooks are one file.
+    page.type = "react"
+    await service.write(store, "u", "a1", "export const x = 1;", append=False, path="f0.css")
+    for n in range(1, ARTIFACT_MAX_FILES):
+        await service.remove_file(store, "u", "a1", f"f{n}.css")
+    await service.write(store, "u", "a1", "export const x = 1;", append=False, path="components/Header.tsx")
+    with pytest.raises(ArtifactError, match="ending in .jsx, .tsx, .js, .ts, .css, .json"):
+        await service.write(store, "u", "a1", "x", append=False, path="logo.svg")
+    page.type = "markdown"
+    with pytest.raises(ArtifactError, match="Only pages and components can have more files"):
+        await service.write(store, "u", "a1", "x", append=False, path="notes.md")
+
+
+async def test_the_tools_name_the_files_and_read_one(monkeypatch):
+    from abyss_agents import artifacts
+
+    page = SimpleNamespace(id="a1", title="Shop", type="react", current_version=2)
+    row = SimpleNamespace(
+        version=2, content="import Header from './Header';\nexport default App;", size=0,
+        files={"Header.jsx": "export default function Header() {}"},
+    )
+
+    class Service:
+        async def version(self, session, user_id, artifact_id, version=None):
+            return page, row
+
+    @asynccontextmanager
+    async def session_factory():
+        yield None
+
+    monkeypatch.setattr(artifacts, "_service", Service())
+    tools = {t.name: t for t in build_artifact_tools("u", "a", session_factory)}
+    whole = await tools["read_artifact"].ainvoke({"artifact_id": "a1"})
+    assert "files: App.jsx (2 lines), Header.jsx (1 lines). Reading App.jsx:" in whole and "./Header" in whole
+    header = await tools["read_artifact"].ainvoke({"artifact_id": "a1", "path": "Header.jsx"})
+    assert "Reading Header.jsx:" in header and "function Header" in header
+    missing = await tools["read_artifact"].ainvoke({"artifact_id": "a1", "path": "Footer.jsx"})
+    assert missing == "Error: there's no file 'Footer.jsx' in version 2; its files: App.jsx, Header.jsx."
+    # A new one starts with its entry.
+    created = await tools["write_artifact"].ainvoke(
+        {"mode": "create", "title": "X", "type": "html", "path": "styles.css", "content": "a{}"},
+        config={"configurable": {"thread_id": "t1"}},
+    )
+    assert created.startswith("Error: create the artifact with its entry (index.html")
+    deleting = await tools["write_artifact"].ainvoke({"mode": "delete", "artifact_id": "a1"})
+    assert deleting == "Error: give the path of the file to delete."

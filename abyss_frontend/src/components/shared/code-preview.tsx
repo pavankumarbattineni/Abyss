@@ -14,6 +14,9 @@ import {
   PREVIEW_SIZES,
   previewFrameLayout,
   type PreviewKind,
+  type ProjectFiles,
+  SAVED_DATA_MAX_BYTES,
+  type SavedData,
 } from "@/lib/code-preview";
 import { cn } from "@/lib/utils";
 import { CodeBlock } from "./code-block";
@@ -41,7 +44,39 @@ interface CodePreviewProps {
    *   not interactive, no messages.
    */
   variant?: "block" | "fill" | "thumbnail";
+  /**
+   * Thumbnail only: once the page has loaded without errors, it is drawn into
+   * a small JPEG (THUMBNAIL_CAPTURE) and handed over as a data URL, once per run.
+   */
+  onCapture?: (dataUrl: string) => void;
+  /**
+   * An artifact's saved data (its viewer): the page's localStorage starts from
+   * `saved` (read when each run starts) and `save` gets all of it after changes.
+   */
+  storage?: { saved: SavedData; save: (data: SavedData) => void };
+  /** A page or component in several files: its files besides `code` (the entry), path -> text. */
+  files?: ProjectFiles | null;
 }
+
+/** A "storage" message's data: text keys and values within the size the server keeps. */
+function savedData(value: unknown): SavedData | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const entries = Object.entries(value);
+  if (!entries.every(([, v]) => typeof v === "string")) return null;
+  const encoder = new TextEncoder();
+  const size = entries.reduce((sum, [k, v]) => sum + encoder.encode(k).length + encoder.encode(v as string).length, 0);
+  return size <= SAVED_DATA_MAX_BYTES ? (value as SavedData) : null;
+}
+
+/**
+ * A captured thumbnail: the top of the page at the cards' proportions (height
+ * / width, a little taller than their frames, which crop it from the top),
+ * at most this wide; and how long after loading, so entrance animations end.
+ */
+export const THUMBNAIL_CAPTURE = { ratio: 0.65, maxWidth: 640, delayMs: 1_500 } as const;
+/** A capture's data URL beyond this is refused (the server takes 200 KB of image). */
+const MAX_CAPTURE_CHARS = 270_000;
+const JPEG_DATA_URL = "data:image/jpeg;base64,";
 
 interface FrameState {
   key: string;
@@ -91,7 +126,7 @@ const freshFrame = (key: string): FrameState => ({
  * (see lib/code-preview.ts for the isolation rules). Preview shows only the
  * running page, Code only its source -- the same pattern as InteractiveBlock.
  */
-export function CodePreview({ kind, language, code, variant = "block" }: CodePreviewProps) {
+export function CodePreview({ kind, language, code, variant = "block", onCapture, storage, files = null }: CodePreviewProps) {
   const embedded = variant !== "block";
   const thumbnail = variant === "thumbnail";
   const [mode, setMode] = useState<"preview" | "code">("preview");
@@ -137,30 +172,37 @@ export function CodePreview({ kind, language, code, variant = "block" }: CodePre
 
   // One channel per run (code + reload): messages from other frames or older
   // runs are ignored, and all run state below is keyed by it.
-  const channel = useMemo(() => `preview-${crypto.randomUUID()}`, [code, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const channel = useMemo(() => `preview-${crypto.randomUUID()}`, [code, files, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // What a run's localStorage starts from: the saved data as it is when the run
+  // starts (a reload picks up what this page saved since), never mid-run.
+  const saved = useMemo(() => storage?.saved ?? null, [channel]); // eslint-disable-line react-hooks/exhaustive-deps
+  const storageRef = useRef(storage);
+  useEffect(() => {
+    storageRef.current = storage;
+  });
   // "" during server render and hydration, the real origin right after: no hydration mismatch.
   const runtimeBase = useSyncExternalStore(noSubscribe, clientRuntimeBase, serverRuntimeBase);
 
   const htmlDoc = useMemo(
-    () => (kind === "html" && runtimeBase ? buildHtmlPreview(code, channel, runtimeBase) : null),
-    [kind, code, channel, runtimeBase],
+    () => (kind === "html" && runtimeBase ? buildHtmlPreview(code, channel, runtimeBase, saved, files) : null),
+    [kind, code, channel, runtimeBase, saved, files],
   );
   const [compiled, setCompiled] = useState<{ key: string; doc?: string; error?: string } | null>(null);
   useEffect(() => {
     if (kind !== "react" || !runtimeBase) return;
     let cancelled = false;
-    compileReactComponent(code).then((result) => {
+    compileReactComponent(code, files).then((result) => {
       if (cancelled) return;
       setCompiled({
         key: channel,
-        doc: result.code ? buildReactPreview(result.code, channel, runtimeBase, result.libraries) : undefined,
+        doc: result.code ? buildReactPreview({ ...result, code: result.code }, channel, runtimeBase, saved) : undefined,
         error: result.code ? undefined : (result.error ?? "The component couldn't be compiled."),
       });
     });
     return () => {
       cancelled = true;
     };
-  }, [kind, code, channel, runtimeBase]);
+  }, [kind, code, files, channel, runtimeBase, saved]);
   const reactResult = compiled?.key === channel ? compiled : null;
   const doc = kind === "html" ? htmlDoc : (reactResult?.doc ?? null);
 
@@ -215,6 +257,10 @@ export function CodePreview({ kind, language, code, variant = "block" }: CodePre
       } else if (data.type === "environment") {
         const message = String((data.data as { message?: unknown } | null)?.message ?? "").slice(0, 300);
         if (message) updateFrame((c) => ({ notices: c.notices.includes(message) ? c.notices : [...c.notices, message] }));
+      } else if (data.type === "storage" && saved) {
+        // Only a run that was given saved data keeps it; anything else is ignored.
+        const next = savedData(data.data);
+        if (next) storageRef.current?.save(next);
       } else if (data.type === "error") {
         const message = String((data.data as { message?: unknown } | null)?.message ?? "Error").slice(0, 500);
         updateFrame((c) => ({
@@ -228,7 +274,39 @@ export function CodePreview({ kind, language, code, variant = "block" }: CodePre
       window.removeEventListener("message", onMessage);
       window.clearTimeout(timer);
     };
-  }, [doc, channel]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [doc, channel, saved]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A thumbnail's picture: asked for once the page is loaded and settled with
+  // nothing wrong (an error or blocked file cancels it), taken once per run.
+  const onCaptureRef = useRef(onCapture);
+  useEffect(() => {
+    onCaptureRef.current = onCapture;
+  });
+  const capturable =
+    thumbnail && !!onCapture && !!runtimeBase && frame.ready && !frame.errors.length && !frame.blocked.length && !navigatedAway;
+  useEffect(() => {
+    if (!capturable) return;
+    let taken = false;
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== frameRef.current?.contentWindow) return;
+      const data = event.data as { channel?: unknown; type?: unknown; data?: unknown } | null;
+      if (taken || !data || data.channel !== channel || data.type !== "capture") return;
+      taken = true;
+      // The page's own code shares the frame and could post this too: only a JPEG of a sane size is taken.
+      const url = data.data;
+      if (typeof url === "string" && url.startsWith(JPEG_DATA_URL) && url.length <= MAX_CAPTURE_CHARS) onCaptureRef.current?.(url);
+    };
+    window.addEventListener("message", onMessage);
+    const { ratio, maxWidth, delayMs } = THUMBNAIL_CAPTURE;
+    const timer = window.setTimeout(() => {
+      const request = { ratio, maxWidth, src: `${runtimeBase}/lib/capture.js` };
+      frameRef.current?.contentWindow?.postMessage({ channel, type: "capture", data: request }, "*");
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+    };
+  }, [capturable, channel, runtimeBase]);
 
   const building = kind === "react" && !reactResult;
   // Blocked files usually explain a page that looks unstyled or does nothing:

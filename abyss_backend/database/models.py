@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from typing import Optional
 from uuid import uuid4
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database.session import Base
 from constants import (
@@ -448,6 +448,16 @@ class Artifact(BasicModel):
     title: Mapped[str] = mapped_column(String(ARTIFACT_TITLE_MAX_LENGTH), nullable=False)
     type: Mapped[str] = mapped_column(String(20), nullable=False)  # constants.ARTIFACT_TYPES
     current_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # A small picture of a page or component (JPEG, PNG or WebP), made in the
+    # browser from its live preview, and the version it shows: lists show it
+    # instead of running a preview per card while it matches current_version.
+    # Deferred: loaded only when asked for, never with a list.
+    thumbnail: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    thumbnail_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # A page's or component's saved data: what it keeps in localStorage (string
+    # keys and values), kept for its owner across visits and versions. Deferred:
+    # loaded only by the viewer.
+    data: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, deferred=True)
 
     __table_args__ = (
         Index("ix_artifacts_user_updated", "user_id", "updated_at"),
@@ -467,8 +477,11 @@ class ArtifactVersion(Base):
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)  # of all its files
     note: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    # A page or component split into files: content is its entry file (index.html,
+    # App.jsx) and these the others, path -> text. Null for a single file.
+    files: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     # The run that wrote it (null for a restore from the Artifacts screen).
     stream_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("stream_records.id", ondelete="SET NULL"), nullable=True,

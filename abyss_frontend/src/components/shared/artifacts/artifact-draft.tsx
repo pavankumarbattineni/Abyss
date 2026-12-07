@@ -3,7 +3,7 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 
-import { ARTIFACT_TYPE_LABELS, artifactLanguage } from "@/lib/artifacts";
+import { ARTIFACT_TYPE_LABELS, artifactLanguage, fileLanguage } from "@/lib/artifacts";
 import { highlightCode } from "@/lib/highlight";
 import { cn } from "@/lib/utils";
 import type { ArtifactDraft, ArtifactType } from "@/types";
@@ -21,7 +21,11 @@ export function ArtifactDraftPanel({ draft }: { draft: ArtifactDraft }) {
 
   // Highlighting can lag behind a fast stream: React renders the latest text when it can.
   const text = useDeferredValue(draft.text);
-  const language = draft.type in ARTIFACT_TYPE_LABELS ? artifactLanguage(draft.type as ArtifactType) : "";
+  const language = draft.path
+    ? fileLanguage(draft.path)
+    : draft.type in ARTIFACT_TYPE_LABELS
+      ? artifactLanguage(draft.type as ArtifactType)
+      : "";
   const highlighted = useMemo(() => highlightCode(text, language), [text, language]);
 
   useEffect(() => {
@@ -42,7 +46,8 @@ export function ArtifactDraftPanel({ draft }: { draft: ArtifactDraft }) {
       >
         <span className="size-2 shrink-0 animate-pulse rounded-full bg-primary" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-          {heading} {draft.title || "the artifact"}…
+          {heading} {draft.path ? `${draft.path} of ` : ""}
+          {draft.title || "the artifact"}…
         </span>
         <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
           {draft.text.length.toLocaleString()} characters

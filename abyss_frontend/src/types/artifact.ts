@@ -1,5 +1,8 @@
-/** html: a web page; react: a component (export default); markdown: a document. */
-export type ArtifactType = "html" | "react" | "markdown";
+/**
+ * html: a web page; react: a component (export default); markdown: a document;
+ * spreadsheet: an Excel workbook, stored as JSON (lib/artifacts.ts parseWorkbook).
+ */
+export type ArtifactType = "html" | "react" | "markdown" | "spreadsheet";
 
 /** An artifact as listed on cards: no content, except a document's opening lines. */
 export interface ArtifactSummary {
@@ -12,6 +15,8 @@ export interface ArtifactSummary {
   current_version: number;
   size: number;
   excerpt: string | null;
+  /** The version the stored thumbnail shows (a page or component), if any. */
+  thumbnail_version?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -52,7 +57,10 @@ export interface ArtifactDetail {
 
 export interface ArtifactContent {
   version: number;
+  /** The whole artifact, or the entry file (index.html, App.jsx) of one in several files. */
   content: string;
+  /** A page or component in several files: its other files, path -> text. */
+  files?: Record<string, string> | null;
   note: string | null;
   size: number;
   created_at: string;

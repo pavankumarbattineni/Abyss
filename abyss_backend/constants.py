@@ -412,7 +412,21 @@ STARTER_AGENT_SUB_AGENTS: tuple[dict, ...] = (
 # Types the chat can show; the size limit matches what a live preview runs
 # (abyss_frontend/src/lib/code-preview.ts MAX_PREVIEW_CHARS); older versions
 # beyond the cap are pruned, the first and latest always kept.
-ARTIFACT_TYPES = ("html", "react", "markdown")
+ARTIFACT_TYPES = ("html", "react", "markdown", "spreadsheet")
 ARTIFACT_TITLE_MAX_LENGTH = 200
 ARTIFACT_MAX_CHARS = 400_000
 ARTIFACT_MAX_VERSIONS = 50
+# A page or component split into files: its entry file (the version's content)
+# and up to this many more; ARTIFACT_MAX_CHARS is for all of them together.
+ARTIFACT_MAX_FILES = 20
+ARTIFACT_PATH_MAX_LENGTH = 120
+# A stored thumbnail (a small JPEG/PNG/WebP made in the browser): about 20-60 KB in practice.
+ARTIFACT_THUMBNAIL_MAX_BYTES = 200_000
+# A page's saved data (its localStorage, kept for its owner across visits and versions):
+# the UTF-8 bytes of its keys and values together, as the preview counts them.
+ARTIFACT_DATA_MAX_BYTES = 1_000_000
+# A spreadsheet artifact (a JSON workbook, saved as .xlsx): the same limits as the chat's spreadsheet block.
+SPREADSHEET_MAX_SHEETS = 10
+SPREADSHEET_MAX_COLUMNS = 50
+SPREADSHEET_MAX_ROWS = 500
+SPREADSHEET_COLUMN_TYPES = ("text", "number", "integer", "currency", "percent", "date", "url")

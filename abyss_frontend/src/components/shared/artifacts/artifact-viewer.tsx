@@ -1,9 +1,23 @@
 "use client";
 
-import { type ReactElement, useEffect, useRef, useState } from "react";
+import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, CodeXml, Copy, Download, Eye, MessagesSquare, Pencil, RotateCcw, Trash2, X } from "lucide-react";
+import {
+  ChevronDown,
+  CodeXml,
+  Copy,
+  Download,
+  Eraser,
+  Eye,
+  Maximize2,
+  MessagesSquare,
+  Minimize2,
+  Pencil,
+  RotateCcw,
+  Trash2,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -24,10 +38,25 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui";
-import { ARTIFACT_TYPE_LABELS, artifactFile, artifactKeys, artifactLanguage, artifactPreviewKind, useArtifactViewer } from "@/lib/artifacts";
+import { SpreadsheetVisual } from "@/components/visuals/spreadsheet";
+import {
+  ARTIFACT_TYPE_LABELS,
+  artifactEntryFile,
+  artifactFile,
+  artifactZip,
+  artifactKeys,
+  artifactLanguage,
+  artifactPreviewKind,
+  fileLanguage,
+  parseWorkbook,
+  useArtifactBesideChat,
+  useArtifactViewer,
+} from "@/lib/artifacts";
 import { formatCode } from "@/lib/format-code";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { parseServerDate } from "@/lib/server-date";
+import { fileBase, workbookBlob } from "@/lib/visuals/spreadsheet";
+import { cn } from "@/lib/utils";
 import { artifactService } from "@/services";
 import type { ArtifactDetail } from "@/types";
 import { downloadBlob } from "@/utils/download";
@@ -36,19 +65,52 @@ import { CodeBlock } from "../code-block";
 import { CodePreview } from "../code-preview";
 import { ConfirmDialog } from "../confirm-dialog";
 import { MarkdownContent } from "../markdown-content";
+import { useSavedData } from "./use-saved-data";
+
+/** The artifact's share of a chat page's width beside the chat, and its limits. */
+const BESIDE_DEFAULT = 0.5;
+const BESIDE_MIN_PX = 380;
+const CHAT_MIN_PX = 360;
+const KEY_STEP = 0.05;
 
 /**
  * The artifact viewer for the whole app, open whenever the URL names an
- * artifact: a panel over the page beside the sidebar, which stays usable.
- * Escape closes it (not while a menu or the rename field has it).
+ * artifact. On a chat page with room for both it sits beside the chat, which
+ * stays in use (ask for a change, watch it arrive), in a pane the reader can
+ * widen; elsewhere, and on smaller screens, it opens over the page beside the
+ * sidebar. Beside the chat it can be expanded over it, as elsewhere, and
+ * brought back. Escape closes it (not while a menu or the rename field has it).
  */
 export function ArtifactViewerHost() {
   const viewer = useArtifactViewer();
+  const { beside: canBeside, threadId } = useArtifactBesideChat();
+  // Expanded over the chat (as on other pages) instead of beside it: kept while the app is open.
+  const [expanded, setExpanded] = useState(false);
+  const beside = canBeside && !expanded;
   const panel = useRef<HTMLElement>(null);
+  // The pane's share of the page while beside the chat: kept while the app is open.
+  const [share, setShare] = useState(BESIDE_DEFAULT);
+  const [dragging, setDragging] = useState(false);
   useEffect(() => {
     if (viewer.artifactId) panel.current?.focus();
   }, [viewer.artifactId]);
   if (!viewer.artifactId) return null;
+
+  const resizeFrom = (event: React.PointerEvent<HTMLDivElement>) => {
+    const area = panel.current?.parentElement?.getBoundingClientRect();
+    if (!area || event.button !== 0) return;
+    event.preventDefault();
+    setDragging(true);
+    const move = (e: PointerEvent) => setShare(clampShare((area.right - e.clientX) / area.width));
+    const up = () => {
+      setDragging(false);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
   return (
     <section
       ref={panel}
@@ -58,14 +120,64 @@ export function ArtifactViewerHost() {
         // Only from inside the panel: a menu's Escape (rendered elsewhere) closes just the menu.
         if (event.key === "Escape" && event.currentTarget.contains(event.target as Node)) viewer.close();
       }}
-      className="absolute inset-0 z-30 flex flex-col bg-background outline-none"
+      style={beside ? { width: `${share * 100}%`, minWidth: BESIDE_MIN_PX, maxWidth: `calc(100% - ${CHAT_MIN_PX}px)` } : undefined}
+      className={cn(
+        "flex flex-col bg-background outline-none",
+        beside ? "relative shrink-0 border-l border-border" : "absolute inset-0 z-30",
+      )}
     >
-      <ArtifactViewer key={viewer.artifactId} id={viewer.artifactId} version={viewer.version} />
+      {beside && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the artifact"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(share * 100)}
+          tabIndex={0}
+          onPointerDown={resizeFrom}
+          onKeyDown={(event) => {
+            const step = event.key === "ArrowLeft" ? KEY_STEP : event.key === "ArrowRight" ? -KEY_STEP : 0;
+            if (!step) return;
+            event.preventDefault();
+            setShare((value) => clampShare(value + step));
+          }}
+          className="group absolute inset-y-0 -left-1.5 z-20 w-3 cursor-col-resize focus-visible:outline-none"
+        >
+          <div
+            className={cn(
+              "mx-auto h-full w-px transition-colors group-hover:bg-ring group-focus-visible:w-0.5 group-focus-visible:bg-ring",
+              dragging && "bg-ring",
+            )}
+          />
+        </div>
+      )}
+      {/* While resizing, a cover keeps the pointer from the previews' frames (they'd swallow it). */}
+      {dragging && <div className="fixed inset-0 z-50 cursor-col-resize select-none" aria-hidden="true" />}
+      <ArtifactViewer
+        key={viewer.artifactId}
+        id={viewer.artifactId}
+        version={viewer.version}
+        besideThread={canBeside ? threadId : null}
+        expand={canBeside ? { expanded, toggle: () => setExpanded((value) => !value) } : null}
+      />
     </section>
   );
 }
 
-function ArtifactViewer({ id, version }: { id: string; version: number | null }) {
+/** Between 25% and 75%; the pixel limits (style) still apply on top. */
+const clampShare = (value: number) => Math.min(0.75, Math.max(0.25, value));
+
+interface ArtifactViewerProps {
+  id: string;
+  version: number | null;
+  /** The thread of the chat the viewer is open on (beside it or expanded over it), if any. */
+  besideThread: string | null;
+  /** On a chat page with room for both: expand over the chat, or bring it back beside. */
+  expand: { expanded: boolean; toggle: () => void } | null;
+}
+
+function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerProps) {
   const viewer = useArtifactViewer();
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<"preview" | "code">("preview");
@@ -75,6 +187,20 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
   const detailQuery = useQuery({ queryKey: artifactKeys.detail(id), queryFn: () => artifactService.getArtifact(id) });
   const detail = detailQuery.data;
   const shown = version ?? detail?.current_version ?? null;
+
+  // A new version written while the reader is on the latest one (the agent
+  // changing it from the chat beside): show the new one. An older version the
+  // reader chose stays put.
+  const latestSeen = useRef<number | null>(null);
+  const current = detail?.current_version ?? null;
+  const { followLatest } = viewer;
+  useEffect(() => {
+    if (current === null) return;
+    const previous = latestSeen.current;
+    latestSeen.current = current;
+    if (previous !== null && current > previous && version === previous) followLatest();
+  }, [current, version, followLatest]);
+
   const { data: content } = useQuery({
     queryKey: artifactKeys.version(id, shown ?? 0),
     queryFn: () => artifactService.getVersion(id, shown!),
@@ -92,6 +218,43 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
     staleTime: Infinity,
   });
   const code = formatted ?? content?.content;
+  // A page or component in several files: the file shown in the code view
+  // (its entry unless another is chosen), which Copy copies.
+  const [chosenFile, setChosenFile] = useState<string | null>(null);
+  const files = content?.files && Object.keys(content.files).length ? content.files : null;
+  const entryFile = detail ? artifactEntryFile(detail.type) : "";
+  const paths = files ? [entryFile, ...Object.keys(files).sort()] : null;
+  const openFile = paths && chosenFile && paths.includes(chosenFile) ? chosenFile : entryFile;
+  const shownCode = files && openFile !== entryFile ? files[openFile] : code;
+  // A spreadsheet's workbook, shown as its sheets and saved as .xlsx (its code is the JSON).
+  const isSheet = detail?.type === "spreadsheet";
+  const title = detail?.title ?? "";
+  const workbook = useMemo(() => (isSheet && content ? parseWorkbook(content.content, title) : null), [isSheet, title, content]);
+  // A page's saved data, and a run count: clearing it starts the page over.
+  const pageKind = detail ? artifactPreviewKind(detail.type) : null;
+  const { storage, loading: dataLoading } = useSavedData(id, !!pageKind);
+  const [run, setRun] = useState(0);
+  const hasData = !!storage && Object.keys(storage.saved).length > 0;
+  const clearData = () => {
+    storage?.save({});
+    setRun((n) => n + 1);
+    toast.success("Saved data cleared.");
+  };
+  const download = async () => {
+    if (!content || !detail) return;
+    if (detail.type === "spreadsheet") {
+      if (!workbook) return;
+      try {
+        downloadBlob(await workbookBlob(workbook.sheets), `${fileBase(workbook.filename ?? detail.title)}.xlsx`);
+      } catch {
+        toast.error("The Excel file couldn't be created. Try again.");
+      }
+      return;
+    }
+    const entry = formatted ?? (await formatCode(content.content, detail.type));
+    const file = files ? await artifactZip(detail.title, detail.type, entry, files) : artifactFile(detail.title, detail.type, entry);
+    downloadBlob(file.blob, file.name);
+  };
 
   const changed =(next: ArtifactDetail) => {
     queryClient.setQueryData(artifactKeys.detail(id), next);
@@ -200,7 +363,8 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
               </Hint>
               <DropdownMenuContent align="start" className="w-60">
                 <DropdownMenuLabel>
-                  {ARTIFACT_TYPE_LABELS[detail.type]} · updated {formatRelativeTime(parseServerDate(detail.updated_at), new Date())}
+                  {ARTIFACT_TYPE_LABELS[detail.type]}
+                  {paths ? ` · ${paths.length} files` : ""} · updated {formatRelativeTime(parseServerDate(detail.updated_at), new Date())}
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => setMode(mode === "preview" ? "code" : "preview")}>
@@ -208,25 +372,22 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
                   {mode === "preview" ? "View code" : "View preview"}
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  disabled={!code}
-                  onSelect={() => code && copyText(code, detail.type === "markdown" ? "Document" : "Code")}
+                  disabled={!shownCode}
+                  onSelect={() => shownCode && copyText(shownCode, detail.type === "markdown" ? "Document" : "Code")}
                 >
                   <Copy /> Copy
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={!content}
-                  onSelect={async () => {
-                    if (!content) return;
-                    const text = formatted ?? (await formatCode(content.content, detail.type));
-                    const file = artifactFile(detail.title, detail.type, text);
-                    downloadBlob(file.blob, file.name);
-                  }}
-                >
-                  <Download /> Download
+                <DropdownMenuItem disabled={!content || (detail.type === "spreadsheet" && !workbook)} onSelect={download}>
+                  <Download /> {detail.type === "spreadsheet" ? "Download Excel" : files ? "Download ZIP" : "Download"}
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={startRename}>
                   <Pencil /> Rename
                 </DropdownMenuItem>
+                {hasData && (
+                  <DropdownMenuItem onSelect={clearData}>
+                    <Eraser /> Clear saved data
+                  </DropdownMenuItem>
+                )}
                 {!isCurrent && shown !== null && (
                   <DropdownMenuItem disabled={restore.isPending} onSelect={() => restore.mutate(shown)}>
                     <RotateCcw /> Restore version {shown}
@@ -260,7 +421,21 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
             </SelectContent>
           </Select>
         )}
-        {detail && (
+        {expand && (
+          <Hint label={expand.expanded ? "Show beside the chat" : "Expand"}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={expand.expanded ? "Show beside the chat" : "Expand"}
+              onClick={expand.toggle}
+              className="shrink-0"
+            >
+              {expand.expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+            </Button>
+          </Hint>
+        )}
+        {/* Not when that chat is the one it's open on. */}
+        {detail && detail.thread_id !== besideThread && (
           <Hint label="Open the chat">
             <Button variant="ghost" size="icon-sm" aria-label="Open the chat" className="shrink-0" asChild>
               <Link href={`/agents/${detail.agent_id}/threads/${detail.thread_id}`}>
@@ -272,15 +447,56 @@ function ArtifactViewer({ id, version }: { id: string; version: number | null })
       </header>
 
       <div className="min-h-0 flex-1 overflow-hidden">
-        {!content || !detail ? (
+        {!content || !detail || dataLoading ? (
           <div className="size-full animate-pulse bg-muted/30" />
         ) : mode === "code" ? (
-          <div className="h-full overflow-auto p-3 sm:p-4">
-            <CodeBlock language={language} code={code ?? content.content} />
+          <div className="flex h-full flex-col">
+            {paths && (
+              <div role="tablist" aria-label="Files" className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-3 py-2 sm:px-4">
+                {paths.map((path) => (
+                  <button
+                    key={path}
+                    type="button"
+                    role="tab"
+                    aria-selected={path === openFile}
+                    onClick={() => setChosenFile(path)}
+                    className={cn(
+                      "shrink-0 rounded-md px-2 py-1 font-mono text-xs transition-colors",
+                      path === openFile ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                    )}
+                  >
+                    {path}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="min-h-0 flex-1 overflow-auto p-3 sm:p-4">
+              <CodeBlock language={files ? fileLanguage(openFile) : language} code={shownCode ?? content.content} />
+            </div>
           </div>
         ) : kind ? (
-          // A new key per version: the page restarts from that version's code.
-          <CodePreview key={`${id}-${content.version}`} kind={kind} language={language} code={content.content} variant="fill" />
+          // A new key per version (and after its data is cleared): the page
+          // restarts from that version's code and the saved data.
+          <CodePreview
+            key={`${id}-${content.version}-${run}`}
+            kind={kind}
+            language={language}
+            code={content.content}
+            variant="fill"
+            storage={storage}
+            files={files}
+          />
+        ) : detail.type === "spreadsheet" ? (
+          workbook ? (
+            // A new key per version: tabs, search and sort start over.
+            <div key={`${id}-${content.version}`} className="h-full p-3 sm:p-4">
+              <SpreadsheetVisual data={workbook} csv={false} fill />
+            </div>
+          ) : (
+            <p className="mx-auto max-w-md px-6 py-16 text-center font-sans text-sm text-muted-foreground">
+              This version&apos;s data can&apos;t be read as a workbook. View its code to see it.
+            </p>
+          )
         ) : (
           <div className="h-full overflow-auto">
             <article className="mx-auto max-w-3xl px-5 py-8 sm:px-8">

@@ -6,12 +6,14 @@ manages them here. Every route is scoped to the caller's own artifacts
 clients may cache it for good.
 """
 import base64
+import json
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from constants import ARTIFACT_DATA_MAX_BYTES, ARTIFACT_THUMBNAIL_MAX_BYTES
 from database.models import Artifact
 from database.session import get_async_session
 from schemas.artifact import (
@@ -23,7 +25,7 @@ from schemas.artifact import (
     ArtifactSummary,
     ArtifactType,
 )
-from services.artifact_service import ArtifactService
+from services.artifact_service import ArtifactService, image_type
 from utils.auth import get_current_user
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
@@ -46,7 +48,8 @@ def _summary(artifact: Artifact, agent_name: str, size: int, excerpt: Optional[s
     return ArtifactSummary(
         id=artifact.id, title=artifact.title, type=artifact.type, agent_id=artifact.agent_id,
         agent_name=agent_name, thread_id=artifact.thread_id, current_version=artifact.current_version,
-        size=size, excerpt=excerpt, created_at=artifact.created_at, updated_at=artifact.updated_at,
+        size=size, excerpt=excerpt, thumbnail_version=artifact.thumbnail_version,
+        created_at=artifact.created_at, updated_at=artifact.updated_at,
     )
 
 
@@ -102,7 +105,89 @@ async def get_artifact_version(
     """One version's content. Versions never change, so the browser may keep it."""
     _, row = await artifact_service.version(session, user_id, artifact_id, version)
     response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
-    return ArtifactContent(version=row.version, content=row.content, note=row.note, size=row.size, created_at=row.created_at)
+    return ArtifactContent(
+        version=row.version, content=row.content, files=row.files or None, note=row.note, size=row.size,
+        created_at=row.created_at,
+    )
+
+
+async def _read_capped(request: Request, limit: int) -> bytes:
+    """The request body, refused (413) past `limit` bytes without reading it all."""
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"At most {limit:,} bytes.")
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"At most {limit:,} bytes.")
+    return bytes(body)
+
+
+@router.put("/{artifact_id}/thumbnail", status_code=status.HTTP_204_NO_CONTENT)
+async def save_artifact_thumbnail(
+    artifact_id: str,
+    request: Request,
+    version: int = Query(ge=1, description="The version the picture shows: must be the current one."),
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Stores a small picture of a page or component (the raw JPEG, PNG or
+    WebP bytes as the body), made in the browser from its live preview."""
+    image = await _read_capped(request, ARTIFACT_THUMBNAIL_MAX_BYTES)
+    await artifact_service.save_thumbnail(session, user_id, artifact_id, version, image)
+    await session.commit()
+
+
+@router.get("/{artifact_id}/thumbnail")
+async def get_artifact_thumbnail(
+    artifact_id: str,
+    version: int = Query(ge=1),
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """The stored picture of `version` (404 when there's none of it). A
+    version's picture never changes, so the browser may keep it."""
+    image = await artifact_service.thumbnail(session, user_id, artifact_id, version)
+    if not image:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No thumbnail for this version")
+    return Response(
+        content=image,
+        media_type=image_type(image) or "application/octet-stream",
+        headers={"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/{artifact_id}/data")
+async def get_artifact_data(
+    artifact_id: str,
+    response: Response,
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+) -> dict[str, str]:
+    """What a page or component has saved (its localStorage), as an object of
+    text keys and values; {} when nothing. Its owner's only."""
+    response.headers["Cache-Control"] = "no-store"
+    return await artifact_service.data(session, user_id, artifact_id)
+
+
+@router.put("/{artifact_id}/data", status_code=status.HTTP_204_NO_CONTENT)
+async def save_artifact_data(
+    artifact_id: str,
+    request: Request,
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Replaces what a page or component has saved, with the body: a JSON
+    object of text keys and values ({} clears it). Kept across versions."""
+    # JSON escapes can make the body several times the data it carries.
+    body = await _read_capped(request, ARTIFACT_DATA_MAX_BYTES * 6 + 1024)
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("The body must be a JSON object of text keys and values.") from exc
+    await artifact_service.save_data(session, user_id, artifact_id, data)
+    await session.commit()
 
 
 @router.patch("/{artifact_id}", response_model=ArtifactDetail)

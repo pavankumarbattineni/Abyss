@@ -28,10 +28,12 @@ interface ArtifactCardProps {
   /** tile: a shorter thumbnail on wide screens, so a 3 x 3 grid fits one screen (the Artifacts page). */
   compact?: boolean;
   excerpt?: string | null;
+  /** tile: the version the stored thumbnail shows (from the list), null when none. */
+  thumbnailVersion?: number | null;
 }
 
 /** An artifact: opens it full screen. */
-export function ArtifactCard({ id, title, type, version, layout, updatedAt, detail, note, excerpt, compact = false }: ArtifactCardProps) {
+export function ArtifactCard({ id, title, type, version, layout, updatedAt, detail, note, excerpt, thumbnailVersion, compact = false }: ArtifactCardProps) {
   const viewer = useArtifactViewer();
   const label = ARTIFACT_TYPE_LABELS[type];
   const open = () => viewer.open(id, layout === "inline" ? version : undefined);
@@ -69,7 +71,7 @@ export function ArtifactCard({ id, title, type, version, layout, updatedAt, deta
         type={type}
         className={cn("aspect-[16/9] w-full border-b border-border-soft px-[12%] pt-[7%]", compact && "lg:aspect-[2/1] lg:pt-[5%]")}
       >
-        <ArtifactThumbnail id={id} type={type} version={version} excerpt={excerpt} />
+        <ArtifactThumbnail id={id} type={type} version={version} excerpt={excerpt} thumbnailVersion={thumbnailVersion} />
       </ArtifactFrame>
       <span className="flex min-w-0 items-baseline justify-between gap-3 px-3.5 py-2.5">
         <span className="min-w-0">
@@ -87,6 +89,7 @@ const FRAME_TINT: Record<ArtifactType, string> = {
   html: "bg-primary/20",
   react: "bg-highlight-soft",
   markdown: "bg-muted",
+  spreadsheet: "bg-success-soft",
 };
 
 /** The preview as a page set in a tinted frame: space left, right and above, cut off at the bottom. */

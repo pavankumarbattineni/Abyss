@@ -8,7 +8,7 @@ import { Button } from "@/components/ui";
 import { downloadBlob } from "@/lib/block-export";
 import { cn } from "@/lib/utils";
 import type { SpreadsheetData } from "@/lib/visuals/schemas";
-import { displayCell, fileBase, safeUrl, sheetToCsv, sortKey, workbookSheets } from "@/lib/visuals/spreadsheet";
+import { displayCell, fileBase, safeUrl, sheetToCsv, sortKey, workbookBlob } from "@/lib/visuals/spreadsheet";
 
 const NUMERIC = new Set(["number", "integer", "currency", "percent"]);
 
@@ -18,7 +18,15 @@ const NUMERIC = new Set(["number", "integer", "currency", "percent"]);
  * tab, "CSV" the tab on view. Both files are made here, in the browser, from the
  * block's own data -- nothing is stored on the server.
  */
-export function SpreadsheetVisual({ data }: { data: SpreadsheetData }) {
+interface SpreadsheetVisualProps {
+  data: SpreadsheetData;
+  /** Offer the tab on view as CSV (an answer's block); a spreadsheet artifact is Excel only. */
+  csv?: boolean;
+  /** Fill the container's height (the artifact viewer) instead of a fixed-height table. */
+  fill?: boolean;
+}
+
+export function SpreadsheetVisual({ data, csv = true, fill = false }: SpreadsheetVisualProps) {
   const [tab, setTab] = useState(0);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{ column: number; desc: boolean } | null>(null);
@@ -52,13 +60,9 @@ export function SpreadsheetVisual({ data }: { data: SpreadsheetData }) {
   const downloadExcel = async () => {
     setBusy(true);
     try {
-      // The Excel writer loads only when a workbook is asked for.
-      const { default: writeXlsxFile } = await import("write-excel-file/browser");
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const blob = await writeXlsxFile(workbookSheets(data.sheets) as any).toBlob();
-      downloadBlob(blob, `${name}.xlsx`);
+      downloadBlob(await workbookBlob(data.sheets), `${name}.xlsx`);
     } catch {
-      toast.error("The Excel file couldn't be created. Try again, or download as CSV.");
+      toast.error(csv ? "The Excel file couldn't be created. Try again, or download as CSV." : "The Excel file couldn't be created. Try again.");
     } finally {
       setBusy(false);
     }
@@ -70,7 +74,7 @@ export function SpreadsheetVisual({ data }: { data: SpreadsheetData }) {
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-3 font-sans text-sm">
+    <div className={cn("flex min-w-0 flex-col gap-3 font-sans text-sm", fill && "h-full min-h-0")}>
       {data.sheets.length > 1 && (
         <div role="tablist" aria-label="Sheets" className="flex gap-1 overflow-x-auto border-b border-border-soft">
           {data.sheets.map((s, index) => (
@@ -111,20 +115,22 @@ export function SpreadsheetVisual({ data }: { data: SpreadsheetData }) {
             <FileSpreadsheet className="size-3.5" aria-hidden="true" />
             {busy ? "Preparing…" : "Excel"}
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={downloadCsv}
-            title={data.sheets.length > 1 ? `Download "${sheet.name}" as CSV` : "Download as CSV"}
-          >
-            <FileText className="size-3.5" aria-hidden="true" />
-            CSV
-          </Button>
+          {csv && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={downloadCsv}
+              title={data.sheets.length > 1 ? `Download "${sheet.name}" as CSV` : "Download as CSV"}
+            >
+              <FileText className="size-3.5" aria-hidden="true" />
+              CSV
+            </Button>
+          )}
         </div>
       </div>
 
-      <div className="max-h-[28rem] min-w-0 overflow-auto rounded-lg border border-border-soft">
+      <div className={cn("min-w-0 overflow-auto rounded-lg border border-border-soft", fill ? "min-h-0 flex-1" : "max-h-[28rem]")}>
         <table className="w-full border-collapse text-left text-[13px]">
           <thead className="sticky top-0 z-10 bg-card">
             <tr>

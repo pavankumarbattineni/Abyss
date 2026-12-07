@@ -195,6 +195,16 @@ export function sheetFromTsv(tsv: string, name = "Table"): Sheet {
   return { name, columns, rows };
 }
 
+/**
+ * The .xlsx file of a workbook: every sheet a tab. The Excel writer loads only
+ * when a file is asked for.
+ */
+export async function workbookBlob(sheets: Sheet[]): Promise<Blob> {
+  const { default: writeXlsxFile } = await import("write-excel-file/browser");
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return writeXlsxFile(workbookSheets(sheets) as any).toBlob();
+}
+
 /** A file name from the block's name: letters, digits, spaces and dashes only. */
 export function fileBase(name: string | undefined): string {
   const base = (name ?? "").replace(/\.(xlsx|csv)$/i, "").replace(/[^\p{L}\p{N} _-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80);

@@ -345,23 +345,166 @@ export function previewKind(language: string, code: string): PreviewKind | null 
   return null;
 }
 
+/**
+ * A page or component in several files: its files besides the entry
+ * (index.html, App.jsx), path -> text, as the artifact stores them.
+ */
+export type ProjectFiles = Record<string, string>;
+
+/** The entry file's own path, which its files' paths are relative to. */
+export const ENTRY_FILES = { html: "index.html", react: "App.jsx" } as const;
+
+/**
+ * `ref` (./x.css, ../a/b.js, /c.svg) read from the file at `from`, as a
+ * project path; null for a web address or one leaving the project.
+ */
+export function projectPath(from: string, ref: string): string | null {
+  if (/^[a-z][a-z0-9+.-]*:|^\/\/|^#/i.test(ref)) return null;
+  const parts = ref.startsWith("/") ? [] : from.split("/").slice(0, -1);
+  for (const part of ref.split(/[?#]/)[0].split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(part);
+  }
+  return parts.join("/") || null;
+}
+
+const SVG_DATA = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+
+/** url(logo.svg) in a stylesheet at `from`, as the picture itself. */
+function withLocalPictures(css: string, from: string, files: ProjectFiles): string {
+  return css.replace(/url\(\s*(["']?)([^"')]+\.svg)\1\s*\)/gi, (whole, _quote, ref: string) => {
+    const path = projectPath(from, ref);
+    return path && files[path] != null ? `url("${SVG_DATA(files[path])}")` : whole;
+  });
+}
+
+/**
+ * A page's own files put in it: its linked stylesheets as <style>, its
+ * scripts inline (a deferred one moved to the end, where it runs after the
+ * page as it would have), its SVG pictures as data. References to anything
+ * else stay as they are.
+ */
+export function withLocalFiles(page: string, files: ProjectFiles | null | undefined): string {
+  if (!files || !Object.keys(files).length) return page;
+  const own = (ref: string) => {
+    const path = projectPath(ENTRY_FILES.html, ref);
+    return path && files[path] != null ? path : null;
+  };
+  const deferred: string[] = [];
+  let html = page.replace(/<link\b[^>]*>/gi, (tag) => {
+    const href = /\bhref\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1];
+    const path = href && /\brel\s*=\s*["']?stylesheet\b/i.test(tag) ? own(href) : null;
+    if (!path) return tag;
+    const css = withLocalPictures(files[path], path, files).replace(/<\/(style)/gi, "<\\/$1");
+    return `<style data-file="${path}">${css}</style>`;
+  });
+  html = html.replace(/<script\b([^>]*?)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi, (tag, before: string, src: string, after: string) => {
+    const path = own(src);
+    if (!path) return tag;
+    const attrs = `${before}${after}`;
+    const later = /\b(?:defer|async)\b/i.test(attrs) && !/\btype\s*=\s*["']?module/i.test(attrs);
+    const script = `<script${attrs.replace(/\s+(?:defer|async)\b/gi, "").trimEnd()} data-file="${path}">${inlineScript(files[path])}</script>`;
+    if (!later) return script;
+    deferred.push(script);
+    return "";
+  });
+  html = html.replace(/(\b(?:src|href)\s*=\s*["'])([^"']+\.svg)(["'])/gi, (whole, open: string, ref: string, close: string) => {
+    const path = own(ref);
+    return path ? `${open}${SVG_DATA(files[path])}${close}` : whole;
+  });
+  html = html.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_, open: string, css: string, close: string) =>
+    `${open}${withLocalPictures(css, ENTRY_FILES.html, files)}${close}`,
+  );
+  if (!deferred.length) return html;
+  const end = /<\/body>/i.exec(html);
+  return end ? html.slice(0, end.index) + deferred.join("\n") + html.slice(end.index) : html + deferred.join("\n");
+}
+
+/** One of a component's own files, compiled: its code and where its own imports lead. */
+export interface CompiledModule {
+  code: string;
+  /** Each import of one of its project's files -> that file's path. */
+  deps: Record<string, string>;
+}
+
 export interface CompiledComponent {
   code?: string;
+  /** The entry's imports of its own files (a component in several files). */
+  deps?: Record<string, string>;
+  /** Its other files the entry needs, compiled, by path. */
+  modules?: Record<string, CompiledModule>;
   /** Library files (under lib/) the component imports, loaded before it runs. */
   libraries?: string[];
   error?: string;
 }
 
-/** JSX/TypeScript -> plain JS (CommonJS `require` for imports). */
-export async function compileReactComponent(source: string): Promise<CompiledComponent> {
+/** How an import without an extension finds its file, in this order. */
+const IMPORT_ENDINGS = ["", ".jsx", ".tsx", ".js", ".ts", ".json", ".css", "/index.jsx", "/index.tsx", "/index.js", "/index.ts"];
+const REQUIRES = /require\(\s*["']([^"']+)["']\s*\)/g;
+
+/**
+ * JSX/TypeScript -> plain JS (CommonJS `require` for imports). With `files`
+ * (a component in several files) each file the entry needs is compiled too
+ * -- a stylesheet adds itself to the page, JSON is its data -- and every
+ * import of one of them is resolved here, so a missing file is named.
+ */
+export async function compileReactComponent(source: string, files: ProjectFiles | null = null): Promise<CompiledComponent> {
+  const several = !!files && Object.keys(files).length > 0;
+  const all: ProjectFiles = { ...(files ?? {}), [ENTRY_FILES.react]: source };
+  let current: string = ENTRY_FILES.react;
   try {
     const { transform } = await import("sucrase");
-    const { code } = transform(source, {
-      transforms: ["typescript", "jsx", "imports"],
-      jsxRuntime: "classic",
-      production: true,
-    });
-    const imports = [...new Set([...code.matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1]))];
+    const compile = (path: string): string => {
+      const text = all[path];
+      if (path.endsWith(".css")) return `var style = document.createElement("style");
+style.setAttribute("data-file", ${JSON.stringify(path)});
+style.textContent = ${JSON.stringify(text)};
+document.head.appendChild(style);`;
+      if (path.endsWith(".json")) {
+        try {
+          return `module.exports = ${JSON.stringify(JSON.parse(text))};`;
+        } catch (err) {
+          throw new Error(`isn't valid JSON (${(err as Error).message})`);
+        }
+      }
+      return transform(text, { transforms: ["typescript", "jsx", "imports"], jsxRuntime: "classic", production: true }).code;
+    };
+    const resolve = (from: string, name: string): string | null => {
+      if (!name.startsWith(".") && !name.startsWith("/")) return null;
+      const base = projectPath(from, name);
+      const found = base ? IMPORT_ENDINGS.map((end) => base + end).find((path) => all[path] != null) : undefined;
+      if (!found) {
+        const names = Object.keys(all).sort().join(", ");
+        throw new Error(`${from} imports "${name}", which isn't one of its files (${names}).`);
+      }
+      return found;
+    };
+    // The entry, then each file it leads to (once).
+    const modules: Record<string, CompiledModule> = {};
+    const libraryImports = new Set<string>();
+    const compiled = (path: string): CompiledModule => {
+      current = path;
+      const code = compile(path);
+      const deps: Record<string, string> = {};
+      for (const name of new Set([...code.matchAll(REQUIRES)].map((m) => m[1]))) {
+        const target = several ? resolve(path, name) : null;
+        if (target) deps[name] = target;
+        else libraryImports.add(name);
+      }
+      return { code, deps };
+    };
+    const entry = compiled(ENTRY_FILES.react);
+    const queue = Object.values(entry.deps);
+    while (queue.length) {
+      const path = queue.shift()!;
+      if (modules[path] || path === ENTRY_FILES.react) continue;
+      modules[path] = compiled(path);
+      queue.push(...Object.values(modules[path].deps));
+    }
+    const imports = [...libraryImports];
     const unsupported = imports.filter((name) => !reactLibrary(name));
     if (unsupported.length) {
       return {
@@ -377,9 +520,10 @@ export async function compileReactComponent(source: string): Promise<CompiledCom
       };
     }
     const libraries = [...new Set(imports.map((name) => reactLibrary(name)?.file).filter((f): f is string => Boolean(f)))];
-    return { code, libraries };
+    return several ? { code: entry.code, deps: entry.deps, modules, libraries } : { code: entry.code, libraries };
   } catch (err) {
-    return { error: `The component couldn't be compiled: ${(err as Error).message}` };
+    const where = several ? ` (${current})` : "";
+    return { error: `The component couldn't be compiled${where}: ${(err as Error).message}` };
   }
 }
 
@@ -403,8 +547,16 @@ function policy(runtimeBase: string): string {
   ].join("; ");
 }
 
+/**
+ * What a page keeps in localStorage, saved for an artifact's owner: text keys
+ * and values, at most SAVED_DATA_MAX_BYTES (their UTF-8 bytes) together -- the
+ * server's ARTIFACT_DATA_MAX_BYTES.
+ */
+export type SavedData = Record<string, string>;
+export const SAVED_DATA_MAX_BYTES = 1_000_000;
+
 /** Runs first in every preview: storage stand-in, error and size reporting. */
-function bridge(channel: string): string {
+function bridge(channel: string, saved: SavedData | null): string {
   return `(function () {
   var CHANNEL = ${JSON.stringify(channel)};
   function post(type, data) { try { parent.postMessage({ channel: CHANNEL, type: type, data: data }, "*"); } catch (e) {} }
@@ -444,6 +596,45 @@ function bridge(channel: string): string {
     try { window[name].getItem("__probe"); }
     catch (e) { try { Object.defineProperty(window, name, { value: memoryStorage(), configurable: true }); } catch (_) {} }
   });
+  // An artifact's saved data, when its viewer keeps it: localStorage starts
+  // from what was saved, and every change is sent to be saved (batched over a
+  // moment). Full past what the server keeps, like a real localStorage over
+  // its quota. sessionStorage stays for the visit.
+  var SAVED = ${saved ? JSON.stringify(saved) : "null"};
+  var LIMIT = ${SAVED_DATA_MAX_BYTES};
+  if (SAVED) {
+    var kept = memoryStorage(), used = 0, pending = 0, encoder = new TextEncoder();
+    var bytes = function (s) { return encoder.encode(s).length; };
+    Object.keys(SAVED).forEach(function (k) { kept.setItem(k, SAVED[k]); used += bytes(k) + bytes(String(SAVED[k])); });
+    var snapshot = function () {
+      var all = {};
+      for (var i = 0; i < kept.length; i++) { var k = kept.key(i); all[k] = kept.getItem(k); }
+      return all;
+    };
+    var send = function () { if (pending) { clearTimeout(pending); pending = 0; post("storage", snapshot()); } };
+    var changed = function () { if (!pending) pending = setTimeout(send, 150); };
+    var persisted = {
+      getItem: kept.getItem,
+      key: kept.key,
+      get length() { return kept.length; },
+      setItem: function (k, v) {
+        k = String(k); v = String(v);
+        var before = kept.getItem(k);
+        if (before === v) return;
+        var next = used - (before === null ? 0 : bytes(k) + bytes(before)) + bytes(k) + bytes(v);
+        if (next > LIMIT) throw new DOMException("This page's saved data is full (at most " + LIMIT + " bytes).", "QuotaExceededError");
+        kept.setItem(k, v); used = next; changed();
+      },
+      removeItem: function (k) {
+        k = String(k);
+        var before = kept.getItem(k);
+        if (before === null) return;
+        used -= bytes(k) + bytes(before); kept.removeItem(k); changed();
+      },
+      clear: function () { if (kept.length) { kept.clear(); used = 0; changed(); } }
+    };
+    try { Object.defineProperty(window, "localStorage", { value: persisted, configurable: true }); } catch (_) {}
+  }
   // document.cookie throws without a real origin: an in-memory jar instead.
   try { document.cookie; } catch (e) {
     var jar = {};
@@ -610,6 +801,45 @@ function bridge(channel: string): string {
   window.addEventListener("load", function () {
     size(); post("ready");
     try { new ResizeObserver(size).observe(document.documentElement); } catch (e) { setInterval(size, 500); }
+  });
+  // A card asks for a thumbnail: the top of the page as laid out (ratio is
+  // height / width), drawn into a JPEG at most maxWidth wide by the runtime's
+  // capture.js, loaded only now. Posts the data URL, or null when it can't.
+  // A JPEG has no transparency, so what's under the page is painted: the
+  // page's own background; else that of what's at its top left (a component
+  // with its own background on a transparent page); else the frame's.
+  function opaque(color) {
+    var parts = String(color || "").split(",");
+    var clear = !color || color === "transparent" || (parts.length === 4 && parseFloat(parts[3]) === 0);
+    return clear ? "" : color;
+  }
+  function background() {
+    var color = opaque(getComputedStyle(document.documentElement).backgroundColor) ||
+      (document.body && opaque(getComputedStyle(document.body).backgroundColor));
+    for (var el = document.elementFromPoint(1, 1); !color && el && el !== document.body; el = el.parentElement) {
+      color = opaque(getComputedStyle(el).backgroundColor);
+    }
+    return color || (/dark/.test(getComputedStyle(document.documentElement).colorScheme) && matchMedia("(prefers-color-scheme: dark)").matches ? "#121212" : "#ffffff");
+  }
+  function capture(request) {
+    var w = window.innerWidth, h = Math.round(w * request.ratio), scale = Math.min(1, request.maxWidth / w);
+    var bg = background();
+    window.__abyssCapture.toJpeg(document.documentElement, {
+      width: w, height: h, canvasWidth: Math.round(w * scale), canvasHeight: Math.round(h * scale),
+      pixelRatio: 1, quality: 0.8, backgroundColor: bg, skipFonts: true, cacheBust: false
+    }).then(function (url) { post("capture", url); }, function () { post("capture", null); });
+  }
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (event.source !== parent || !data || data.channel !== CHANNEL || data.type !== "capture") return;
+    var request = data.data || {};
+    if (!(request.ratio > 0) || !(request.maxWidth > 0) || typeof request.src !== "string") return;
+    if (window.__abyssCapture) return capture(request);
+    var script = document.createElement("script");
+    script.src = request.src;
+    script.onload = function () { capture(request); };
+    script.onerror = function () { post("capture", null); };
+    (document.head || document.documentElement).appendChild(script);
   });
 })();`;
 }
@@ -803,14 +1033,14 @@ function previewColorScheme(channel: string): string {
 })();`;
 }
 
-function head(channel: string, runtimeBase: string): string {
+function head(channel: string, runtimeBase: string, saved: SavedData | null): string {
   return [
     PREVIEW_BASE,
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta name="color-scheme" content="light dark">',
     `<meta http-equiv="Content-Security-Policy" content="${policy(runtimeBase)}">`,
-    `<script>${inlineScript(bridge(channel))}</script>`,
+    `<script>${inlineScript(bridge(channel, saved))}</script>`,
     `<script>${inlineScript(tailwindV3Shim())}</script>`,
     `<script>${inlineScript(previewColorScheme(channel))}</script>`,
   ].join("\n");
@@ -839,42 +1069,80 @@ export function withoutPageRedirects(code: string): string {
   return code.replace(META_REFRESH, "");
 }
 
-/** The sandboxed document for a model-written HTML page. */
-export function buildHtmlPreview(code: string, channel: string, runtimeBase: string): string {
-  const page = withoutPageRedirects(withLocalLibraries(withLocalTailwind(code, runtimeBase), runtimeBase));
+/**
+ * The sandboxed document for a model-written HTML page (and its own `files`). With `saved` (an
+ * artifact in its viewer), its localStorage is kept: it starts from that and
+ * posts "storage" with all of it after each change.
+ */
+export function buildHtmlPreview(
+  code: string,
+  channel: string,
+  runtimeBase: string,
+  saved: SavedData | null = null,
+  files: ProjectFiles | null = null,
+): string {
+  const page = withoutPageRedirects(withLocalLibraries(withLocalTailwind(withLocalFiles(code, files), runtimeBase), runtimeBase));
   // Bare imports ("three", "gsap") resolve to the local copies -- unless the
   // page has an import map of its own, which withLocalLibraries completed.
   const importMap = IMPORT_MAP.test(page)
     ? ""
     : `\n<script type="importmap">${inlineScript(JSON.stringify({ imports: libraryImportMap(runtimeBase) }))}</script>`;
-  const injected = head(channel, runtimeBase) + importMap;
+  const injected = head(channel, runtimeBase, saved) + importMap;
   if (/<head[^>]*>/i.test(page)) return page.replace(/<head[^>]*>/i, (tag) => `${tag}\n${injected}`);
   if (/<html[^>]*>/i.test(page)) return page.replace(/<html[^>]*>/i, (tag) => `${tag}\n<head>${injected}</head>`);
   return `<!doctype html><html><head>${injected}</head><body>${page}</body></html>`;
 }
 
-/** The sandboxed document for a compiled React component. */
+/**
+ * The sandboxed document for a compiled React component (`saved` as for a
+ * page). Its own files run as CommonJS modules, each once, on first import.
+ */
 export function buildReactPreview(
-  compiled: string,
+  component: CompiledComponent & { code: string },
   channel: string,
   runtimeBase: string,
-  libraries: string[] = [],
+  saved: SavedData | null = null,
 ): string {
+  const { code: compiled, deps = {}, modules = {}, libraries = [] } = component;
   const src = (file: string) => `${runtimeBase.replace(/\/$/, "")}/${file}`;
   // Each import the compile step allowed, mapped to the global its file sets.
   const globals: Record<string, string> = {};
-  for (const name of [...compiled.matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1])) {
-    const lib = reactLibrary(name);
-    if (lib) globals[name] = lib.global;
+  for (const text of [compiled, ...Object.values(modules).map((m) => m.code)]) {
+    for (const name of [...text.matchAll(REQUIRES)].map((m) => m[1])) {
+      const lib = reactLibrary(name);
+      if (lib) globals[name] = lib.global;
+    }
   }
+  const files = Object.entries(modules)
+    .map(
+      ([path, m]) => `  ${JSON.stringify(path)}: { deps: ${JSON.stringify(m.deps)}, run: function (require, module, exports, React) {
+${m.code}
+  } }`,
+    )
+    .join(",\n");
   const run = `(function () {
   var module = { exports: {} };
   var GLOBALS = ${JSON.stringify(globals)};
-  function require(name) {
+  var FILES = {
+${files}
+  };
+  var loaded = {};
+  function library(name) {
     var value = GLOBALS[name] && window[GLOBALS[name]];
     if (value) return value;
     throw new Error("The preview can't load '" + name + "'.");
   }
+  function requirer(deps) {
+    return function (name) { return Object.prototype.hasOwnProperty.call(deps, name) ? load(deps[name]) : library(name); };
+  }
+  function load(path) {
+    if (loaded[path]) return loaded[path].exports;
+    var file = { exports: {} };
+    loaded[path] = file;
+    FILES[path].run(requirer(FILES[path].deps), file, file.exports, React);
+    return file.exports;
+  }
+  var require = requirer(${JSON.stringify(deps)});
   function show(error) {
     var el = document.getElementById("root");
     el.innerHTML = "";
@@ -899,7 +1167,7 @@ ${compiled}
   return `<!doctype html>
 <html>
 <head>
-${head(channel, runtimeBase)}
+${head(channel, runtimeBase, saved)}
 <script src="${src(RUNTIME.react)}"></script>
 <script src="${src(RUNTIME.reactDom)}"></script>
 <script src="${src(RUNTIME.tailwind)}"></script>

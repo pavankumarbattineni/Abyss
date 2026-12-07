@@ -286,9 +286,10 @@ _FORMATS: tuple[VisualFormat, ...] = (
         '{"format":"spreadsheet","title","filename"?,"sheets":[{"name","columns":'
         '[{"label","type":"text|number|integer|currency|percent|date|url"?,"currency"?:"INR|USD|..."}],'
         '"rows":[[cells in column order]]}]}\n'
-        "- Only when the user asks for Excel, CSV, a spreadsheet or a file, or the answer is a "
-        "real dataset to sort, filter or reuse (about 10+ rows, or many columns). Small tables "
-        "stay Markdown tables (they can already be downloaded).\n"
+        "- Only when the user asks for CSV, or the answer is a real dataset to sort, filter or "
+        "reuse (about 10+ rows, or many columns). An Excel workbook or spreadsheet file the user "
+        "asked for is a spreadsheet artifact (write_artifact) instead. Small tables stay "
+        "Markdown tables (they can already be downloaded).\n"
         "- One request, one block: related tables are its sheets (tabs) -- e.g. one per "
         "location, or a Summary plus details -- never several spreadsheet blocks for one "
         "request.\n"
@@ -375,10 +376,24 @@ GUIDES["artifact"] = (
     "empty, loading and error states where they can happen. Responsive from 375px "
     "phones to wide desktops, no horizontal scrolling; semantic HTML, visible "
     "focus, 4.5:1 text contrast, labelled controls, prefers-reduced-motion "
-    "respected. Draw icons and illustrations with inline SVG.\n"
+    "respected. Draw icons and illustrations with inline SVG. What a page keeps "
+    "in localStorage is saved for its user between visits and kept through your "
+    "later versions (up to 1 MB): use it for what they enter or choose (lists, "
+    "settings, progress), with a sensible start when it's empty and a way to "
+    "reset; sessionStorage lasts one visit.\n"
     "- Documents: a title, then headings that state each section's point; short "
     "paragraphs, lists for steps, tables to compare; facts only from the "
     "conversation and tools.\n"
+    "- Spreadsheets (an Excel workbook, saved as .xlsx): the content is JSON "
+    '{"filename"?,"sheets":[{"name","columns":[{"label","type"?,"currency"?}],'
+    '"rows":[[cells in column order]]}]}. type is text, number, integer, '
+    "currency (with currency INR, USD...), percent (12.5 = 12.5%), date "
+    "(YYYY-MM-DD) or url; cells are plain numbers (no units, commas or "
+    "symbols), text, true/false or null. At most 10 sheets, 50 columns and 500 "
+    "rows a sheet. Write it whole (never append), indented, each row on its own "
+    "line, so later edits change only their rows. Related tables are sheets of "
+    "one workbook; every row comes from tools, the user or well-established "
+    "knowledge, never invented.\n"
     "- Check it as you write it, so it is right when saved: valid syntax and "
     "closed tags, every function and variable defined before use, ids and "
     "selectors that match, no imports or files beyond those allowed below. "
@@ -387,7 +402,15 @@ GUIDES["artifact"] = (
     "element per line, never minified or crammed onto a few long lines.\n"
     "- Later changes: edit_artifact with exact replacements of only what must "
     "change, keeping the existing design; replace it whole only for a redesign. "
-    "A long page: write its first part, then add the rest with mode append.\n\n"
+    "A long page: write its first part, then add the rest with mode append.\n"
+    "- Several files, for a large page or component (a small one stays one "
+    "file): write its entry first (index.html for a page, App.jsx for a "
+    "component; path left out), then each other file with write_artifact mode "
+    "replace and its path; read and edit a file by its path. A page links its "
+    'files: <link rel="stylesheet" href="styles.css">, <script src="app.js">, '
+    '<img src="logo.svg"> (its scripts share globals; no imports between '
+    'them). A component imports them: import Header from "./components/Header", '
+    'import "./styles.css", import plans from "./plans.json".\n\n'
     + GUIDES["live-preview"]
 )
 _GUIDE_ALIASES = {"html": "live-preview", "jsx": "live-preview"}
