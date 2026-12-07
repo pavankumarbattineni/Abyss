@@ -7,16 +7,19 @@ Two middlewares, both on the main agent only (specialists have no history):
   them again), compacted: each result at most PAST_TOOL_RESULT_MAX_CHARS, an
   artifact write's content as its size (it lives in the artifact), reasoning
   and the providers' own item ids left out, and calls without a result (a
-  stopped run) dropped with any result whose call is gone. The same turn is
-  compacted the same way every time, so the history stays a cacheable prefix.
-  The current turn is passed untouched (the agent needs its own tool calls and
-  results to finish it). It changes only the model's view: the saved history
-  stays whole, so refresh-resume, tool approvals and tracing are unaffected.
+  stopped run) dropped with any result whose call is gone. Turns are compacted
+  in blocks (PAST_TURNS_UNTRIMMED_TOKENS): the most recent finished turns stay
+  as they were sent until enough of them gather, so each request starts with
+  the previous one exactly -- the prefix providers cache -- and a turn, once
+  compacted, reads the same way every time. The current turn is passed
+  untouched (the agent needs its own tool calls and results to finish it). It
+  changes only the model's view: the saved history stays whole, so
+  refresh-resume, tool approvals and tracing are unaffected.
 
 * `TurnStartSummarization` -- LangChain's SummarizationMiddleware, but it runs
   only at the start of a turn (never mid-turn), triggers only when the history
-  the model actually sees (the trimmed view) passes 75% of the selected
-  model's context window, summarizes that conversation -- the previous
+  the model actually sees (the trimmed view) passes 400k tokens (or 75% of a
+  smaller context window), summarizes that conversation -- the previous
   summary, each question and its answer, not tool traffic -- and uses a
   chat-oriented prompt. Each summary is announced with a custom event so the
   chat can save and show it.
@@ -134,21 +137,54 @@ def strip_reasoning(message: AIMessage) -> AIMessage | None:
     return message.model_copy(update={"content": cleaned, "additional_kwargs": kwargs})
 
 
-def trim_past_turns(messages: list[AnyMessage]) -> list[AnyMessage]:
-    """Earlier turns compacted (past_turns); the current turn untouched.
+# Where a question keeps the time it was asked (abyss_agents/caching.py shows it
+# to the model): saved with the question, so it reads the same in later turns.
+ASKED_AT = "abyss_asked_at"
 
-    The current turn starts at the last user question.
+
+def trim_past_turns(messages: list[AnyMessage], untrimmed_tokens: int | None = None) -> list[AnyMessage]:
+    """Earlier turns as the model sees them; the current turn untouched.
+
+    The current turn starts at the last user question. Finished turns before
+    the trim boundary (trim_boundary) are compacted (past_turns); those after
+    it are sent as they were (recent_turns), so each request starts with the
+    previous one exactly until the boundary moves.
     """
     start = next((i for i in range(len(messages) - 1, -1, -1) if _is_question(messages[i])), None)
     if not start:  # first turn (or no question at all): nothing earlier to trim
         return list(messages)
-    return past_turns(messages[:start]) + list(messages[start:])
+    if untrimmed_tokens is None:
+        untrimmed_tokens = constants.PAST_TURNS_UNTRIMMED_TOKENS
+    boundary = trim_boundary(messages[:start], untrimmed_tokens)
+    return past_turns(messages[:boundary]) + recent_turns(messages[boundary:start]) + list(messages[start:])
+
+
+def trim_boundary(finished: list[AnyMessage], untrimmed_tokens: int) -> int:
+    """Where compaction ends in the finished turns: after the last turn that
+    took the turns left untrimmed since the previous boundary past
+    `untrimmed_tokens`. It depends only on the turns before it, so it stays put
+    as new turns are added, and moves only once enough of them have gathered.
+    0 with nothing to compact yet; with `untrimmed_tokens` 0, every finished turn."""
+    starts = [i for i, message in enumerate(finished) if _is_question(message)]
+    boundary = 0
+    gathered = 0
+    for n, start in enumerate(starts):
+        end = starts[n + 1] if n + 1 < len(starts) else len(finished)
+        gathered += count_tokens_approximately(finished[start:end])
+        if gathered > untrimmed_tokens:
+            boundary, gathered = end, 0
+    return boundary
+
+
+def _answered_calls(messages: list[AnyMessage]) -> set[str]:
+    return {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
 
 
 def past_turns(messages: list[AnyMessage]) -> list[AnyMessage]:
     """Finished turns with their tool calls and results, compacted for the model
-    (see the module docstring); questions and summaries as they are."""
-    answered = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
+    (see the module docstring); summaries as they are, questions without the
+    time they were asked."""
+    answered = _answered_calls(messages)
     called: set[str] = set()
     out: list[AnyMessage] = []
     for message in messages:
@@ -160,6 +196,40 @@ def past_turns(messages: list[AnyMessage]) -> list[AnyMessage]:
         elif isinstance(message, ToolMessage):
             if message.tool_call_id in called:
                 out.append(_past_result(message))
+        elif _is_question(message) and ASKED_AT in message.additional_kwargs:
+            kwargs = {k: v for k, v in message.additional_kwargs.items() if k != ASKED_AT}
+            out.append(message.model_copy(update={"additional_kwargs": kwargs}))
+        else:
+            out.append(message)
+    return out
+
+
+def recent_turns(messages: list[AnyMessage]) -> list[AnyMessage]:
+    """Finished turns not compacted yet, as their calls were sent -- reasoning,
+    provider item ids and full tool results kept -- so the request repeats what
+    the model already saw. Only what could never be sent as is changes: a turn
+    stopped before its tools answered (its calls without a result) and each
+    turn's final answer, which no request carried yet, without its reasoning."""
+    answered = _answered_calls(messages)
+    called: set[str] = set()
+    out: list[AnyMessage] = []
+    for message in messages:
+        if isinstance(message, AIMessage):
+            if not message.tool_calls:
+                answer = strip_reasoning(message)
+                if answer is not None:
+                    out.append(answer)
+            elif all(call["id"] in answered for call in message.tool_calls):
+                called.update(call["id"] for call in message.tool_calls)
+                out.append(message)
+            else:
+                reply = _past_reply(message, answered)
+                if reply is not None:
+                    called.update(call["id"] for call in reply.tool_calls)
+                    out.append(reply)
+        elif isinstance(message, ToolMessage):
+            if message.tool_call_id in called:
+                out.append(message)
         else:
             out.append(message)
     return out
@@ -191,13 +261,15 @@ def _past_call(call: dict) -> dict:
 
 
 def _past_result(message: ToolMessage) -> ToolMessage:
-    """A past tool result, at most PAST_TOOL_RESULT_MAX_CHARS of its text."""
+    """A past tool result, at most PAST_TOOL_RESULT_MAX_CHARS of its text (less
+    for the tools in PAST_TOOL_RESULT_MAX_CHARS_BY_TOOL)."""
     content = message.content
     if not isinstance(content, str):
         parts = [p if isinstance(p, str) else p.get("text", "") if p.get("type") == "text" else "[a non-text part left out]"
                  for p in content]
         content = "\n".join(p for p in parts if p)
-    kept = _shortened(content, constants.PAST_TOOL_RESULT_MAX_CHARS, "of this earlier result")
+    limit = constants.PAST_TOOL_RESULT_MAX_CHARS_BY_TOOL.get(message.name or "", constants.PAST_TOOL_RESULT_MAX_CHARS)
+    kept = _shortened(content, limit, "of this earlier result")
     return ToolMessage(content=kept, tool_call_id=message.tool_call_id, name=message.name,
                        status=message.status, id=message.id)
 
@@ -242,9 +314,11 @@ def context_window(llm: BaseChatModel) -> int:
 
 
 def summary_threshold(llm: BaseChatModel) -> int:
-    """Tokens of (trimmed) history at which a conversation is summarized: 75% of
-    the model's context window. Also how much a summarizer model may read."""
-    return max(1, int(context_window(llm) * constants.SUMMARIZATION_TRIGGER_FRACTION))
+    """Tokens of (trimmed) history at which a conversation is summarized:
+    SUMMARIZATION_TRIGGER_TOKENS, or 75% of the model's context window when that
+    is smaller. Also how much a summarizer model may read."""
+    share = int(context_window(llm) * constants.SUMMARIZATION_TRIGGER_FRACTION)
+    return max(1, min(constants.SUMMARIZATION_TRIGGER_TOKENS, share))
 
 
 def _count_view(messages: list[AnyMessage]) -> int:

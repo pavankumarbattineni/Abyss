@@ -72,10 +72,20 @@ SKILL_INSTRUCTIONS_MAX_LENGTH = 32_000
 # left out; the full history stays saved.
 TRIM_PAST_TURNS = True
 PAST_TOOL_RESULT_MAX_CHARS = 4000
+# Tighter for results the answer already used up: the images an answer shows
+# are in the answer, and a format's spec is fetched again when needed.
+PAST_TOOL_RESULT_MAX_CHARS_BY_TOOL = {"search_images": 1500, "get_visual_format": 1000}
+# Finished turns are compacted in blocks, not one by one: they stay as sent
+# until the untrimmed ones pass this many tokens (approximate), then all of them
+# are compacted at once. Between those moments every request starts with the
+# previous one exactly, which is what providers' prompt caches reuse -- so the
+# history is billed at the cached price instead of in full every turn.
+PAST_TURNS_UNTRIMMED_TOKENS = 32_000
 # At the start of a turn, older messages are summarized once the history the
-# model would see passes this share of the selected model's context window
-# (750k tokens of a 1M window). The summarizer reads up to the same share of
-# its own window of the history it replaces.
+# model would see passes SUMMARIZATION_TRIGGER_TOKENS -- or this share of the
+# selected model's context window, when that is smaller (96k of a 128k window).
+# The summarizer reads up to the same amount of the history it replaces.
+SUMMARIZATION_TRIGGER_TOKENS = 400_000
 SUMMARIZATION_TRIGGER_FRACTION = 0.75
 SUMMARIZATION_KEEP_MESSAGES = 20
 # Context window assumed for a model LangChain has no profile for and that

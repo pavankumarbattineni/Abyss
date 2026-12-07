@@ -48,6 +48,7 @@ from services.trace_sync import KIND_AGENT_TURN, KIND_THREAD_TITLE, RUN_NAMES, s
 from utils.platform_llm import build_platform_llm, configured_default
 from utils.token_usage import PART_BACKGROUND, PART_MAIN, TokenCount, UsageLedger
 from utils.encryption import decrypt_value
+from abyss_agents.caching import new_question
 from abyss_agents.factory import build_agent
 from abyss_agents.history import SUMMARY_EVENT
 from abyss_agents.middleware import MODEL_ACTIVITY, ModelActivity
@@ -811,7 +812,8 @@ async def _run_generation(
 
             graph_input = (
                 Command(resume=resume_map) if resume_map is not None
-                else {"messages": [{"role": "user", "content": user_message}]}
+                # Saved with the time it was asked, so later turns send it unchanged (abyss_agents/caching.py).
+                else {"messages": [new_question(user_message)]}
             )
             # The model-call cap (MAX_AGENT_ITERATIONS) ends a run, with an answer;
             # the step limit only has to stay out of its way (GRAPH_STEP_LIMIT).

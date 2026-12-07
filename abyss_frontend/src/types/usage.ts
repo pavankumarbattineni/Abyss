@@ -9,6 +9,9 @@ export interface UsagePart {
   output_tokens: number;
   reasoning_tokens: number;
   cost_usd: number | null;
+  /** Model calls, and the largest one call's input (null for older runs). */
+  calls?: number | null;
+  largest_call_input_tokens?: number | null;
 }
 
 /** Where a run's work went: the agent itself, its specialists, and background

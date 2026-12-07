@@ -20,6 +20,14 @@ function tokenLine(part: UsagePart): string {
   return `${formatTokens(part.input_tokens)} in${cached} · ${formatTokens(part.output_tokens)} out${reasoning}`;
 }
 
+/** "7 calls · largest 142k in": the input above adds up every call (each resends
+ *  the conversation); this is how much one call carried. Unknown for older runs. */
+function callsLine(part: UsagePart): string | null {
+  if (!part.calls) return null;
+  const calls = `${part.calls} ${part.calls === 1 ? "call" : "calls"}`;
+  return part.largest_call_input_tokens ? `${calls} · largest ${formatTokens(part.largest_call_input_tokens)} in` : calls;
+}
+
 /** Where one run's tokens and cost went, part by part (an expanded row of the runs table). */
 export function RunBreakdown({ parts }: { parts: Partial<Record<UsagePartName, UsagePart>> }) {
   const total = USAGE_PARTS.reduce((sum, { name }) => sum + (parts[name]?.cost_usd ?? 0), 0);
@@ -42,6 +50,11 @@ export function RunBreakdown({ parts }: { parts: Partial<Record<UsagePartName, U
             </p>
             <p className="mt-0.5 text-muted-foreground">{detail}</p>
             <p className="mt-1 text-muted-foreground tabular-nums">{tokenLine(part)}</p>
+            {callsLine(part) && (
+              <p className="text-muted-foreground tabular-nums" title="Input adds up every model call; this is the largest single call">
+                {callsLine(part)}
+              </p>
+            )}
           </li>
         );
       })}

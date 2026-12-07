@@ -86,6 +86,24 @@ def test_a_paused_run_continues_its_own_ledger():
     assert UsageLedger.from_json(None).total() == TokenCount()
 
 
+def test_calls_and_the_largest_call_are_kept_apart_from_the_summed_input():
+    ledger = UsageLedger()
+    for inp in (40_000, 140_000, 90_000):  # one turn's calls, each resending the conversation
+        ledger.add(PART_MAIN, "openai", "gpt-6-luna", usage(inp, 500))
+    ledger.add(PART_BACKGROUND, "openai", "gpt-5-mini", usage(300, 10))
+    main = ledger.parts()[PART_MAIN]
+    assert main["input_tokens"] == 270_000  # the sum, as before
+    assert (main["calls"], main["largest_call_input_tokens"]) == (3, 140_000)
+    assert ledger.calls() == (4, 140_000)
+    # A paused run resumes with them; a resumed call can raise the largest.
+    restored = UsageLedger.from_json(ledger.to_json())
+    restored.add(PART_MAIN, "openai", "gpt-6-luna", usage(150_000, 500))
+    assert restored.calls(PART_MAIN) == (4, 150_000)
+    # Older saved runs (no counts) and totals added as a TokenCount: unknown, not 0.
+    old = UsageLedger.from_json([{"part": "main", "provider": "openai", "model": "x", "input_tokens": 9, "output_tokens": 1}])
+    assert "calls" not in old.parts()[PART_MAIN]
+
+
 def test_the_stream_counts_every_model_call_under_its_part():
     from langchain_core.messages import AIMessage
 
