@@ -166,8 +166,11 @@ jobs:
           cache-to: type=gha,mode=max,scope=backend,ignore-error=true
 
       # 4) Deploy exactly this image. Always-on CPU (answers stream and work
-      #    continues in the background), 2 GiB, one instance kept warm, one
-      #    uvicorn worker (state of running streams lives in the process).
+      #    continues in the background), 2 GiB, one uvicorn worker (state of
+      #    running streams lives in the process), at most one instance.
+      #    Scales to zero: no instance (and no cost) while nobody uses it; the
+      #    first request after a quiet spell starts one (a cold start), and it
+      #    stops after about 15 idle minutes -- never during a request.
       #    --no-invoker-iam-check makes the API public without an "allUsers"
       #    grant, which an organisation's domain-restriction policy can refuse.
       - name: Deploy to Cloud Run
@@ -179,7 +182,7 @@ jobs:
             --set-secrets="ABYSS_CONFIG=ABYSS_CONFIG:latest,ABYSS_FIREBASE_ADMIN_CONFIG=ABYSS_FIREBASE_ADMIN_CONFIG:latest" \
             --set-env-vars="^@^ABYSS_ALLOWED_ORIGINS=$ALLOWED_ORIGINS@IMAGE_TAG=$SHA" \
             --cpu=1 --memory=2Gi --no-cpu-throttling --cpu-boost \
-            --min-instances=1 --max-instances=1 --concurrency=80 \
+            --min-instances=0 --max-instances=1 --concurrency=80 \
             --timeout=3600 --execution-environment=gen2 \
             --no-invoker-iam-check \
             --quiet
