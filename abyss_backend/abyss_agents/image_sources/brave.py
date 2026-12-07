@@ -20,4 +20,6 @@ SOURCE = ImageSource(
     "any image on the web (top-up only)",
     search,
     available=lambda: bool(web_images.brave_api_key()),
+    # The open web changes, and a search engine's results are its own: kept briefly.
+    cache_seconds=6 * 3600,
 )

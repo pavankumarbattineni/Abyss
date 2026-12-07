@@ -136,18 +136,43 @@ async def test_an_image_search_one_server_did_serves_the_others(fake_redis):
         searched.append(query)
         return [{"src": f"https://img/{query}.jpg", "title": query}]
 
-    source = SimpleNamespace(name="commons", search=search)
+    source = SimpleNamespace(name="commons", search=search, cache_seconds=3 * 86400)
     gate = images.asyncio.Semaphore(1)
     images._cache.clear()
-    first = await images._cached(source, None, gate, "Kidney", 3)
+    first = await images._cached(source, None, gate, "Kidney")
     assert searched == ["Kidney"]
     images._cache.clear()  # another server
     before = fake_redis.commands
-    await images._load_shared([(source, "kidney", 3), (source, "liver", 3)])
+    await images._load_shared([(source, "kidney"), (source, "liver")])
     assert fake_redis.commands == before + 1  # one MGET for the whole turn
-    assert await images._cached(source, None, gate, "kidney", 3) == first and searched == ["Kidney"]
-    await images._load_shared([(source, "kidney", 3)])  # already here: nothing to ask
+    assert await images._cached(source, None, gate, "kidney") == first and searched == ["Kidney"]
+    await images._load_shared([(source, "kidney")])  # already here: nothing to ask
     assert fake_redis.commands == before + 1
+
+
+async def test_image_searches_are_kept_for_their_sources_time_and_misses_briefly(fake_redis):
+    from abyss_agents import images
+    from utils import redis_client
+
+    depths = []
+
+    async def search(client, query, limit):
+        depths.append(limit)
+        return [] if query == "nothing" else [{"src": f"https://img/{query}.jpg", "title": query}]
+
+    source = SimpleNamespace(name="commons", search=search, cache_seconds=3 * 86400)
+    gate = images.asyncio.Semaphore(1)
+    images._cache.clear()
+    await images._cached(source, None, gate, "Kidney")
+    await images._cached(source, None, gate, "nothing")
+
+    async def ttl(query):
+        return await redis_client.call(lambda r: r.ttl(redis_client.key("img", images._cache_key(source, query))))
+
+    assert 2 * 86400 < await ttl("kidney") <= 3 * 86400
+    assert 0 < await ttl("nothing") <= images._EMPTY_CACHE_SECONDS
+    # Searched at one depth whatever the limit, so one cached search serves every limit.
+    assert depths == [images._SEARCH_DEPTH, images._SEARCH_DEPTH]
 
 
 # --- Rate limits --------------------------------------------------------------------
