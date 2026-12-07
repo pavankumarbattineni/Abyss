@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { parseAsInteger, parseAsString, useQueryState } from "nuqs";
@@ -21,6 +21,14 @@ const CATEGORIES = [
   { key: "cache_write_tokens", label: "Cache write", hint: "Input written to the prompt cache for later calls", color: "var(--viz-3)" },
   { key: "output_tokens", label: "Output", hint: "What the models wrote, reasoning included", color: "var(--viz-4)" },
 ] as const satisfies readonly { key: keyof TokenTally; label: string; hint: string; color: string }[];
+
+/** Input is the three input kinds together; shown as a subtotal right after the last of them. */
+const LAST_INPUT_KEY = "cache_write_tokens";
+const INPUT_HINT = "All input tokens: uncached input + cache read + cache write";
+
+function inputOf(row: { uncached_input_tokens: number; cache_read_tokens: number; cache_write_tokens: number }): number {
+  return (row.uncached_input_tokens ?? 0) + (row.cache_read_tokens ?? 0) + (row.cache_write_tokens ?? 0);
+}
 
 const RANGES = [
   { days: 7, label: "7 days" },
@@ -153,16 +161,27 @@ function Headline({ data }: { data: TokenUsageResponse }) {
           </thead>
           <tbody>
             {CATEGORIES.map((c) => (
-              <tr key={c.key} className="border-b border-border-soft last:border-b-0">
-                <th scope="row" className="py-1.5 text-left font-normal">
-                  <span className="flex items-center gap-2" title={c.hint}>
-                    <span className="size-2.5 shrink-0 rounded-[3px]" style={{ background: c.color }} aria-hidden="true" />
-                    <span className="text-foreground">{c.label}</span>
-                  </span>
-                </th>
-                <td className="py-1.5 text-right font-mono tabular-nums text-foreground">{formatTokensExact(t[c.key])}</td>
-                <td className="w-16 py-1.5 text-right font-mono text-xs tabular-nums text-muted-foreground">{share(t[c.key], t.total_tokens)}</td>
-              </tr>
+              <Fragment key={c.key}>
+                <tr className="border-b border-border-soft last:border-b-0">
+                  <th scope="row" className="py-1.5 text-left font-normal">
+                    <span className="flex items-center gap-2" title={c.hint}>
+                      <span className="size-2.5 shrink-0 rounded-[3px]" style={{ background: c.color }} aria-hidden="true" />
+                      <span className="text-foreground">{c.label}</span>
+                    </span>
+                  </th>
+                  <td className="py-1.5 text-right font-mono tabular-nums text-foreground">{formatTokensExact(t[c.key])}</td>
+                  <td className="w-16 py-1.5 text-right font-mono text-xs tabular-nums text-muted-foreground">{share(t[c.key], t.total_tokens)}</td>
+                </tr>
+                {c.key === LAST_INPUT_KEY && (
+                  <tr className="border-b border-border-soft bg-muted/40">
+                    <th scope="row" className="py-1.5 pl-[1.125rem] text-left font-medium text-foreground" title={INPUT_HINT}>
+                      Input <span className="text-xs font-normal text-muted-foreground">(uncached + cache read + cache write)</span>
+                    </th>
+                    <td className="py-1.5 text-right font-mono font-semibold tabular-nums text-foreground">{formatTokensExact(inputOf(t))}</td>
+                    <td className="w-16 py-1.5 text-right font-mono text-xs tabular-nums text-muted-foreground">{share(inputOf(t), t.total_tokens)}</td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
             <tr>
               <th scope="row" className="py-1.5 pl-[1.125rem] text-left text-xs font-normal text-muted-foreground">of the output, reasoning</th>
@@ -250,6 +269,9 @@ function StackTooltip({ active, payload, title }: { active?: boolean; payload?: 
         </p>
       ))}
       <p className="mt-1 flex justify-between gap-4 border-t border-border pt-1 text-muted-foreground">
+        Input <span className="font-mono tabular-nums text-foreground">{formatTokensExact(inputOf(row as unknown as Parameters<typeof inputOf>[0]))}</span>
+      </p>
+      <p className="flex justify-between gap-4 text-muted-foreground">
         Total <span className="font-mono tabular-nums text-foreground">{formatTokensExact(row.total_tokens as number)}</span>
       </p>
     </div>
@@ -357,12 +379,15 @@ function ModelBreakdown({ models: all, selected, onSelect }: { models: TokenUsag
             </ResponsiveContainer>
           </div>
           <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[44rem] text-sm">
+            <table className="w-full min-w-[50rem] text-sm">
               <thead className="border-b border-border text-xs text-muted-foreground">
                 <tr>
                   <th scope="col" className="py-2 pr-3 text-left font-medium">Model</th>
                   {CATEGORIES.map((c) => (
-                    <th key={c.key} scope="col" className="px-3 py-2 text-right font-medium">{c.label}</th>
+                    <Fragment key={c.key}>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">{c.label}</th>
+                      {c.key === LAST_INPUT_KEY && <th scope="col" className="px-3 py-2 text-right font-medium text-foreground" title={INPUT_HINT}>Input</th>}
+                    </Fragment>
                   ))}
                   <th scope="col" className="px-3 py-2 text-right font-medium">Total</th>
                   <th scope="col" className="py-2 pl-3 text-right font-medium">Cost</th>
@@ -387,9 +412,12 @@ function ModelBreakdown({ models: all, selected, onSelect }: { models: TokenUsag
                       )}
                     </th>
                     {CATEGORIES.map((c) => (
-                      <td key={c.key} className="px-3 py-2 text-right font-mono tabular-nums text-foreground">
-                        {formatTokensExact(m[c.key])}
-                      </td>
+                      <Fragment key={c.key}>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-foreground">{formatTokensExact(m[c.key])}</td>
+                        {c.key === LAST_INPUT_KEY && (
+                          <td className="bg-muted/40 px-3 py-2 text-right font-mono font-medium tabular-nums text-foreground">{formatTokensExact(inputOf(m))}</td>
+                        )}
+                      </Fragment>
                     ))}
                     <td className="px-3 py-2 text-right font-mono font-medium tabular-nums text-foreground">{formatTokensExact(m.total_tokens)}</td>
                     <td className="py-2 pl-3 text-right font-mono tabular-nums text-muted-foreground">{formatCost(m.cost_usd)}</td>
@@ -493,7 +521,7 @@ function ProviderTable({ provider: p }: { provider: TokenUsageProvider & { label
   const cell = "px-3 py-2 text-right font-mono tabular-nums";
   return (
     <div className="overflow-x-auto rounded-lg border border-border-soft">
-      <table className="w-full min-w-[52rem] text-sm">
+      <table className="w-full min-w-[58rem] text-sm">
         <caption className="border-b border-border-soft px-3 py-2 text-left">
           <span className="font-medium text-foreground">{providerName(p.provider)}</span>{" "}
           <span
@@ -512,7 +540,10 @@ function ProviderTable({ provider: p }: { provider: TokenUsageProvider & { label
           <tr>
             <th scope="col" className="px-3 py-2 text-left font-medium">Model</th>
             {CATEGORIES.map((c) => (
-              <th key={c.key} scope="col" className="px-3 py-2 text-right font-medium">{c.label}</th>
+              <Fragment key={c.key}>
+                <th scope="col" className="px-3 py-2 text-right font-medium">{c.label}</th>
+                {c.key === LAST_INPUT_KEY && <th scope="col" className="px-3 py-2 text-right font-medium text-foreground" title={INPUT_HINT}>Input</th>}
+              </Fragment>
             ))}
             <th scope="col" className="px-3 py-2 text-right font-medium" title="Part of the output">Reasoning</th>
             <th scope="col" className="px-3 py-2 text-right font-medium">Total</th>
@@ -529,12 +560,15 @@ function ProviderTable({ provider: p }: { provider: TokenUsageProvider & { label
               {CATEGORIES.map((c) => {
                 const price = m.prices?.[PRICE_OF[c.key]];
                 return (
-                  <td key={c.key} className={cell}>
-                    <span className="block text-foreground">{formatTokensExact(m[c.key])}</span>
-                    <span className="block text-[11px] text-muted-foreground" title="USD per 1M tokens">
-                      {m.prices ? `${formatPrice(price)} / 1M` : "no price"}
-                    </span>
-                  </td>
+                  <Fragment key={c.key}>
+                    <td className={cell}>
+                      <span className="block text-foreground">{formatTokensExact(m[c.key])}</span>
+                      <span className="block text-[11px] text-muted-foreground" title="USD per 1M tokens">
+                        {m.prices ? `${formatPrice(price)} / 1M` : "no price"}
+                      </span>
+                    </td>
+                    {c.key === LAST_INPUT_KEY && <td className={cn(cell, "bg-muted/40 font-medium text-foreground")}>{formatTokensExact(inputOf(m))}</td>}
+                  </Fragment>
                 );
               })}
               <td className={cn(cell, "text-muted-foreground")}>{formatTokensExact(m.reasoning_tokens)}</td>
@@ -546,7 +580,10 @@ function ProviderTable({ provider: p }: { provider: TokenUsageProvider & { label
           <tr className="bg-muted/40">
             <th scope="row" className="px-3 py-2 text-left text-xs font-medium text-foreground">Total</th>
             {CATEGORIES.map((c) => (
-              <td key={c.key} className={cn(cell, "text-foreground")}>{formatTokensExact(p[c.key])}</td>
+              <Fragment key={c.key}>
+                <td className={cn(cell, "text-foreground")}>{formatTokensExact(p[c.key])}</td>
+                {c.key === LAST_INPUT_KEY && <td className={cn(cell, "font-semibold text-foreground")}>{formatTokensExact(inputOf(p))}</td>}
+              </Fragment>
             ))}
             <td className={cn(cell, "text-muted-foreground")}>{formatTokensExact(p.reasoning_tokens)}</td>
             <td className={cn(cell, "font-semibold text-foreground")}>{formatTokensExact(p.total_tokens)}</td>

@@ -26,19 +26,20 @@ export function ThreadTable({ threads }: { threads: TraceThreadSummary[] }) {
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card">
       <div className="hidden overflow-x-auto md:block">
-        <table className="w-full min-w-[70rem] table-fixed border-collapse">
+        {/* Every column gets room to read; a narrow window scrolls the table sideways instead of squeezing it. */}
+        <table className="w-full min-w-[103rem] table-fixed border-collapse">
           <colgroup>
-            <col className="w-14" />
-            <col />
-            <col />
+            <col className="w-16" />
+            <col className="w-64" />
+            <col className="w-64" />
+            <col className="w-56" />
             <col className="w-44" />
-            <col className="w-32" />
-            <col className="w-[7.5rem]" />
-            <col className="w-[7.5rem]" />
-            <col className="w-[4.5rem]" />
-            <col className="w-[4.5rem]" />
-            <col className="w-[4.5rem]" />
-            <col className="w-20" />
+            <col className="w-36" />
+            <col className="w-36" />
+            <col className="w-24" />
+            <col className="w-24" />
+            <col className="w-24" />
+            <col className="w-24" />
           </colgroup>
           <thead className="border-b border-border bg-muted/50">
             <tr>
@@ -100,7 +101,7 @@ export function ThreadTable({ threads }: { threads: TraceThreadSummary[] }) {
                 <td className={cn(CELL, "text-right")}>
                   <Tokens value={thread.total_tokens} />
                 </td>
-                <td className={cn(CELL, "text-right font-mono tabular-nums")}>{formatCost(thread.total_cost)}</td>
+                <td className={cn(CELL, "text-right font-mono tabular-nums whitespace-nowrap")}>{formatCost(thread.total_cost)}</td>
               </tr>
             ))}
           </tbody>

@@ -82,17 +82,18 @@ export function TraceTable({ traces }: { traces: TraceSummary[] }) {
     <div className="overflow-hidden rounded-xl border border-border bg-card">
       {/* Wide screens: a table */}
       <div className="hidden overflow-x-auto md:block">
-        <table className="w-full min-w-[64rem] table-fixed border-collapse">
+        {/* Every column gets room to read; a narrow window scrolls the table sideways instead of squeezing it. */}
+        <table className="w-full min-w-[87rem] table-fixed border-collapse">
           <colgroup>
-            <col className="w-32" />
-            <col />
-            <col />
-            <col className="w-32" />
-            <col className="w-[7.5rem]" />
-            <col className="w-20" />
-            <col className="w-20" />
+            <col className="w-40" />
+            <col className="w-64" />
+            <col className="w-64" />
+            <col className="w-44" />
+            <col className="w-36" />
             <col className="w-24" />
-            <col className="w-[5.5rem]" />
+            <col className="w-24" />
+            <col className="w-24" />
+            <col className="w-28" />
           </colgroup>
           <thead className="border-b border-border bg-muted/50">
             <tr>
@@ -142,9 +143,9 @@ export function TraceTable({ traces }: { traces: TraceSummary[] }) {
                 <td className={cn(CELL, "text-right")}>
                   <Tokens value={trace.total_tokens} />
                 </td>
-                <td className={cn(CELL, "text-right font-mono tabular-nums")}>{formatCost(trace.total_cost)}</td>
+                <td className={cn(CELL, "text-right font-mono tabular-nums whitespace-nowrap")}>{formatCost(trace.total_cost)}</td>
                 <td className={cn(CELL, "text-right text-muted-foreground")}>
-                  <span className="font-mono tabular-nums">{formatDuration(trace.first_token_ms)}</span>
+                  <span className="font-mono tabular-nums whitespace-nowrap">{formatDuration(trace.first_token_ms)}</span>
                 </td>
               </tr>
             ))}
