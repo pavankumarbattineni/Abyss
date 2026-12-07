@@ -117,7 +117,14 @@ export function ArtifactThumbnail({ id, type, version, excerpt, thumbnailVersion
         // eslint-disable-next-line @next/next/no-img-element -- a data URL from the API, not an optimisable asset
         <img src={stored} alt="" className="size-full object-cover object-top" draggable={false} />
       ) : kind && data && live ? (
-        <CodePreview kind={kind} language={artifactLanguage(type)} code={data.content} variant="thumbnail" onCapture={keep} />
+        <CodePreview
+          kind={kind}
+          language={artifactLanguage(type)}
+          code={data.content}
+          files={data.files}
+          variant="thumbnail"
+          onCapture={keep}
+        />
       ) : type === "spreadsheet" ? (
         data ? <WorkbookThumbnail workbook={parseWorkbook(data.content, "")} /> : <div className="size-full animate-pulse bg-muted/40" />
       ) : !kind && (excerpt ?? data?.content) ? (

@@ -53,7 +53,10 @@ class ArtifactDetail(BaseModel):
 
 class ArtifactContent(BaseModel):
     version: int
+    # The entry file (index.html, App.jsx) of a page or component in several files.
     content: str
+    # Its other files, path -> text; null for a single file.
+    files: Optional[dict[str, str]] = None
     note: Optional[str] = None
     size: int
     created_at: datetime

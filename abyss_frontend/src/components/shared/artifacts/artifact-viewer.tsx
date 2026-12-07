@@ -41,10 +41,13 @@ import {
 import { SpreadsheetVisual } from "@/components/visuals/spreadsheet";
 import {
   ARTIFACT_TYPE_LABELS,
+  artifactEntryFile,
   artifactFile,
+  artifactZip,
   artifactKeys,
   artifactLanguage,
   artifactPreviewKind,
+  fileLanguage,
   parseWorkbook,
   useArtifactBesideChat,
   useArtifactViewer,
@@ -259,6 +262,14 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
     staleTime: Infinity,
   });
   const code = formatted ?? content?.content;
+  // A page or component in several files: the file shown in the code view
+  // (its entry unless another is chosen), which Copy copies.
+  const [chosenFile, setChosenFile] = useState<string | null>(null);
+  const files = content?.files && Object.keys(content.files).length ? content.files : null;
+  const entryFile = detail ? artifactEntryFile(detail.type) : "";
+  const paths = files ? [entryFile, ...Object.keys(files).sort()] : null;
+  const openFile = paths && chosenFile && paths.includes(chosenFile) ? chosenFile : entryFile;
+  const shownCode = files && openFile !== entryFile ? files[openFile] : code;
   // A spreadsheet's workbook, shown as its sheets and saved as .xlsx (its code is the JSON).
   const isSheet = detail?.type === "spreadsheet";
   const title = detail?.title ?? "";
@@ -284,7 +295,8 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
       }
       return;
     }
-    const file = artifactFile(detail.title, detail.type, formatted ?? (await formatCode(content.content, detail.type)));
+    const entry = formatted ?? (await formatCode(content.content, detail.type));
+    const file = files ? await artifactZip(detail.title, detail.type, entry, files) : artifactFile(detail.title, detail.type, entry);
     downloadBlob(file.blob, file.name);
   };
 
@@ -395,7 +407,8 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
               </Hint>
               <DropdownMenuContent align="start" className="w-60">
                 <DropdownMenuLabel>
-                  {ARTIFACT_TYPE_LABELS[detail.type]} · updated {formatRelativeTime(parseServerDate(detail.updated_at), new Date())}
+                  {ARTIFACT_TYPE_LABELS[detail.type]}
+                  {paths ? ` · ${paths.length} files` : ""} · updated {formatRelativeTime(parseServerDate(detail.updated_at), new Date())}
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => setMode(mode === "preview" ? "code" : "preview")}>
@@ -403,13 +416,13 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
                   {mode === "preview" ? "View code" : "View preview"}
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  disabled={!code}
-                  onSelect={() => code && copyText(code, detail.type === "markdown" ? "Document" : "Code")}
+                  disabled={!shownCode}
+                  onSelect={() => shownCode && copyText(shownCode, detail.type === "markdown" ? "Document" : "Code")}
                 >
                   <Copy /> Copy
                 </DropdownMenuItem>
                 <DropdownMenuItem disabled={!content || (detail.type === "spreadsheet" && !workbook)} onSelect={download}>
-                  <Download /> {detail.type === "spreadsheet" ? "Download Excel" : "Download"}
+                  <Download /> {detail.type === "spreadsheet" ? "Download Excel" : files ? "Download ZIP" : "Download"}
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={startRename}>
                   <Pencil /> Rename
@@ -481,8 +494,29 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
         {!content || !detail || dataLoading ? (
           <div className="size-full animate-pulse bg-muted/30" />
         ) : mode === "code" ? (
-          <div className="h-full overflow-auto p-3 sm:p-4">
-            <CodeBlock language={language} code={code ?? content.content} />
+          <div className="flex h-full flex-col">
+            {paths && (
+              <div role="tablist" aria-label="Files" className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-3 py-2 sm:px-4">
+                {paths.map((path) => (
+                  <button
+                    key={path}
+                    type="button"
+                    role="tab"
+                    aria-selected={path === openFile}
+                    onClick={() => setChosenFile(path)}
+                    className={cn(
+                      "shrink-0 rounded-md px-2 py-1 font-mono text-xs transition-colors",
+                      path === openFile ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                    )}
+                  >
+                    {path}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="min-h-0 flex-1 overflow-auto p-3 sm:p-4">
+              <CodeBlock language={files ? fileLanguage(openFile) : language} code={shownCode ?? content.content} />
+            </div>
           </div>
         ) : kind ? (
           // A new key per version (and after its data is cleared): the page
@@ -494,6 +528,7 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
             code={content.content}
             variant="fill"
             storage={storage}
+            files={files}
           />
         ) : detail.type === "spreadsheet" ? (
           workbook ? (

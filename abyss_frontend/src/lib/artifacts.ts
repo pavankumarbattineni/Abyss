@@ -5,7 +5,7 @@ import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { type SpreadsheetData, spreadsheetSchema } from "@/lib/visuals/schemas";
 import type { ArtifactType } from "@/types";
-import type { PreviewKind } from "./code-preview";
+import { ENTRY_FILES, type PreviewKind, type ProjectFiles } from "./code-preview";
 
 export const ARTIFACT_TYPE_LABELS: Record<ArtifactType, string> = {
   html: "Web page",
@@ -46,11 +46,30 @@ export function parseWorkbook(content: string, title: string): SpreadsheetData |
   return parsed.success ? parsed.data : null;
 }
 
+const slugOf = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "artifact";
+
 /** "Pricing page" + html -> pricing-page.html */
 export function artifactFile(title: string, type: ArtifactType, content: string): { name: string; blob: Blob } {
-  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "artifact";
-  return { name: `${slug}.${CODE[type].extension}`, blob: new Blob([content], { type: CODE[type].mime }) };
+  return { name: `${slugOf(title)}.${CODE[type].extension}`, blob: new Blob([content], { type: CODE[type].mime }) };
 }
+
+/** The entry file's name of a page or component in several files (index.html, App.jsx). */
+export const artifactEntryFile = (type: ArtifactType) => (type === "html" || type === "react" ? ENTRY_FILES[type] : "");
+
+/** A page or component in several files as a ZIP of them: "Pricing page" -> pricing-page.zip. */
+export async function artifactZip(title: string, type: ArtifactType, entry: string, files: ProjectFiles) {
+  const { strToU8, zipSync } = await import("fflate");
+  const all: Record<string, Uint8Array> = { [artifactEntryFile(type)]: strToU8(entry) };
+  for (const [path, text] of Object.entries(files)) all[path] = strToU8(text);
+  return { name: `${slugOf(title)}.zip`, blob: new Blob([zipSync(all)], { type: "application/zip" }) };
+}
+
+const FILE_LANGUAGES: Record<string, string> = {
+  css: "css", js: "javascript", jsx: "jsx", ts: "typescript", tsx: "tsx", json: "json", svg: "xml", html: "html",
+};
+
+/** How one of an artifact's files is shown as code, by its extension. */
+export const fileLanguage = (path: string) => FILE_LANGUAGES[path.split(".").pop()?.toLowerCase() ?? ""] ?? "text";
 
 /** React Query keys, so lists, details and contents refresh together. */
 export const artifactKeys = {

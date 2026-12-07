@@ -23,7 +23,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from constants import (
     ARTIFACT_DATA_MAX_BYTES,
     ARTIFACT_MAX_CHARS,
+    ARTIFACT_MAX_FILES,
     ARTIFACT_MAX_VERSIONS,
+    ARTIFACT_PATH_MAX_LENGTH,
     ARTIFACT_THUMBNAIL_MAX_BYTES,
     ARTIFACT_TITLE_MAX_LENGTH,
     ARTIFACT_TYPES,
@@ -376,12 +378,54 @@ def check_workbook(content: str) -> None:
                     raise ArtifactError(f"{where}, row {r}: a cell is text, a number, true/false or null.")
 
 
-def _check_size(content: str) -> None:
-    if len(content) > ARTIFACT_MAX_CHARS:
+def _check_size(size: int) -> None:
+    if size > ARTIFACT_MAX_CHARS:
         raise ArtifactError(
-            f"The artifact would be {len(content):,} characters; the limit is {ARTIFACT_MAX_CHARS:,}. "
-            "Make it smaller."
+            f"The artifact would be {size:,} characters; the limit is {ARTIFACT_MAX_CHARS:,} (all its files "
+            "together). Make it smaller."
         )
+
+
+# A page or component split into files: the entry file is the version's
+# content, the others are its files. What each can have: a page links
+# stylesheets, scripts and SVG pictures; a component imports components,
+# modules, stylesheets and JSON.
+ENTRY_FILES = {"html": "index.html", "react": "App.jsx"}
+_FILE_KINDS = {"html": (".css", ".js", ".svg"), "react": (".jsx", ".tsx", ".js", ".ts", ".css", ".json")}
+_PATH_PART = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
+_FILE_PATH = re.compile(rf"{_PATH_PART}(?:/{_PATH_PART}){{0,3}}")
+
+
+def file_path(type: str, path: str | None) -> str | None:
+    """The file `path` names: None for the entry (no path, or its name), else
+    the checked path of another file of a page or component."""
+    path = (path or "").strip()
+    while path.startswith("./"):
+        path = path[2:]
+    if not path or path == ENTRY_FILES.get(type):
+        return None
+    if type not in ENTRY_FILES:
+        raise ArtifactError("Only pages and components can have more files; write the whole artifact without a path.")
+    kinds = _FILE_KINDS[type]
+    if len(path) > ARTIFACT_PATH_MAX_LENGTH or not _FILE_PATH.fullmatch(path) or not path.endswith(kinds):
+        raise ArtifactError(
+            f"{path!r} isn't a file this {'page' if type == 'html' else 'component'} can have: a relative path "
+            f"like styles/main{kinds[0]} (letters, digits, - _ . and /, at most 4 folders deep), ending in "
+            f"{', '.join(kinds)}. Its entry is {ENTRY_FILES[type]} (path left out)."
+        )
+    return path
+
+
+def files_note(content: str, files: dict[str, str] | None, entry: str) -> str:
+    """'index.html (120 lines), styles.css (40 lines)' -- empty for a single file."""
+    if not files:
+        return ""
+    sized = [(entry, content)] + sorted(files.items())
+    return ", ".join(f"{path} ({text.count(chr(10)) + 1:,} lines)" for path, text in sized)
+
+
+def _files_named(files: dict[str, str]) -> str:
+    return f"Its files: {', '.join(sorted(files))}." if files else "It has no other files."
 
 
 def _visible() -> tuple:
@@ -409,24 +453,31 @@ class ArtifactService:
             raise NotFoundError("Artifact not found")
         return artifact
 
-    async def _content(self, session: AsyncSession, artifact_id: str, version: int) -> str:
-        content = (await session.execute(
-            select(ArtifactVersion.content).where(
+    async def _content(self, session: AsyncSession, artifact_id: str, version: int) -> tuple[str, dict[str, str]]:
+        """A version's entry file and its other files ({} for a single file)."""
+        row = (await session.execute(
+            select(ArtifactVersion.content, ArtifactVersion.files).where(
                 ArtifactVersion.artifact_id == artifact_id, ArtifactVersion.version == version,
             )
-        )).scalar_one_or_none()
-        if content is None:
+        )).one_or_none()
+        if row is None:
             raise NotFoundError("Artifact version not found")
-        return content
+        return row.content, dict(row.files or {})
 
     async def _add_version(
         self, session: AsyncSession, artifact: Artifact, content: str, note: str | None, stream_id: str | None,
+        files: dict[str, str] | None = None,
     ) -> ArtifactVersion:
-        """Saves `content` as the artifact's next version (and prunes the oldest
-        beyond ARTIFACT_MAX_VERSIONS, keeping version 1) -- or, when the run that
-        wrote the current version changes it again, as that version: one answer,
-        one version (its first note kept unless it had none)."""
-        _check_size(content)
+        """Saves `content` (and the other `files` of a page or component) as the
+        artifact's next version (and prunes the oldest beyond
+        ARTIFACT_MAX_VERSIONS, keeping version 1) -- or, when the run that wrote
+        the current version changes it again, as that version: one answer, one
+        version (its first note kept unless it had none)."""
+        files = files or None
+        if files and len(files) > ARTIFACT_MAX_FILES:
+            raise ArtifactError(f"An artifact can have at most {ARTIFACT_MAX_FILES} files besides its entry.")
+        size = len(content) + sum(len(text) for text in (files or {}).values())
+        _check_size(size)
         if artifact.type == "spreadsheet":
             check_workbook(content)
         artifact.updated_at = utcnow()
@@ -437,13 +488,13 @@ class ArtifactService:
                 ArtifactVersion.stream_id == stream_id,
             ))).scalar_one_or_none()
             if current is not None:
-                current.content, current.size = content, len(content)
+                current.content, current.files, current.size = content, files, size
                 current.note = current.note or ((note or None) and note[:300])
                 return current
         artifact.current_version += 1
         version = ArtifactVersion(
-            artifact_id=artifact.id, version=artifact.current_version, content=content,
-            size=len(content), note=(note or None) and note[:300], stream_id=stream_id,
+            artifact_id=artifact.id, version=artifact.current_version, content=content, files=files,
+            size=size, note=(note or None) and note[:300], stream_id=stream_id,
         )
         session.add(version)
         oldest_kept = artifact.current_version - ARTIFACT_MAX_VERSIONS + 1
@@ -476,33 +527,63 @@ class ArtifactService:
     async def write(
         self, session: AsyncSession, user_id: str, artifact_id: str, content: str,
         *, append: bool, title: str | None = None, note: str | None = None, stream_id: str | None = None,
+        path: str | None = None,
     ) -> Artifact:
-        """`content` in place of the current version (optionally under a new
-        title), or added to its end."""
+        """`content` in place of the current version's entry file (optionally
+        under a new title) or of its file at `path` (a new one is added), or
+        added to that file's end."""
         artifact = await self._locked(session, user_id, artifact_id)
+        target = file_path(artifact.type, path)
         if title and title.strip() and not append:
             artifact.title = title.strip()[:ARTIFACT_TITLE_MAX_LENGTH]
         if append and artifact.type == "spreadsheet":
             raise ArtifactError(
                 "A spreadsheet is saved whole (it must stay valid JSON): replace it, or change it with edit_artifact."
             )
+        entry, files = await self._content(session, artifact.id, artifact.current_version)
         if append:
-            content = await self._content(session, artifact.id, artifact.current_version) + content
+            content = (entry if target is None else files.get(target, "")) + content
         elif not content.strip():
             raise ArtifactError("The new content is empty.")
-        await self._add_version(session, artifact, content, note, stream_id)
+        if target is None:
+            entry = content
+        else:
+            files[target] = content
+        await self._add_version(session, artifact, entry, note, stream_id, files)
+        return artifact
+
+    async def remove_file(
+        self, session: AsyncSession, user_id: str, artifact_id: str, path: str,
+        *, note: str | None = None, stream_id: str | None = None,
+    ) -> Artifact:
+        """The version without its file at `path` (never the entry file)."""
+        artifact = await self._locked(session, user_id, artifact_id)
+        target = file_path(artifact.type, path)
+        if target is None:
+            raise ArtifactError(f"{ENTRY_FILES.get(artifact.type, 'The artifact')} is its entry and can't be deleted.")
+        entry, files = await self._content(session, artifact.id, artifact.current_version)
+        if files.pop(target, None) is None:
+            raise ArtifactError(f"There's no file {target!r}. {_files_named(files)}")
+        await self._add_version(session, artifact, entry, note, stream_id, files)
         return artifact
 
     async def edit(
         self, session: AsyncSession, user_id: str, artifact_id: str, edits: list[Edit],
-        *, note: str | None = None, stream_id: str | None = None,
+        *, note: str | None = None, stream_id: str | None = None, path: str | None = None,
     ) -> tuple[Artifact, str]:
-        """The edits applied as the next version (apply_edits), and the lines
-        they changed (changed_lines)."""
+        """The edits applied to the entry file, or the file at `path`, as the
+        next version (apply_edits), and the lines they changed (changed_lines)."""
         artifact = await self._locked(session, user_id, artifact_id)
-        current = await self._content(session, artifact.id, artifact.current_version)
-        content, spans = apply_edits(current, edits)
-        await self._add_version(session, artifact, content, note, stream_id)
+        target = file_path(artifact.type, path)
+        entry, files = await self._content(session, artifact.id, artifact.current_version)
+        if target is not None and target not in files:
+            raise ArtifactError(f"There's no file {target!r}: write it with write_artifact. {_files_named(files)}")
+        content, spans = apply_edits(entry if target is None else files[target], edits)
+        if target is None:
+            entry = content
+        else:
+            files[target] = content
+        await self._add_version(session, artifact, entry, note, stream_id, files)
         return artifact, changed_lines(content, spans)
 
     # --- reading -----------------------------------------------------------
@@ -542,18 +623,18 @@ class ArtifactService:
         )
         return list(rows.all())
 
-    async def for_thread(self, session: AsyncSession, thread_id: str) -> list[tuple[Artifact, str]]:
-        """A thread's artifacts with their current content, oldest first (the
-        agent's prompt lists them, with outlines)."""
+    async def for_thread(self, session: AsyncSession, thread_id: str) -> list[tuple[Artifact, str, dict | None]]:
+        """A thread's artifacts with their current content (entry file, other
+        files), oldest first (the agent's prompt lists them, with outlines)."""
         rows = await session.execute(
-            select(Artifact, ArtifactVersion.content)
+            select(Artifact, ArtifactVersion.content, ArtifactVersion.files)
             .join(ArtifactVersion, and_(
                 ArtifactVersion.artifact_id == Artifact.id, ArtifactVersion.version == Artifact.current_version,
             ))
             .where(Artifact.thread_id == thread_id)
             .order_by(Artifact.created_at)
         )
-        return [(artifact, content) for artifact, content in rows.all()]
+        return [(artifact, content, files) for artifact, content, files in rows.all()]
 
     async def page(
         self, session: AsyncSession, user_id: str, *, agent_id: Optional[str] = None, type: Optional[str] = None,
@@ -667,8 +748,8 @@ class ArtifactService:
         artifact = await self._locked(session, user_id, artifact_id)
         if version == artifact.current_version:
             raise ValueError("That version is already the current one")
-        content = await self._content(session, artifact.id, version)
-        await self._add_version(session, artifact, content, f"Restored version {version}", None)
+        content, files = await self._content(session, artifact.id, version)
+        await self._add_version(session, artifact, content, f"Restored version {version}", None, files)
         return artifact
 
     async def delete(self, session: AsyncSession, user_id: str, artifact_id: str) -> None:

@@ -345,23 +345,166 @@ export function previewKind(language: string, code: string): PreviewKind | null 
   return null;
 }
 
+/**
+ * A page or component in several files: its files besides the entry
+ * (index.html, App.jsx), path -> text, as the artifact stores them.
+ */
+export type ProjectFiles = Record<string, string>;
+
+/** The entry file's own path, which its files' paths are relative to. */
+export const ENTRY_FILES = { html: "index.html", react: "App.jsx" } as const;
+
+/**
+ * `ref` (./x.css, ../a/b.js, /c.svg) read from the file at `from`, as a
+ * project path; null for a web address or one leaving the project.
+ */
+export function projectPath(from: string, ref: string): string | null {
+  if (/^[a-z][a-z0-9+.-]*:|^\/\/|^#/i.test(ref)) return null;
+  const parts = ref.startsWith("/") ? [] : from.split("/").slice(0, -1);
+  for (const part of ref.split(/[?#]/)[0].split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(part);
+  }
+  return parts.join("/") || null;
+}
+
+const SVG_DATA = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+
+/** url(logo.svg) in a stylesheet at `from`, as the picture itself. */
+function withLocalPictures(css: string, from: string, files: ProjectFiles): string {
+  return css.replace(/url\(\s*(["']?)([^"')]+\.svg)\1\s*\)/gi, (whole, _quote, ref: string) => {
+    const path = projectPath(from, ref);
+    return path && files[path] != null ? `url("${SVG_DATA(files[path])}")` : whole;
+  });
+}
+
+/**
+ * A page's own files put in it: its linked stylesheets as <style>, its
+ * scripts inline (a deferred one moved to the end, where it runs after the
+ * page as it would have), its SVG pictures as data. References to anything
+ * else stay as they are.
+ */
+export function withLocalFiles(page: string, files: ProjectFiles | null | undefined): string {
+  if (!files || !Object.keys(files).length) return page;
+  const own = (ref: string) => {
+    const path = projectPath(ENTRY_FILES.html, ref);
+    return path && files[path] != null ? path : null;
+  };
+  const deferred: string[] = [];
+  let html = page.replace(/<link\b[^>]*>/gi, (tag) => {
+    const href = /\bhref\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1];
+    const path = href && /\brel\s*=\s*["']?stylesheet\b/i.test(tag) ? own(href) : null;
+    if (!path) return tag;
+    const css = withLocalPictures(files[path], path, files).replace(/<\/(style)/gi, "<\\/$1");
+    return `<style data-file="${path}">${css}</style>`;
+  });
+  html = html.replace(/<script\b([^>]*?)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi, (tag, before: string, src: string, after: string) => {
+    const path = own(src);
+    if (!path) return tag;
+    const attrs = `${before}${after}`;
+    const later = /\b(?:defer|async)\b/i.test(attrs) && !/\btype\s*=\s*["']?module/i.test(attrs);
+    const script = `<script${attrs.replace(/\s+(?:defer|async)\b/gi, "").trimEnd()} data-file="${path}">${inlineScript(files[path])}</script>`;
+    if (!later) return script;
+    deferred.push(script);
+    return "";
+  });
+  html = html.replace(/(\b(?:src|href)\s*=\s*["'])([^"']+\.svg)(["'])/gi, (whole, open: string, ref: string, close: string) => {
+    const path = own(ref);
+    return path ? `${open}${SVG_DATA(files[path])}${close}` : whole;
+  });
+  html = html.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_, open: string, css: string, close: string) =>
+    `${open}${withLocalPictures(css, ENTRY_FILES.html, files)}${close}`,
+  );
+  if (!deferred.length) return html;
+  const end = /<\/body>/i.exec(html);
+  return end ? html.slice(0, end.index) + deferred.join("\n") + html.slice(end.index) : html + deferred.join("\n");
+}
+
+/** One of a component's own files, compiled: its code and where its own imports lead. */
+export interface CompiledModule {
+  code: string;
+  /** Each import of one of its project's files -> that file's path. */
+  deps: Record<string, string>;
+}
+
 export interface CompiledComponent {
   code?: string;
+  /** The entry's imports of its own files (a component in several files). */
+  deps?: Record<string, string>;
+  /** Its other files the entry needs, compiled, by path. */
+  modules?: Record<string, CompiledModule>;
   /** Library files (under lib/) the component imports, loaded before it runs. */
   libraries?: string[];
   error?: string;
 }
 
-/** JSX/TypeScript -> plain JS (CommonJS `require` for imports). */
-export async function compileReactComponent(source: string): Promise<CompiledComponent> {
+/** How an import without an extension finds its file, in this order. */
+const IMPORT_ENDINGS = ["", ".jsx", ".tsx", ".js", ".ts", ".json", ".css", "/index.jsx", "/index.tsx", "/index.js", "/index.ts"];
+const REQUIRES = /require\(\s*["']([^"']+)["']\s*\)/g;
+
+/**
+ * JSX/TypeScript -> plain JS (CommonJS `require` for imports). With `files`
+ * (a component in several files) each file the entry needs is compiled too
+ * -- a stylesheet adds itself to the page, JSON is its data -- and every
+ * import of one of them is resolved here, so a missing file is named.
+ */
+export async function compileReactComponent(source: string, files: ProjectFiles | null = null): Promise<CompiledComponent> {
+  const several = !!files && Object.keys(files).length > 0;
+  const all: ProjectFiles = { ...(files ?? {}), [ENTRY_FILES.react]: source };
+  let current: string = ENTRY_FILES.react;
   try {
     const { transform } = await import("sucrase");
-    const { code } = transform(source, {
-      transforms: ["typescript", "jsx", "imports"],
-      jsxRuntime: "classic",
-      production: true,
-    });
-    const imports = [...new Set([...code.matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1]))];
+    const compile = (path: string): string => {
+      const text = all[path];
+      if (path.endsWith(".css")) return `var style = document.createElement("style");
+style.setAttribute("data-file", ${JSON.stringify(path)});
+style.textContent = ${JSON.stringify(text)};
+document.head.appendChild(style);`;
+      if (path.endsWith(".json")) {
+        try {
+          return `module.exports = ${JSON.stringify(JSON.parse(text))};`;
+        } catch (err) {
+          throw new Error(`isn't valid JSON (${(err as Error).message})`);
+        }
+      }
+      return transform(text, { transforms: ["typescript", "jsx", "imports"], jsxRuntime: "classic", production: true }).code;
+    };
+    const resolve = (from: string, name: string): string | null => {
+      if (!name.startsWith(".") && !name.startsWith("/")) return null;
+      const base = projectPath(from, name);
+      const found = base ? IMPORT_ENDINGS.map((end) => base + end).find((path) => all[path] != null) : undefined;
+      if (!found) {
+        const names = Object.keys(all).sort().join(", ");
+        throw new Error(`${from} imports "${name}", which isn't one of its files (${names}).`);
+      }
+      return found;
+    };
+    // The entry, then each file it leads to (once).
+    const modules: Record<string, CompiledModule> = {};
+    const libraryImports = new Set<string>();
+    const compiled = (path: string): CompiledModule => {
+      current = path;
+      const code = compile(path);
+      const deps: Record<string, string> = {};
+      for (const name of new Set([...code.matchAll(REQUIRES)].map((m) => m[1]))) {
+        const target = several ? resolve(path, name) : null;
+        if (target) deps[name] = target;
+        else libraryImports.add(name);
+      }
+      return { code, deps };
+    };
+    const entry = compiled(ENTRY_FILES.react);
+    const queue = Object.values(entry.deps);
+    while (queue.length) {
+      const path = queue.shift()!;
+      if (modules[path] || path === ENTRY_FILES.react) continue;
+      modules[path] = compiled(path);
+      queue.push(...Object.values(modules[path].deps));
+    }
+    const imports = [...libraryImports];
     const unsupported = imports.filter((name) => !reactLibrary(name));
     if (unsupported.length) {
       return {
@@ -377,9 +520,10 @@ export async function compileReactComponent(source: string): Promise<CompiledCom
       };
     }
     const libraries = [...new Set(imports.map((name) => reactLibrary(name)?.file).filter((f): f is string => Boolean(f)))];
-    return { code, libraries };
+    return several ? { code: entry.code, deps: entry.deps, modules, libraries } : { code: entry.code, libraries };
   } catch (err) {
-    return { error: `The component couldn't be compiled: ${(err as Error).message}` };
+    const where = several ? ` (${current})` : "";
+    return { error: `The component couldn't be compiled${where}: ${(err as Error).message}` };
   }
 }
 
@@ -926,12 +1070,18 @@ export function withoutPageRedirects(code: string): string {
 }
 
 /**
- * The sandboxed document for a model-written HTML page. With `saved` (an
+ * The sandboxed document for a model-written HTML page (and its own `files`). With `saved` (an
  * artifact in its viewer), its localStorage is kept: it starts from that and
  * posts "storage" with all of it after each change.
  */
-export function buildHtmlPreview(code: string, channel: string, runtimeBase: string, saved: SavedData | null = null): string {
-  const page = withoutPageRedirects(withLocalLibraries(withLocalTailwind(code, runtimeBase), runtimeBase));
+export function buildHtmlPreview(
+  code: string,
+  channel: string,
+  runtimeBase: string,
+  saved: SavedData | null = null,
+  files: ProjectFiles | null = null,
+): string {
+  const page = withoutPageRedirects(withLocalLibraries(withLocalTailwind(withLocalFiles(code, files), runtimeBase), runtimeBase));
   // Bare imports ("three", "gsap") resolve to the local copies -- unless the
   // page has an import map of its own, which withLocalLibraries completed.
   const importMap = IMPORT_MAP.test(page)
@@ -943,29 +1093,56 @@ export function buildHtmlPreview(code: string, channel: string, runtimeBase: str
   return `<!doctype html><html><head>${injected}</head><body>${page}</body></html>`;
 }
 
-/** The sandboxed document for a compiled React component (`saved` as for a page). */
+/**
+ * The sandboxed document for a compiled React component (`saved` as for a
+ * page). Its own files run as CommonJS modules, each once, on first import.
+ */
 export function buildReactPreview(
-  compiled: string,
+  component: CompiledComponent & { code: string },
   channel: string,
   runtimeBase: string,
-  libraries: string[] = [],
   saved: SavedData | null = null,
 ): string {
+  const { code: compiled, deps = {}, modules = {}, libraries = [] } = component;
   const src = (file: string) => `${runtimeBase.replace(/\/$/, "")}/${file}`;
   // Each import the compile step allowed, mapped to the global its file sets.
   const globals: Record<string, string> = {};
-  for (const name of [...compiled.matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1])) {
-    const lib = reactLibrary(name);
-    if (lib) globals[name] = lib.global;
+  for (const text of [compiled, ...Object.values(modules).map((m) => m.code)]) {
+    for (const name of [...text.matchAll(REQUIRES)].map((m) => m[1])) {
+      const lib = reactLibrary(name);
+      if (lib) globals[name] = lib.global;
+    }
   }
+  const files = Object.entries(modules)
+    .map(
+      ([path, m]) => `  ${JSON.stringify(path)}: { deps: ${JSON.stringify(m.deps)}, run: function (require, module, exports, React) {
+${m.code}
+  } }`,
+    )
+    .join(",\n");
   const run = `(function () {
   var module = { exports: {} };
   var GLOBALS = ${JSON.stringify(globals)};
-  function require(name) {
+  var FILES = {
+${files}
+  };
+  var loaded = {};
+  function library(name) {
     var value = GLOBALS[name] && window[GLOBALS[name]];
     if (value) return value;
     throw new Error("The preview can't load '" + name + "'.");
   }
+  function requirer(deps) {
+    return function (name) { return Object.prototype.hasOwnProperty.call(deps, name) ? load(deps[name]) : library(name); };
+  }
+  function load(path) {
+    if (loaded[path]) return loaded[path].exports;
+    var file = { exports: {} };
+    loaded[path] = file;
+    FILES[path].run(requirer(FILES[path].deps), file, file.exports, React);
+    return file.exports;
+  }
+  var require = requirer(${JSON.stringify(deps)});
   function show(error) {
     var el = document.getElementById("root");
     el.innerHTML = "";

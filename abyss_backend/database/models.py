@@ -477,8 +477,11 @@ class ArtifactVersion(Base):
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)  # of all its files
     note: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    # A page or component split into files: content is its entry file (index.html,
+    # App.jsx) and these the others, path -> text. Null for a single file.
+    files: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     # The run that wrote it (null for a restore from the Artifacts screen).
     stream_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("stream_records.id", ondelete="SET NULL"), nullable=True,

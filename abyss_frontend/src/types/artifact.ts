@@ -57,7 +57,10 @@ export interface ArtifactDetail {
 
 export interface ArtifactContent {
   version: number;
+  /** The whole artifact, or the entry file (index.html, App.jsx) of one in several files. */
   content: string;
+  /** A page or component in several files: its other files, path -> text. */
+  files?: Record<string, string> | null;
   note: string | null;
   size: number;
   created_at: string;

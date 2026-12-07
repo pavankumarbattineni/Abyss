@@ -402,7 +402,15 @@ GUIDES["artifact"] = (
     "element per line, never minified or crammed onto a few long lines.\n"
     "- Later changes: edit_artifact with exact replacements of only what must "
     "change, keeping the existing design; replace it whole only for a redesign. "
-    "A long page: write its first part, then add the rest with mode append.\n\n"
+    "A long page: write its first part, then add the rest with mode append.\n"
+    "- Several files, for a large page or component (a small one stays one "
+    "file): write its entry first (index.html for a page, App.jsx for a "
+    "component; path left out), then each other file with write_artifact mode "
+    "replace and its path; read and edit a file by its path. A page links its "
+    'files: <link rel="stylesheet" href="styles.css">, <script src="app.js">, '
+    '<img src="logo.svg"> (its scripts share globals; no imports between '
+    'them). A component imports them: import Header from "./components/Header", '
+    'import "./styles.css", import plans from "./plans.json".\n\n'
     + GUIDES["live-preview"]
 )
 _GUIDE_ALIASES = {"html": "live-preview", "jsx": "live-preview"}

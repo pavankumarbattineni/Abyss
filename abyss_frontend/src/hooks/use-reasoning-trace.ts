@@ -70,6 +70,7 @@ function reasoningReducer(trace: ReasoningTrace, action: ReasoningAction): Reaso
           tool: action.data.tool,
           title: action.data.title || draft?.title || "",
           type: action.data.type || draft?.type || "",
+          path: action.data.path || draft?.path || "",
           text: (draft?.text ?? "") + action.data.text,
         },
       };

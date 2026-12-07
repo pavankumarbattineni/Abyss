@@ -14,6 +14,7 @@ import {
   PREVIEW_SIZES,
   previewFrameLayout,
   type PreviewKind,
+  type ProjectFiles,
   SAVED_DATA_MAX_BYTES,
   type SavedData,
 } from "@/lib/code-preview";
@@ -53,6 +54,8 @@ interface CodePreviewProps {
    * `saved` (read when each run starts) and `save` gets all of it after changes.
    */
   storage?: { saved: SavedData; save: (data: SavedData) => void };
+  /** A page or component in several files: its files besides `code` (the entry), path -> text. */
+  files?: ProjectFiles | null;
 }
 
 /** A "storage" message's data: text keys and values within the size the server keeps. */
@@ -123,7 +126,7 @@ const freshFrame = (key: string): FrameState => ({
  * (see lib/code-preview.ts for the isolation rules). Preview shows only the
  * running page, Code only its source -- the same pattern as InteractiveBlock.
  */
-export function CodePreview({ kind, language, code, variant = "block", onCapture, storage }: CodePreviewProps) {
+export function CodePreview({ kind, language, code, variant = "block", onCapture, storage, files = null }: CodePreviewProps) {
   const embedded = variant !== "block";
   const thumbnail = variant === "thumbnail";
   const [mode, setMode] = useState<"preview" | "code">("preview");
@@ -169,7 +172,7 @@ export function CodePreview({ kind, language, code, variant = "block", onCapture
 
   // One channel per run (code + reload): messages from other frames or older
   // runs are ignored, and all run state below is keyed by it.
-  const channel = useMemo(() => `preview-${crypto.randomUUID()}`, [code, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const channel = useMemo(() => `preview-${crypto.randomUUID()}`, [code, files, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // What a run's localStorage starts from: the saved data as it is when the run
   // starts (a reload picks up what this page saved since), never mid-run.
   const saved = useMemo(() => storage?.saved ?? null, [channel]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -181,25 +184,25 @@ export function CodePreview({ kind, language, code, variant = "block", onCapture
   const runtimeBase = useSyncExternalStore(noSubscribe, clientRuntimeBase, serverRuntimeBase);
 
   const htmlDoc = useMemo(
-    () => (kind === "html" && runtimeBase ? buildHtmlPreview(code, channel, runtimeBase, saved) : null),
-    [kind, code, channel, runtimeBase, saved],
+    () => (kind === "html" && runtimeBase ? buildHtmlPreview(code, channel, runtimeBase, saved, files) : null),
+    [kind, code, channel, runtimeBase, saved, files],
   );
   const [compiled, setCompiled] = useState<{ key: string; doc?: string; error?: string } | null>(null);
   useEffect(() => {
     if (kind !== "react" || !runtimeBase) return;
     let cancelled = false;
-    compileReactComponent(code).then((result) => {
+    compileReactComponent(code, files).then((result) => {
       if (cancelled) return;
       setCompiled({
         key: channel,
-        doc: result.code ? buildReactPreview(result.code, channel, runtimeBase, result.libraries, saved) : undefined,
+        doc: result.code ? buildReactPreview({ ...result, code: result.code }, channel, runtimeBase, saved) : undefined,
         error: result.code ? undefined : (result.error ?? "The component couldn't be compiled."),
       });
     });
     return () => {
       cancelled = true;
     };
-  }, [kind, code, channel, runtimeBase, saved]);
+  }, [kind, code, files, channel, runtimeBase, saved]);
   const reactResult = compiled?.key === channel ? compiled : null;
   const doc = kind === "html" ? htmlDoc : (reactResult?.doc ?? null);
 

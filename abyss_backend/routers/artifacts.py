@@ -105,7 +105,10 @@ async def get_artifact_version(
     """One version's content. Versions never change, so the browser may keep it."""
     _, row = await artifact_service.version(session, user_id, artifact_id, version)
     response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
-    return ArtifactContent(version=row.version, content=row.content, note=row.note, size=row.size, created_at=row.created_at)
+    return ArtifactContent(
+        version=row.version, content=row.content, files=row.files or None, note=row.note, size=row.size,
+        created_at=row.created_at,
+    )
 
 
 async def _read_capped(request: Request, limit: int) -> bytes:

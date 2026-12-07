@@ -171,9 +171,9 @@ class _Tools:
 
         class Service:
             async def version(self, session, user_id, artifact_id, version=None):
-                return artifact, SimpleNamespace(version=4, content=tools.content, size=len(tools.content))
+                return artifact, SimpleNamespace(version=4, content=tools.content, files=None, size=len(tools.content))
 
-            async def edit(self, session, user_id, artifact_id, edits, *, note=None, stream_id=None):
+            async def edit(self, session, user_id, artifact_id, edits, *, note=None, stream_id=None, path=None):
                 tools.edits = edits
                 edited, spans = apply_edits(tools.content, edits)
                 return artifact, changed_lines(edited, spans)
@@ -250,16 +250,19 @@ def test_the_prompt_says_when_to_use_artifacts_and_lists_this_threads():
         return SimpleNamespace(id=id, title=title, type=type, current_version=3, updated_at=datetime(2026, 12, 1, updated))
 
     page = "<html>\n<h1>Plans</h1>\n</html>"
-    note = thread_artifacts_note([(row("a1", "Pricing page", "html", 9), page)])
+    note = thread_artifacts_note([(row("a1", "Pricing page", "html", 9), page, None)])
     assert note == (
         "## Artifacts in this conversation\nOutlines: line number, then the part that starts there.\n"
         '- a1: "Pricing page" (html, version 3, 3 lines)\n  2: <h1> Plans'
     )
     assert thread_artifacts_note([]) == ""
     # Outlines for the three most recently changed only.
-    rows = [(row(f"a{n}", f"Doc {n}", "markdown", n), "# Title") for n in range(1, 6)]
+    rows = [(row(f"a{n}", f"Doc {n}", "markdown", n), "# Title", None) for n in range(1, 6)]
     outlined = [line for line in thread_artifacts_note(rows).splitlines() if line.startswith("  1:")]
     assert len(outlined) == 3 and "Doc 1\"" in thread_artifacts_note(rows)
+    # A page in several files lists them, the outline being its entry's.
+    split = thread_artifacts_note([(row("a1", "Pricing page", "html", 9), page, {"styles.css": "a\nb"})])
+    assert '(html, version 3, index.html (3 lines), styles.css (2 lines))\n  2: <h1> Plans' in split
     prompt = build_parent_prompt("Role.", [], thread_artifacts=note)
     assert "## Artifacts\n" in prompt and "write_artifact" in prompt
     # How to build one well is the central guide, fetched before creating or rewriting one;
@@ -293,6 +296,7 @@ def test_the_code_streams_to_the_chat_while_the_call_is_written():
     drafts = [c["data"] for c in sent if c.get("event_type") == "artifact_draft"]
     assert drafts and drafts[0]["title"] == "Hello page" and drafts[0]["tool"] == "write_artifact"
     assert drafts[0]["type"] == "html"  # the code is the last argument: its title and type come first
+    assert drafts[0]["path"] == ""  # its entry; another file's path comes before the code too
     shown = "".join(d["text"] for d in drafts)
     assert page.startswith(shown) and len(shown) > len(page) * 0.8  # nearly all, in order, nothing repeated
     sent.clear()
@@ -453,7 +457,9 @@ async def test_a_spreadsheet_is_checked_on_every_save_and_never_appended(monkeyp
             pass
 
         async def execute(self, statement):
-            return SimpleNamespace(scalar_one_or_none=lambda: None)
+            return SimpleNamespace(
+                scalar_one_or_none=lambda: None, one_or_none=lambda: SimpleNamespace(content=WORKBOOK, files=None),
+            )
 
     sheet = Artifact(id="s1", type="spreadsheet", current_version=1)
     async def locked(session, user_id, artifact_id):
@@ -512,3 +518,131 @@ async def test_a_pages_saved_data_is_text_kept_quietly_and_capped(monkeypatch):
             return SimpleNamespace(scalar_one_or_none=lambda: self.stored)
     assert await service.data(Session({"a": "b"}), "u1", "a1") == {"a": "b"}
     assert await service.data(Session(None), "u1", "a1") == {}
+
+
+class _Versions:
+    """A session holding one artifact's versions in memory: what the service's
+    writes save (session.add), read back by _content."""
+
+    def __init__(self, artifact, content, files=None):
+        from database.models import ArtifactVersion
+
+        self.artifact = artifact
+        self.rows = {1: ArtifactVersion(artifact_id=artifact.id, version=1, content=content, files=files, size=0)}
+
+    def add(self, row):
+        self.rows[row.version] = row
+
+    @property
+    def current(self):
+        return self.rows[self.artifact.current_version]
+
+    def install(self, monkeypatch, service):
+        async def locked(session, user_id, artifact_id):
+            return self.artifact
+
+        async def content(session, artifact_id, version):
+            row = self.rows[version]
+            return row.content, dict(row.files or {})
+        monkeypatch.setattr(service, "_locked", locked)
+        monkeypatch.setattr(service, "_content", content)
+
+
+async def test_a_page_in_several_files_is_written_edited_and_read_by_path(monkeypatch):
+    from constants import ARTIFACT_MAX_CHARS, ARTIFACT_MAX_FILES
+    from database.models import Artifact
+    from services.artifact_service import ArtifactService
+
+    service = ArtifactService()
+    page = Artifact(id="a1", type="html", current_version=1)
+    store = _Versions(page, "<link rel=stylesheet href=styles.css>")
+    store.install(monkeypatch, service)
+
+    # A new file; the entry is unchanged and the size counts every file.
+    await service.write(store, "u", "a1", "body { color: red; }", append=False, path="styles.css")
+    assert (store.current.version, store.current.content) == (2, "<link rel=stylesheet href=styles.css>")
+    assert store.current.files == {"styles.css": "body { color: red; }"}
+    assert store.current.size == len("<link rel=stylesheet href=styles.css>") + len("body { color: red; }")
+    # Appended to, edited, and the entry named or not is the same file.
+    await service.write(store, "u", "a1", "\nh1 { margin: 0; }", append=True, path="./styles.css")
+    _, changed = await service.edit(store, "u", "a1", [Edit("red", "blue")], path="styles.css")
+    assert store.current.files["styles.css"] == "body { color: blue; }\nh1 { margin: 0; }" and "blue" in changed
+    await service.edit(store, "u", "a1", [Edit("stylesheet", "stylesheet")], path="index.html")
+    await service.write(store, "u", "a1", "app();", append=False, path="js/app.js")
+    assert sorted(store.current.files) == ["js/app.js", "styles.css"]
+    # The older versions keep what they had.
+    assert store.rows[2].files == {"styles.css": "body { color: red; }"}
+
+    # Paths: relative, a kind the page can use, never the way out.
+    for bad in ("../x.css", "/x.css", "x.py", "about.html", "a/b/c/d/e.css", ".env.js", "a//b.css", "a b.css"):
+        with pytest.raises(ArtifactError, match="isn't a file this page can have"):
+            await service.write(store, "u", "a1", "x", append=False, path=bad)
+    with pytest.raises(ArtifactError, match="no file 'missing.css'.*Its files: js/app.js, styles.css"):
+        await service.edit(store, "u", "a1", [Edit("a", "b")], path="missing.css")
+
+    # Deleting: a file, never the entry.
+    await service.remove_file(store, "u", "a1", "js/app.js", note="No script")
+    assert list(store.current.files) == ["styles.css"]
+    with pytest.raises(ArtifactError, match="entry and can't be deleted"):
+        await service.remove_file(store, "u", "a1", "index.html")
+    with pytest.raises(ArtifactError, match="no file 'js/app.js'"):
+        await service.remove_file(store, "u", "a1", "js/app.js")
+    await service.remove_file(store, "u", "a1", "styles.css")
+    assert store.current.files is None  # a single file again
+
+    # Limits: the size is all files together; a number of files.
+    before = page.current_version
+    with pytest.raises(ArtifactError, match="all its files together"):
+        await service.write(store, "u", "a1", "x" * ARTIFACT_MAX_CHARS, append=False, path="big.css")
+    for n in range(ARTIFACT_MAX_FILES):
+        await service.write(store, "u", "a1", "x", append=False, path=f"f{n}.css")
+    with pytest.raises(ArtifactError, match=f"at most {ARTIFACT_MAX_FILES} files"):
+        await service.write(store, "u", "a1", "x", append=False, path="one-more.css")
+    assert page.current_version == before + ARTIFACT_MAX_FILES
+
+    # Components import their own kinds of file; documents and workbooks are one file.
+    page.type = "react"
+    await service.write(store, "u", "a1", "export const x = 1;", append=False, path="f0.css")
+    for n in range(1, ARTIFACT_MAX_FILES):
+        await service.remove_file(store, "u", "a1", f"f{n}.css")
+    await service.write(store, "u", "a1", "export const x = 1;", append=False, path="components/Header.tsx")
+    with pytest.raises(ArtifactError, match="ending in .jsx, .tsx, .js, .ts, .css, .json"):
+        await service.write(store, "u", "a1", "x", append=False, path="logo.svg")
+    page.type = "markdown"
+    with pytest.raises(ArtifactError, match="Only pages and components can have more files"):
+        await service.write(store, "u", "a1", "x", append=False, path="notes.md")
+
+
+async def test_the_tools_name_the_files_and_read_one(monkeypatch):
+    from abyss_agents import artifacts
+
+    page = SimpleNamespace(id="a1", title="Shop", type="react", current_version=2)
+    row = SimpleNamespace(
+        version=2, content="import Header from './Header';\nexport default App;", size=0,
+        files={"Header.jsx": "export default function Header() {}"},
+    )
+
+    class Service:
+        async def version(self, session, user_id, artifact_id, version=None):
+            return page, row
+
+    @asynccontextmanager
+    async def session_factory():
+        yield None
+
+    monkeypatch.setattr(artifacts, "_service", Service())
+    tools = {t.name: t for t in build_artifact_tools("u", "a", session_factory)}
+    whole = await tools["read_artifact"].ainvoke({"artifact_id": "a1"})
+    assert "files: App.jsx (2 lines), Header.jsx (1 lines). Reading App.jsx:" in whole and "./Header" in whole
+    header = await tools["read_artifact"].ainvoke({"artifact_id": "a1", "path": "Header.jsx"})
+    assert "Reading Header.jsx:" in header and "function Header" in header
+    missing = await tools["read_artifact"].ainvoke({"artifact_id": "a1", "path": "Footer.jsx"})
+    assert missing == "Error: there's no file 'Footer.jsx' in version 2; its files: App.jsx, Header.jsx."
+    # A new one starts with its entry.
+    created = await tools["write_artifact"].ainvoke(
+        {"mode": "create", "title": "X", "type": "html", "path": "styles.css", "content": "a{}"},
+        config={"configurable": {"thread_id": "t1"}},
+    )
+    assert created.startswith("Error: create the artifact with its entry (index.html")
+    deleting = await tools["write_artifact"].ainvoke({"mode": "delete", "artifact_id": "a1"})
+    assert deleting == "Error: give the path of the file to delete."
