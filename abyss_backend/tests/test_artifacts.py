@@ -319,6 +319,9 @@ async def test_one_answer_makes_one_version():
         def add(self, row):
             self.added.append(row)
 
+        async def flush(self):
+            pass
+
     artifact = Artifact(id="a1", current_version=1)
     v1 = ArtifactVersion(artifact_id="a1", version=1, content="<p>v1</p>", size=9, note="First", stream_id="run1")
     # The same answer changes it again (a fix after checking it): version 1 is amended.
@@ -456,6 +459,9 @@ async def test_a_spreadsheet_is_checked_on_every_save_and_never_appended(monkeyp
         def add(self, row):
             pass
 
+        async def flush(self):
+            pass
+
         async def execute(self, statement):
             return SimpleNamespace(
                 scalar_one_or_none=lambda: None, one_or_none=lambda: SimpleNamespace(content=WORKBOOK, files=None),
@@ -532,6 +538,9 @@ class _Versions:
 
     def add(self, row):
         self.rows[row.version] = row
+
+    async def flush(self):
+        pass
 
     @property
     def current(self):

@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -52,7 +52,6 @@ import {
   useArtifactBesideChat,
   useArtifactViewer,
 } from "@/lib/artifacts";
-import type { SavedData } from "@/lib/code-preview";
 import { formatCode } from "@/lib/format-code";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { parseServerDate } from "@/lib/server-date";
@@ -66,6 +65,7 @@ import { CodeBlock } from "../code-block";
 import { CodePreview } from "../code-preview";
 import { ConfirmDialog } from "../confirm-dialog";
 import { MarkdownContent } from "../markdown-content";
+import { useSavedData } from "./use-saved-data";
 
 /** The artifact's share of a chat page's width beside the chat, and its limits. */
 const BESIDE_DEFAULT = 0.5;
@@ -175,50 +175,6 @@ interface ArtifactViewerProps {
   besideThread: string | null;
   /** On a chat page with room for both: expand over the chat, or bring it back beside. */
   expand: { expanded: boolean; toggle: () => void } | null;
-}
-
-/**
- * A page's or component's saved data (its localStorage, kept across visits and
- * versions): loaded before the page runs, and saved after each change it
- * reports, one save at a time with the latest waiting. Without it (it couldn't
- * be loaded) the page runs with storage for the visit only.
- */
-function useSavedData(id: string, enabled: boolean) {
-  const queryClient = useQueryClient();
-  const query = useQuery({
-    queryKey: artifactKeys.data(id),
-    queryFn: () => artifactService.getData(id),
-    enabled,
-    refetchOnWindowFocus: false,
-  });
-  const queue = useRef<{ busy: boolean; next: SavedData | null; failing: boolean }>({ busy: false, next: null, failing: false });
-  const save = useCallback(
-    (data: SavedData) => {
-      // Kept at once, so the next run (a reload, another version) starts from it.
-      queryClient.setQueryData(artifactKeys.data(id), data);
-      const q = queue.current;
-      q.next = data;
-      if (q.busy) return;
-      q.busy = true;
-      void (async () => {
-        for (let sending = q.next; sending; sending = q.next) {
-          q.next = null;
-          try {
-            await artifactService.saveData(id, sending);
-            q.failing = false;
-          } catch {
-            if (!q.failing) toast.error("This page's changes couldn't be saved.");
-            q.failing = true;
-          }
-        }
-        q.busy = false;
-      })();
-    },
-    [id, queryClient],
-  );
-  const saved = query.data;
-  const storage = useMemo(() => (saved ? { saved, save } : undefined), [saved, save]);
-  return { storage, loading: enabled && query.isPending };
 }
 
 function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerProps) {

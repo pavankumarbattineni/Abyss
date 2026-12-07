@@ -490,6 +490,7 @@ class ArtifactService:
             if current is not None:
                 current.content, current.files, current.size = content, files, size
                 current.note = current.note or ((note or None) and note[:300])
+                await session.flush()  # sessions don't autoflush: a read in this one sees it
                 return current
         artifact.current_version += 1
         version = ArtifactVersion(
@@ -503,7 +504,20 @@ class ArtifactService:
                 ArtifactVersion.artifact_id == artifact.id,
                 ArtifactVersion.version > 1, ArtifactVersion.version < oldest_kept,
             ))
+        await session.flush()
         return version
+
+    async def _save_file(
+        self, session: AsyncSession, artifact: Artifact, entry: str, files: dict[str, str], target: str | None,
+        content: str, note: str | None, stream_id: str | None,
+    ) -> None:
+        """`content` as the entry file (target None) or the file at `target`,
+        with the version's other files, saved as the next version."""
+        if target is None:
+            entry = content
+        else:
+            files = {**files, target: content}
+        await self._add_version(session, artifact, entry, note, stream_id, files)
 
     async def create(
         self, session: AsyncSession, *, user_id: str, agent_id: str, thread_id: str,
@@ -545,11 +559,7 @@ class ArtifactService:
             content = (entry if target is None else files.get(target, "")) + content
         elif not content.strip():
             raise ArtifactError("The new content is empty.")
-        if target is None:
-            entry = content
-        else:
-            files[target] = content
-        await self._add_version(session, artifact, entry, note, stream_id, files)
+        await self._save_file(session, artifact, entry, files, target, content, note, stream_id)
         return artifact
 
     async def remove_file(
@@ -579,11 +589,7 @@ class ArtifactService:
         if target is not None and target not in files:
             raise ArtifactError(f"There's no file {target!r}: write it with write_artifact. {_files_named(files)}")
         content, spans = apply_edits(entry if target is None else files[target], edits)
-        if target is None:
-            entry = content
-        else:
-            files[target] = content
-        await self._add_version(session, artifact, entry, note, stream_id, files)
+        await self._save_file(session, artifact, entry, files, target, content, note, stream_id)
         return artifact, changed_lines(content, spans)
 
     # --- reading -----------------------------------------------------------
