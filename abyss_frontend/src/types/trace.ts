@@ -108,6 +108,9 @@ export interface TraceThreadSummary {
   first_start: string;
   last_start: string;
   p50_latency_ms: number | null;
+  p99_latency_ms: number | null;
+  /** The latest failed trace's error, if any failed. */
+  last_error: string | null;
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
@@ -130,46 +133,6 @@ export interface TraceThreadDetail extends TraceThreadSummary {
 
 export interface TraceDetail extends TraceSummary {
   spans: TraceSpan[];
-}
-
-export interface TraceDayStat {
-  date: string;
-  traces: number;
-  errors: number;
-  p50_latency_ms: number | null;
-  total_tokens: number;
-  total_cost: number;
-  prompt_tokens: number;
-  cache_read_tokens: number;
-}
-
-export interface TraceModelStat {
-  model: string;
-  calls: number;
-  total_tokens: number;
-  total_cost: number;
-  avg_latency_ms: number | null;
-  prompt_tokens: number;
-  cache_read_tokens: number;
-}
-
-export interface TraceStats {
-  days: number;
-  traces: number;
-  errors: number;
-  error_rate: number;
-  p50_latency_ms: number | null;
-  p95_latency_ms: number | null;
-  total_tokens: number;
-  total_cost: number;
-  /** The cache-hit rate is cache_read_tokens / prompt_tokens. */
-  prompt_tokens: number;
-  cache_read_tokens: number;
-  cache_write_tokens: number;
-  /** Output tokens spent reasoning (part of completion_tokens). */
-  reasoning_tokens: number;
-  by_day: TraceDayStat[];
-  by_model: TraceModelStat[];
 }
 
 export interface TraceSyncResponse {

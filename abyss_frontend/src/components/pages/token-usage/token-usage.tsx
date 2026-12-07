@@ -8,10 +8,10 @@ import { ArrowLeft } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from "@/components/ui";
-import { formatCost, formatTokens, formatTokensExact } from "@/lib/trace-format";
+import { formatCost, formatTokens, formatTokensExact, topModels } from "@/lib/trace-format";
 import { cn } from "@/lib/utils";
 import { usageService } from "@/services";
-import type { TokenTally, TokenUsageDay, TokenUsageModel, TokenUsageResponse } from "@/types";
+import type { TokenPrices, TokenTally, TokenUsageDay, TokenUsageModel, TokenUsageProvider, TokenUsageResponse } from "@/types";
 
 /** The four kinds of token, in a fixed color order (validated for color-blind
  * readers, light and dark). Together they make the total; reasoning is part of output. */
@@ -49,7 +49,7 @@ export const TokenUsagePage = () => {
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-foreground">Token usage</h1>
-          <p className="text-sm text-muted-foreground">Every token your agents used, by kind and by model.</p>
+          <p className="text-sm text-muted-foreground">Every token your agents used, by kind, by model and by provider.</p>
         </div>
         {/* Filters: one row above the charts */}
         <div className="flex flex-wrap items-center gap-2">
@@ -105,6 +105,7 @@ export const TokenUsagePage = () => {
           <Headline data={data} />
           <DailyChart days={data.days} rows={data.by_day} />
           <ModelBreakdown models={data.by_model} selected={model === ALL_MODELS ? null : model} onSelect={(name) => void setModel(name)} />
+          <ProviderBreakdown providers={data.by_provider ?? []} />
         </>
       )}
     </div>
@@ -297,15 +298,30 @@ function DailyChart({ days, rows }: { days: number | null; rows: TokenUsageDay[]
   );
 }
 
-/** Each model's tokens by kind: a bar each (click one to filter), then the exact numbers. */
-function ModelBreakdown({ models, selected, onSelect }: { models: TokenUsageModel[]; selected: string | null; onSelect: (model: string) => void }) {
+const TOP_MODELS = 5;
+
+/** The top five models' tokens by kind, the rest as "Others": a bar each (click a
+ * model to filter), then the exact numbers. The rows add up to the total. */
+function ModelBreakdown({ models: all, selected, onSelect }: { models: TokenUsageModel[]; selected: string | null; onSelect: (model: string) => void }) {
+  const models = useMemo(
+    () => topModels(all, TOP_MODELS).map((row) => ({ ...row, label: row.others ? `Others (${row.others.length})` : row.model })),
+    [all],
+  );
+  const grouped = models.find((row) => row.others);
   const height = Math.max(120, models.length * 40 + 24);
   return (
     <section aria-labelledby="tokens-by-model" className="rounded-xl border border-border bg-card p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 id="tokens-by-model" className="text-sm font-semibold text-foreground">
-          By model
-        </h2>
+        <div>
+          <h2 id="tokens-by-model" className="text-sm font-semibold text-foreground">
+            By model
+          </h2>
+          {grouped?.others && (
+            <p className="text-xs text-muted-foreground">
+              Top {TOP_MODELS} of {all.length} models; the other {grouped.others.length} are added up as Others.
+            </p>
+          )}
+        </div>
         <Legend />
       </div>
       {models.length === 0 ? (
@@ -317,8 +333,8 @@ function ModelBreakdown({ models, selected, onSelect }: { models: TokenUsageMode
               <BarChart data={models} layout="vertical" margin={{ top: 0, right: 8, bottom: 0, left: 0 }}>
                 <CartesianGrid horizontal={false} stroke="var(--border)" />
                 <XAxis type="number" tickLine={false} axisLine={false} tick={AXIS_TICK} tickFormatter={(v: number) => formatTokens(v)} />
-                <YAxis type="category" dataKey="model" tickLine={false} axisLine={false} width={150} tick={AXIS_TICK} />
-                <Tooltip content={<StackTooltip title={(row) => String(row.model)} />} cursor={{ fill: "var(--muted)", opacity: 0.6 }} />
+                <YAxis type="category" dataKey="label" tickLine={false} axisLine={false} width={150} tick={AXIS_TICK} />
+                <Tooltip content={<StackTooltip title={(row) => String(row.label)} />} cursor={{ fill: "var(--muted)", opacity: 0.6 }} />
                 {CATEGORIES.map((c, i) => (
                   <Bar
                     key={c.key}
@@ -332,8 +348,8 @@ function ModelBreakdown({ models, selected, onSelect }: { models: TokenUsageMode
                     isAnimationActive={false}
                     cursor="pointer"
                     onClick={(item) => {
-                      const name = (item.payload as { model?: string } | undefined)?.model;
-                      if (name) onSelect(name);
+                      const row = item.payload as { model?: string; others?: string[] } | undefined;
+                      if (row?.model && !row.others) onSelect(row.model);
                     }}
                   />
                 ))}
@@ -354,15 +370,21 @@ function ModelBreakdown({ models, selected, onSelect }: { models: TokenUsageMode
               </thead>
               <tbody>
                 {models.map((m) => (
-                  <tr key={m.model} className={cn("border-b border-border-soft last:border-b-0", selected === m.model && "bg-accent")}>
+                  <tr key={m.others ? "__others" : m.model} className={cn("border-b border-border-soft last:border-b-0", !m.others && selected === m.model && "bg-accent")}>
                     <th scope="row" className="py-2 pr-3 text-left font-normal">
-                      <button
-                        type="button"
-                        onClick={() => onSelect(m.model)}
-                        className="rounded font-mono text-xs text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        {m.model}
-                      </button>
+                      {m.others ? (
+                        <span className="text-xs text-foreground" title={m.others.join(", ")}>
+                          {m.label} <span className="text-muted-foreground">models</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onSelect(m.model)}
+                          className="rounded font-mono text-xs text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        >
+                          {m.model}
+                        </button>
+                      )}
                     </th>
                     {CATEGORIES.map((c) => (
                       <td key={c.key} className="px-3 py-2 text-right font-mono tabular-nums text-foreground">
@@ -381,3 +403,166 @@ function ModelBreakdown({ models, selected, onSelect }: { models: TokenUsageMode
     </section>
   );
 }
+
+const PROVIDER_NAMES: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", google: "Google" };
+
+function providerName(provider: string): string {
+  return PROVIDER_NAMES[provider] ?? (provider === "unknown" ? "Unknown provider" : provider);
+}
+
+function keyName(source: string): string {
+  return source === "byok" ? "Your key" : "Abyss key";
+}
+
+function formatPrice(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  return `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+}
+
+/** The cost unrounded, to compare with a provider dashboard to the cent. */
+function exactCost(value: number): string {
+  return `$${value.toFixed(6)} exactly`;
+}
+
+/** Tokens and cost per provider, split by whose key paid: a bar each, then
+ * every provider's exact numbers per model with the prices used. The rows on
+ * your own key are what that provider bills you, so they can be checked
+ * against its usage dashboard. Together the rows add up to the total. */
+function ProviderBreakdown({ providers }: { providers: TokenUsageProvider[] }) {
+  const rows = useMemo(
+    () => providers.map((p) => ({ ...p, label: `${providerName(p.provider)} · ${keyName(p.source)}` })),
+    [providers],
+  );
+  const height = Math.max(96, rows.length * 40 + 24);
+  return (
+    <section aria-labelledby="tokens-by-provider" className="rounded-xl border border-border bg-card p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 id="tokens-by-provider" className="text-sm font-semibold text-foreground">
+            By provider
+          </h2>
+          <p className="max-w-prose text-xs text-muted-foreground">
+            Your key: calls billed to your own API key, to compare with that provider&apos;s usage dashboard for the same UTC dates. Abyss key: calls Abyss paid for, which won&apos;t show there.
+          </p>
+        </div>
+        <Legend />
+      </div>
+      {rows.length === 0 ? (
+        <p className="py-8 text-center text-sm text-muted-foreground">No model calls in this period.</p>
+      ) : (
+        <>
+          <div style={{ height }} role="img" aria-label="Tokens per provider and key, by kind">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 8, bottom: 0, left: 0 }}>
+                <CartesianGrid horizontal={false} stroke="var(--border)" />
+                <XAxis type="number" tickLine={false} axisLine={false} tick={AXIS_TICK} tickFormatter={(v: number) => formatTokens(v)} />
+                <YAxis type="category" dataKey="label" tickLine={false} axisLine={false} width={150} tick={AXIS_TICK} />
+                <Tooltip content={<StackTooltip title={(row) => `${String(row.label)} · ${formatCost(row.cost_usd as number)}`} />} cursor={{ fill: "var(--muted)", opacity: 0.6 }} />
+                {CATEGORIES.map((c, i) => (
+                  <Bar
+                    key={c.key}
+                    dataKey={c.key}
+                    stackId="tokens"
+                    fill={c.color}
+                    stroke="var(--card)"
+                    strokeWidth={1}
+                    barSize={18}
+                    radius={i === CATEGORIES.length - 1 ? [0, 4, 4, 0] : 0}
+                    isAnimationActive={false}
+                  />
+                ))}
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="mt-4 flex flex-col gap-4">
+            {rows.map((p) => (
+              <ProviderTable key={`${p.provider}:${p.source}`} provider={p} />
+            ))}
+          </div>
+          <p className="mt-3 text-xs text-muted-foreground">
+            Prices are USD per 1M tokens from Abyss&apos;s price table; a cache write is billed at 1.25× input, and reasoning at the output price. Uncached input + cache read + cache write = all input. The provider&apos;s invoice is final (batch or long-context rates, credits and taxes aren&apos;t included here).
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** A provider's numbers per model, each with the unit prices its cost used, then the provider's total. */
+function ProviderTable({ provider: p }: { provider: TokenUsageProvider & { label: string } }) {
+  const cell = "px-3 py-2 text-right font-mono tabular-nums";
+  return (
+    <div className="overflow-x-auto rounded-lg border border-border-soft">
+      <table className="w-full min-w-[52rem] text-sm">
+        <caption className="border-b border-border-soft px-3 py-2 text-left">
+          <span className="font-medium text-foreground">{providerName(p.provider)}</span>{" "}
+          <span
+            className={cn(
+              "ml-1 rounded-full border px-2 py-0.5 text-[11px]",
+              p.source === "byok" ? "border-primary/40 text-foreground" : "border-border text-muted-foreground",
+            )}
+          >
+            {keyName(p.source)}
+          </span>
+          <span className="ml-2 font-mono text-xs tabular-nums text-muted-foreground">
+            {formatTokensExact(p.total_tokens)} tokens · {formatCost(p.cost_usd)}
+          </span>
+        </caption>
+        <thead className="border-b border-border-soft text-xs text-muted-foreground">
+          <tr>
+            <th scope="col" className="px-3 py-2 text-left font-medium">Model</th>
+            {CATEGORIES.map((c) => (
+              <th key={c.key} scope="col" className="px-3 py-2 text-right font-medium">{c.label}</th>
+            ))}
+            <th scope="col" className="px-3 py-2 text-right font-medium" title="Part of the output">Reasoning</th>
+            <th scope="col" className="px-3 py-2 text-right font-medium">Total</th>
+            <th scope="col" className="px-3 py-2 text-right font-medium">Calls</th>
+            <th scope="col" className="px-3 py-2 text-right font-medium">Cost</th>
+          </tr>
+        </thead>
+        <tbody>
+          {p.models.map((m) => (
+            <tr key={m.model} className="border-b border-border-soft align-top">
+              <th scope="row" className="px-3 py-2 text-left font-normal">
+                <span className="font-mono text-xs text-foreground">{m.model}</span>
+              </th>
+              {CATEGORIES.map((c) => {
+                const price = m.prices?.[PRICE_OF[c.key]];
+                return (
+                  <td key={c.key} className={cell}>
+                    <span className="block text-foreground">{formatTokensExact(m[c.key])}</span>
+                    <span className="block text-[11px] text-muted-foreground" title="USD per 1M tokens">
+                      {m.prices ? `${formatPrice(price)} / 1M` : "no price"}
+                    </span>
+                  </td>
+                );
+              })}
+              <td className={cn(cell, "text-muted-foreground")}>{formatTokensExact(m.reasoning_tokens)}</td>
+              <td className={cn(cell, "font-medium text-foreground")}>{formatTokensExact(m.total_tokens)}</td>
+              <td className={cn(cell, "text-muted-foreground")}>{m.calls ? m.calls.toLocaleString() : "—"}</td>
+              <td className={cn(cell, "text-foreground")} title={exactCost(m.cost_usd)}>{formatCost(m.cost_usd)}</td>
+            </tr>
+          ))}
+          <tr className="bg-muted/40">
+            <th scope="row" className="px-3 py-2 text-left text-xs font-medium text-foreground">Total</th>
+            {CATEGORIES.map((c) => (
+              <td key={c.key} className={cn(cell, "text-foreground")}>{formatTokensExact(p[c.key])}</td>
+            ))}
+            <td className={cn(cell, "text-muted-foreground")}>{formatTokensExact(p.reasoning_tokens)}</td>
+            <td className={cn(cell, "font-semibold text-foreground")}>{formatTokensExact(p.total_tokens)}</td>
+            <td className={cn(cell, "text-muted-foreground")}>{p.calls ? p.calls.toLocaleString() : "—"}</td>
+            <td className={cn(cell, "font-semibold text-foreground")} title={exactCost(p.cost_usd)}>{formatCost(p.cost_usd)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Which unit price each kind of token is billed at. */
+const PRICE_OF: Record<(typeof CATEGORIES)[number]["key"], keyof TokenPrices> = {
+  uncached_input_tokens: "input",
+  cache_read_tokens: "cache_read",
+  cache_write_tokens: "cache_write",
+  output_tokens: "output",
+};

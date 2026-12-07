@@ -11,20 +11,15 @@ from langsmith.utils import (
     LangSmithError,
     LangSmithRateLimitError,
 )
-from sqlalchemy import Date, Select, cast, func, or_, select
-
-from utils.pagination import newest_first, older_than, split_page
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import Thread, Trace, TraceSpan, utcnow
 from database.session import get_async_session
 from schemas.trace import (
-    TraceDayStat,
     TraceDetail,
     TraceListResponse,
-    TraceModelStat,
     TraceSpanOut,
-    TraceStats,
     TraceSummary,
     TraceSyncResponse,
     TraceThreadDetail,
@@ -34,6 +29,7 @@ from schemas.trace import (
 from services import trace_sync
 from utils import langsmith_client
 from utils.auth import get_current_user
+from utils.pagination import newest_first, older_than, split_page
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/traces", tags=["traces"])
@@ -41,6 +37,12 @@ router = APIRouter(prefix="/traces", tags=["traces"])
 
 def _since(days: int):
     return utcnow() - timedelta(days=days)
+
+
+async def _last_synced(session: AsyncSession, user_id: str):
+    return (await session.execute(
+        select(func.max(Trace.synced_at)).where(Trace.user_id == user_id)
+    )).scalar_one_or_none()
 
 
 @router.get("", response_model=TraceListResponse)
@@ -69,67 +71,11 @@ async def list_traces(
         select(Trace).where(*filters, *older_than(Trace.start_time, Trace.id, cursor))
         .order_by(*newest_first(Trace.start_time, Trace.id)).limit(limit + 1)
     )).scalars().all(), limit, lambda t: (t.start_time, t.id))
-    last_synced = (await session.execute(
-        select(func.max(Trace.synced_at)).where(Trace.user_id == user_id)
-    )).scalar_one_or_none()
+    last_synced = await _last_synced(session, user_id)
     return TraceListResponse(
         items=[TraceSummary.model_validate(r) for r in rows],
         total=total, next_cursor=next_cursor,
         enabled=langsmith_client.tracing_enabled(), last_synced_at=last_synced,
-    )
-
-
-@router.get("/stats", response_model=TraceStats)
-async def trace_stats(
-    days: int = Query(7, ge=1, le=trace_sync.RETENTION_DAYS),
-    user_id: str = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-):
-    """Volume, errors, latency percentiles, tokens and cost for the period,
-    per day and per model."""
-    where = (Trace.user_id == user_id, Trace.start_time >= _since(days))
-    p50 = func.percentile_cont(0.5).within_group(Trace.latency_ms)
-    p95 = func.percentile_cont(0.95).within_group(Trace.latency_ms)
-    totals = (await session.execute(select(
-        func.count(), func.count().filter(Trace.status == "error"), p50, p95,
-        func.coalesce(func.sum(Trace.total_tokens), 0), func.coalesce(func.sum(Trace.total_cost), 0),
-        func.coalesce(func.sum(Trace.prompt_tokens), 0), func.coalesce(func.sum(Trace.cache_read_tokens), 0),
-        func.coalesce(func.sum(Trace.cache_write_tokens), 0), func.coalesce(func.sum(Trace.reasoning_tokens), 0),
-    ).where(*where))).one()
-
-    day = cast(Trace.start_time, Date)
-    by_day = (await session.execute(select(
-        day, func.count(), func.count().filter(Trace.status == "error"), p50,
-        func.coalesce(func.sum(Trace.total_tokens), 0), func.coalesce(func.sum(Trace.total_cost), 0),
-        func.coalesce(func.sum(Trace.prompt_tokens), 0), func.coalesce(func.sum(Trace.cache_read_tokens), 0),
-    ).where(*where).group_by(day).order_by(day))).all()
-
-    by_model = (await session.execute(select(
-        TraceSpan.model, func.count(), func.coalesce(func.sum(TraceSpan.total_tokens), 0),
-        func.coalesce(func.sum(TraceSpan.total_cost), 0), func.avg(TraceSpan.latency_ms),
-        func.coalesce(func.sum(TraceSpan.prompt_tokens), 0), func.coalesce(func.sum(TraceSpan.cache_read_tokens), 0),
-    ).join(Trace, Trace.id == TraceSpan.trace_id)
-     .where(*where, TraceSpan.run_type == "llm", TraceSpan.model.is_not(None))
-     .group_by(TraceSpan.model).order_by(func.count().desc()))).all()
-
-    count, errors = totals[0], totals[1]
-    return TraceStats(
-        days=days, traces=count, errors=errors,
-        error_rate=round(errors / count, 4) if count else 0.0,
-        p50_latency_ms=int(totals[2]) if totals[2] is not None else None,
-        p95_latency_ms=int(totals[3]) if totals[3] is not None else None,
-        total_tokens=int(totals[4]), total_cost=float(totals[5]),
-        prompt_tokens=int(totals[6]), cache_read_tokens=int(totals[7]), cache_write_tokens=int(totals[8]),
-        reasoning_tokens=int(totals[9]),
-        by_day=[TraceDayStat(date=d.isoformat(), traces=c, errors=e,
-                             p50_latency_ms=int(p) if p is not None else None,
-                             total_tokens=int(t), total_cost=float(cost),
-                             prompt_tokens=int(pt), cache_read_tokens=int(cr))
-                for d, c, e, p, t, cost, pt, cr in by_day],
-        by_model=[TraceModelStat(model=m, calls=c, total_tokens=int(t), total_cost=float(cost),
-                                 avg_latency_ms=int(lat) if lat is not None else None,
-                                 prompt_tokens=int(pt), cache_read_tokens=int(cr))
-                  for m, c, t, cost, lat, pt, cr in by_model],
     )
 
 
@@ -148,6 +94,7 @@ def _thread_stats(where: list) -> Select:
             func.min(Trace.start_time).label("first_start"),
             func.max(Trace.start_time).label("last_start"),
             func.percentile_cont(0.5).within_group(Trace.latency_ms).filter(turn).label("p50"),
+            func.percentile_cont(0.99).within_group(Trace.latency_ms).filter(turn).label("p99"),
             func.coalesce(func.sum(Trace.prompt_tokens), 0).label("prompt_tokens"),
             func.coalesce(func.sum(Trace.completion_tokens), 0).label("completion_tokens"),
             func.coalesce(func.sum(Trace.total_tokens), 0).label("total_tokens"),
@@ -159,11 +106,11 @@ def _thread_stats(where: list) -> Select:
     )
 
 
-async def _thread_texts(session: AsyncSession, user_id: str, thread_ids: list[str], since) -> tuple[dict, dict, dict]:
+async def _thread_texts(session: AsyncSession, user_id: str, thread_ids: list[str], since) -> tuple[dict, dict, dict, dict]:
     """For these threads: the first turn's question, the last turn's answer
-    (title calls left out), and each thread's title."""
+    (title calls left out), the latest error, and each thread's title."""
     if not thread_ids:
-        return {}, {}, {}
+        return {}, {}, {}, {}
     where = (Trace.user_id == user_id, Trace.thread_id.in_(thread_ids),
              Trace.kind == trace_sync.KIND_AGENT_TURN, Trace.start_time >= since)
     first = dict((await session.execute(
@@ -174,19 +121,27 @@ async def _thread_texts(session: AsyncSession, user_id: str, thread_ids: list[st
         select(Trace.thread_id, Trace.output_preview).where(*where)
         .distinct(Trace.thread_id).order_by(Trace.thread_id, Trace.start_time.desc())
     )).all())
+    errors = dict((await session.execute(
+        select(Trace.thread_id, Trace.error)
+        .where(Trace.user_id == user_id, Trace.thread_id.in_(thread_ids), Trace.start_time >= since,
+               Trace.status == "error")
+        .distinct(Trace.thread_id).order_by(Trace.thread_id, Trace.start_time.desc())
+    )).all())
     titles = dict((await session.execute(
         select(Thread.id, Thread.title).where(Thread.id.in_(thread_ids), Thread.user_id == user_id)
     )).all())
-    return first, last, titles
+    return first, last, errors, titles
 
 
-def _thread_summary(row: Any, first: dict, last: dict, titles: dict) -> TraceThreadSummary:
+def _thread_summary(row: Any, first: dict, last: dict, errors: dict, titles: dict) -> TraceThreadSummary:
     return TraceThreadSummary(
         thread_id=row.thread_id, title=titles.get(row.thread_id), agent_id=row.agent_id,
         turns=row.turns, traces=row.traces, errors=row.errors,
         first_input=first.get(row.thread_id), last_output=last.get(row.thread_id),
         first_start=row.first_start, last_start=row.last_start,
         p50_latency_ms=int(row.p50) if row.p50 is not None else None,
+        p99_latency_ms=int(row.p99) if row.p99 is not None else None,
+        last_error=errors.get(row.thread_id),
         prompt_tokens=int(row.prompt_tokens), completion_tokens=int(row.completion_tokens),
         total_tokens=int(row.total_tokens), cache_read_tokens=int(row.cache_read_tokens),
         total_cost=float(row.total_cost) if row.total_cost is not None else None,
@@ -226,12 +181,10 @@ async def list_trace_threads(
         select(grouped).where(*older_than(grouped.c.last_start, grouped.c.thread_id, cursor))
         .order_by(*newest_first(grouped.c.last_start, grouped.c.thread_id)).limit(limit + 1)
     )).all(), limit, lambda r: (r.last_start, r.thread_id))
-    first, last, titles = await _thread_texts(session, user_id, [r.thread_id for r in rows], since)
-    last_synced = (await session.execute(
-        select(func.max(Trace.synced_at)).where(Trace.user_id == user_id)
-    )).scalar_one_or_none()
+    first, last, errors, titles = await _thread_texts(session, user_id, [r.thread_id for r in rows], since)
+    last_synced = await _last_synced(session, user_id)
     return TraceThreadListResponse(
-        items=[_thread_summary(r, first, last, titles) for r in rows],
+        items=[_thread_summary(r, first, last, errors, titles) for r in rows],
         total=total, next_cursor=next_cursor,
         enabled=langsmith_client.tracing_enabled(), last_synced_at=last_synced,
     )
@@ -254,9 +207,9 @@ async def get_trace_thread(
     traces = (await session.execute(
         select(Trace).where(*where).order_by(Trace.start_time.asc(), Trace.id.asc())
     )).scalars().all()
-    first, last, titles = await _thread_texts(session, user_id, [thread_id], since)
+    first, last, errors, titles = await _thread_texts(session, user_id, [thread_id], since)
     return TraceThreadDetail(
-        **_thread_summary(row, first, last, titles).model_dump(),
+        **_thread_summary(row, first, last, errors, titles).model_dump(),
         items=[TraceSummary.model_validate(t) for t in traces],
     )
 

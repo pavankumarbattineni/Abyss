@@ -42,6 +42,22 @@ def input_price(provider: str | None, model: str | None) -> float | None:
     return price[0] if price else None
 
 
+def unit_prices(provider: str | None, model: str | None) -> dict[str, float | None] | None:
+    """USD per 1M tokens for `model` -- input, cache_read, cache_write, output
+    -- as compute_cost_usd bills them; None when the table doesn't list it."""
+    price = _lookup(provider, model) if provider and model else None
+    if price is None:
+        return None
+    input_price, output_price, cache_price = price
+    per_million = lambda value: round(value * 1_000_000, 6) if value is not None else None  # noqa: E731
+    return {
+        "input": per_million(input_price),
+        "cache_read": per_million(cache_price if cache_price is not None else input_price),
+        "cache_write": per_million(input_price * CACHE_WRITE_PRICE_FACTOR),
+        "output": per_million(output_price),
+    }
+
+
 def compute_cost_usd(
     provider: str | None,
     model: str | None,

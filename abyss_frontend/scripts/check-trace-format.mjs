@@ -10,7 +10,12 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const bundled = await build({
-  entryPoints: [join(root, "src/lib/trace-format.ts")],
+  // Both modules: number formats (trace-format) and message handling (trace-messages).
+  stdin: {
+    contents: 'export * from "./src/lib/trace-format.ts"; export * from "./src/lib/trace-messages.ts";',
+    resolveDir: root,
+    loader: "ts",
+  },
   bundle: true,
   format: "esm",
   write: false,
@@ -27,7 +32,7 @@ const bundled = await build({
     },
   }],
 });
-const { formatCost, formatTokens, formatTokensExact, previewLine } = await import(
+const { formatCost, formatTokens, formatTokensExact, previewLine, topModels, turnOutput, toMessages } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 );
 
@@ -57,4 +62,40 @@ assert.equal(previewLine("```visual\n{\"format\":\"image\",\"images\":[{\"src\":
 assert.equal(previewLine("## Places\n- [Taj Mahal](https://x) at dawn"), "Places Taj Mahal at dawn");
 assert.equal(previewLine("   "), null);
 assert.equal(previewLine("Used *web_search* twice"), "Used web_search twice");
+// Token usage by model: the top five, the rest as "Others", nothing lost.
+const tally = (model, total) => ({
+  model, provider: "x", input_tokens: total - 10, uncached_input_tokens: total - 30, cache_read_tokens: 15, cache_write_tokens: 5,
+  output_tokens: 10, reasoning_tokens: 2, total_tokens: total, cost_usd: total / 1e6, calls: 1,
+});
+const seven = [100, 700, 300, 500, 200, 600, 400].map((t, i) => tally(`m${i}`, t));
+const rows = topModels(seven);
+assert.deepEqual(rows.map((r) => r.model), ["m1", "m5", "m3", "m6", "m2", "Others"]);
+assert.deepEqual(rows[5].others, ["m4", "m0"]);
+assert.equal(rows[5].total_tokens, 300);
+assert.equal(rows[5].calls, 2);
+for (const key of ["total_tokens", "input_tokens", "output_tokens", "cache_read_tokens", "calls"]) {
+  assert.equal(rows.reduce((s, r) => s + r[key], 0), seven.reduce((s, r) => s + r[key], 0), `topModels keeps every ${key}`);
+}
+assert.equal(topModels(seven.slice(0, 5)).length, 5);
+assert.equal(topModels(seven.slice(0, 5)).some((r) => r.others), false);
+// A turn's output: only its own messages (the agent returns the whole conversation).
+const q1 = { type: "human", id: "q1", content: "first" }, a1 = { type: "ai", id: "a1", content: "one" };
+const q2 = { type: "human", id: "q2", content: "second" }, a2 = { type: "ai", id: "a2", content: "two" };
+assert.deepEqual(turnOutput({ messages: [q2] }, { messages: [q1, a1, q2, a2] }), { value: { messages: [q2, a2] }, leftOut: 2 });
+assert.deepEqual(turnOutput({ messages: [{ content: "x" }] }, { messages: [q1, a1, q2, a2] }).value, { messages: [q2, a2] });
+assert.deepEqual(turnOutput({ messages: [q1] }, { messages: [q1, a1] }), { value: { messages: [q1, a1] }, leftOut: 0 });
+assert.deepEqual(turnOutput({ a: 1 }, "text"), { value: "text", leftOut: 0 });
+// Messages in every shape runs carry them: plain, serialised, normalised.
+const serialised = { lc: 1, type: "constructor", id: ["langchain", "schema", "messages", "AIMessage"], kwargs: { content: [{ type: "text", text: "Hi" }], tool_calls: [{ name: "search", args: { q: "x" } }] } };
+assert.deepEqual(toMessages([[{ lc: 1, id: ["x", "SystemMessage"], kwargs: { content: "be brief" } }, serialised]]), [
+  { role: "system", content: "be brief", name: undefined, tool_calls: undefined },
+  { role: "assistant", content: "Hi", name: undefined, tool_calls: [{ name: "search", args: { q: "x" } }] },
+]);
+assert.equal(toMessages({ messages: [{ role: "user", content: "q" }] })[0].role, "user");
+assert.equal(toMessages({ messages: [{ type: "human", content: "q" }], other: 1 }), null); // other fields: shown as fields
+assert.equal(toMessages([{ foo: 1 }]), null);
+assert.equal(toMessages({ input: "x" }), null);
+// A serialised turn: scoped by the question's id.
+const lcq = (id, text) => ({ lc: 1, id: ["x", "HumanMessage"], kwargs: { id, content: text } });
+assert.equal(turnOutput({ messages: [lcq("b", "two")] }, { messages: [lcq("a", "one"), serialised, lcq("b", "two"), serialised] }).leftOut, 2);
 console.log("trace-format: all cases pass");

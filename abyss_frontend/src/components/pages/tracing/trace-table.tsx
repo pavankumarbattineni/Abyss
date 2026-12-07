@@ -82,27 +82,29 @@ export function TraceTable({ traces }: { traces: TraceSummary[] }) {
     <div className="overflow-hidden rounded-xl border border-border bg-card">
       {/* Wide screens: a table */}
       <div className="hidden overflow-x-auto md:block">
-        <table className="w-full min-w-[56rem] table-fixed border-collapse">
+        <table className="w-full min-w-[64rem] table-fixed border-collapse">
           <colgroup>
             <col className="w-32" />
             <col />
             <col />
-            <col className="w-28" />
+            <col className="w-32" />
+            <col className="w-[7.5rem]" />
             <col className="w-20" />
+            <col className="w-20" />
+            <col className="w-24" />
             <col className="w-[5.5rem]" />
-            <col className="w-20" />
-            <col className="w-20" />
           </colgroup>
           <thead className="border-b border-border bg-muted/50">
             <tr>
               <th scope="col" className={HEAD}>Name</th>
               <th scope="col" className={HEAD}>Input</th>
               <th scope="col" className={HEAD}>Output</th>
+              <th scope="col" className={HEAD}>Error</th>
               <th scope="col" className={HEAD}>Start time</th>
               <th scope="col" className={cn(HEAD, "text-right")}>Latency</th>
-              <th scope="col" className={cn(HEAD, "text-right")}>First token</th>
               <th scope="col" className={cn(HEAD, "text-right")}>Tokens</th>
               <th scope="col" className={cn(HEAD, "text-right")}>Cost</th>
+              <th scope="col" className={cn(HEAD, "text-right")}>First token</th>
             </tr>
           </thead>
           <tbody>
@@ -121,11 +123,6 @@ export function TraceTable({ traces }: { traces: TraceSummary[] }) {
                     <StatusDot status={trace.status} />
                     <span className="truncate">{kindLabel(trace)}</span>
                   </Link>
-                  {trace.error_count > 0 && (
-                    <span className="mt-0.5 block pl-4 text-xs text-destructive">
-                      {trace.error_count} error{trace.error_count === 1 ? "" : "s"}
-                    </span>
-                  )}
                 </td>
                 <td className={CELL}>
                   <Preview role="You" text={trace.input_preview} />
@@ -133,19 +130,22 @@ export function TraceTable({ traces }: { traces: TraceSummary[] }) {
                 <td className={CELL}>
                   <Preview role="AI" text={trace.output_preview} />
                 </td>
+                <td className={CELL}>
+                  <ErrorText error={trace.error} count={trace.error_count} />
+                </td>
                 <td className={cn(CELL, "text-muted-foreground")}>
                   <StartTime value={trace.start_time} />
                 </td>
                 <td className={cn(CELL, "text-right")}>
                   <Latency ms={trace.latency_ms} />
                 </td>
-                <td className={cn(CELL, "text-right text-muted-foreground")}>
-                  <span className="font-mono tabular-nums">{formatDuration(trace.first_token_ms)}</span>
-                </td>
                 <td className={cn(CELL, "text-right")}>
                   <Tokens value={trace.total_tokens} />
                 </td>
                 <td className={cn(CELL, "text-right font-mono tabular-nums")}>{formatCost(trace.total_cost)}</td>
+                <td className={cn(CELL, "text-right text-muted-foreground")}>
+                  <span className="font-mono tabular-nums">{formatDuration(trace.first_token_ms)}</span>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -169,6 +169,7 @@ export function TraceTable({ traces }: { traces: TraceSummary[] }) {
               </span>
               <Preview role="You" text={trace.input_preview} />
               <Preview role="AI" text={trace.output_preview} />
+              {(trace.error || trace.error_count > 0) && <ErrorText error={trace.error} count={trace.error_count} />}
               <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
                 <Latency ms={trace.latency_ms} />
                 <span className="font-mono tabular-nums">first {formatDuration(trace.first_token_ms)}</span>
@@ -182,6 +183,17 @@ export function TraceTable({ traces }: { traces: TraceSummary[] }) {
         ))}
       </ul>
     </div>
+  );
+}
+
+/** A failure in one line (the whole message on hover); a dash when nothing failed. */
+export function ErrorText({ error, count = 0 }: { error: string | null; count?: number }) {
+  const line = error?.split(/\r?\n/).find((part) => part.trim())?.trim();
+  if (!line && !count) return <span className="text-muted-foreground">—</span>;
+  return (
+    <span className="block truncate text-xs text-destructive" title={error ?? undefined}>
+      {line ?? `${count} failed step${count === 1 ? "" : "s"}`}
+    </span>
   );
 }
 
