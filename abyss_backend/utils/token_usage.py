@@ -25,6 +25,11 @@ PARTS = (PART_MAIN, PART_SPECIALISTS, PART_BACKGROUND)
 _PROVIDERS = {"google_genai": "google", "google_vertexai": "google"}
 
 
+def abyss_provider(name: str | None) -> str | None:
+    """A LangChain provider name (ls_provider) as Abyss names it."""
+    return _PROVIDERS.get(name or "", name)
+
+
 def cache_usage(usage: dict) -> tuple[int, int]:
     """(tokens read from cache, tokens written to it) in a LangChain usage_metadata.
 
@@ -107,7 +112,7 @@ class UsageLedger:
         count = usage if isinstance(usage, TokenCount) else TokenCount.from_usage(usage)
         if not count:
             return
-        key = (part, _PROVIDERS.get(provider or "", provider), model)
+        key = (part, abyss_provider(provider), model)
         self._entries[key] = self._entries.get(key, TokenCount()) + count
         if not isinstance(usage, TokenCount):
             calls, largest_input = 1, count.input_tokens

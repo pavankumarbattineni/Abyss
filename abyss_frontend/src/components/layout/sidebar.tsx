@@ -33,7 +33,7 @@ import { ActionMenu } from "@/components/shared/action-menu";
 import { DeleteAgentDialog } from "@/components/shared/delete-agent-dialog";
 import { MOBILE_QUERY, useMediaQuery } from "@/hooks";
 import { useStableOrder } from "@/hooks";
-import { SETTINGS_PAGES, USAGE_PAGE, type AccountPage } from "@/components/pages/settings/settings-pages";
+import { SETTINGS_PAGES, TOKEN_USAGE_PAGE, USAGE_PAGE, type AccountPage } from "@/components/pages/settings/settings-pages";
 import { useAuth } from "@/providers";
 import { agentService, authService } from "@/services";
 import { useSidebarStore } from "@/store";
@@ -443,6 +443,7 @@ export function Sidebar() {
               <div className="my-1 h-px bg-border-soft" role="separator" />
               {/* Outside Settings */}
               <AccountMenuLink page={USAGE_PAGE} current={pathname === USAGE_PAGE.href} />
+              <AccountMenuLink page={TOKEN_USAGE_PAGE} current={pathname === TOKEN_USAGE_PAGE.href} />
               <div className="my-1 h-px bg-border-soft" role="separator" />
               <button
                 type="button"

@@ -139,7 +139,7 @@ def schedule_cleanup_task(stream_id: str, delay: float = STREAM_CLEANUP_DELAY_SE
     A generation can legitimately run more than once for the same stream_id
     (a tool-approval pause followed by a resumed run reuses it) — each run's
     `finally` block calls this. Without cancelling the prior timer, an early
-    pause's 5-minute timer can fire well after a fast resume has already
+    pause's cleanup timer can fire well after a fast resume has already
     produced a fresh buffer/queue/task for that stream_id, wiping live state
     out from under a connected client.
     """

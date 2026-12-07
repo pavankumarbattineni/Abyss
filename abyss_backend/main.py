@@ -39,6 +39,7 @@ from routers.skills import router as skills_router
 from routers.artifacts import router as artifacts_router
 from services.chat_service import stop_if_running_here
 from services.llm_credential_service import forget_catalog
+from services import trace_sync
 
 logger = logging.getLogger(__name__)
 
@@ -91,10 +92,13 @@ async def lifespan(app: FastAPI):
     await forget_catalog()
     await init_checkpointer()
     await _mark_orphaned_streams()
-    # With Redis: this server's command counts, and stop requests from other servers.
+    # With Redis: this server's command counts, and stop requests from other servers;
+    # and the trace catch-up (services/trace_sync.py).
     background = [
         asyncio.create_task(redis_usage.flush_forever()),
         asyncio.create_task(stream_relay.listen_for_stops(stop_if_running_here)),
+        # Traces a restart or a slow LangSmith left out of Tracing.
+        asyncio.create_task(trace_sync.catch_up_forever()),
     ]
     yield
     for task in background:

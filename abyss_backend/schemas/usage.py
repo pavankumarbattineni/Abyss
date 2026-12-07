@@ -83,3 +83,40 @@ class UsageSummaryResponse(BaseModel):
     cache_saved_usd: float = 0.0
     # Spend per part across every run ("main", "specialists", "background").
     spend_by_part: dict[str, float] = {}
+
+
+class TokenTally(BaseModel):
+    """Tokens of a set of model calls. input_tokens = uncached_input_tokens +
+    cache_read_tokens + cache_write_tokens; output_tokens includes
+    reasoning_tokens; total_tokens = input_tokens + output_tokens."""
+    input_tokens: int = 0
+    uncached_input_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int = 0
+    total_tokens: int = 0
+    cost_usd: float = 0.0
+    # Model calls, where recorded (runs from before that count none).
+    calls: int = 0
+
+
+class TokenUsageDay(TokenTally):
+    date: str  # YYYY-MM-DD (UTC)
+
+
+class TokenUsageModel(TokenTally):
+    provider: Optional[str] = None
+    model: str
+
+
+class TokenUsageResponse(BaseModel):
+    """Token usage over a period (days=None: all time), optionally for one model."""
+    days: Optional[int] = None
+    model: Optional[str] = None
+    runs: int
+    totals: TokenTally
+    by_day: list[TokenUsageDay]
+    # Every model used in the period (unfiltered), most tokens first: the
+    # filter's choices, and the per-model chart.
+    by_model: list[TokenUsageModel]

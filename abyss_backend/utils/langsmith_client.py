@@ -60,3 +60,15 @@ def list_user_root_runs(user_id: str, since: datetime, limit: int = 100) -> list
             )
         except LangSmithNotFoundError:
             return []  # no project yet -- see fetch_trace_runs
+
+
+def list_root_runs(since: datetime) -> list[Run]:
+    """Every root run (trace) since `since`, whoever's it is: for the
+    background catch-up, which stores each for its own user. No limit: the
+    client pages through them (LangSmith allows at most 100 per request)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        try:
+            return list(_client().list_runs(project_name=project_name(), is_root=True, start_time=since))
+        except LangSmithNotFoundError:
+            return []  # no project yet -- see fetch_trace_runs

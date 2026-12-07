@@ -1044,10 +1044,10 @@ async def _run_generation(
         finally:
             stream_open = False
             _schedule_trace_sync(trace_ids, (trace_meta or {}).get("user_id"))
-            # Keep in-memory buffer alive for 5 minutes so reconnecting clients
+            # Keep the in-memory buffer for a minute so reconnecting clients
             # can replay; then clean up all state for this stream. Skipped when
             # pausing for tool approval — that's not a terminal state, and the
-            # wait for a decision can easily exceed 5 minutes; wiping the live
+            # wait for a decision can easily exceed that; wiping the live
             # buffer/queue/task registration while a resumed run is (or will
             # soon be) using the same stream_id would tear down live state out
             # from under a connected client. schedule_cleanup_task also

@@ -6,7 +6,7 @@ from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.session import get_async_session
-from schemas.usage import UsageSummaryResponse
+from schemas.usage import TokenUsageResponse, UsageSummaryResponse
 from services.usage_service import UsageService
 from utils.auth import get_current_user
 
@@ -35,6 +35,19 @@ async def get_usage_summary(
         UsageSummaryResponse.
     """
     return await usage_service.get_summary(session, user_id)
+
+
+@router.get("/tokens", response_model=TokenUsageResponse)
+async def get_token_usage(
+    days: Optional[int] = Query(default=None, ge=1, le=3650, description="The last N days; omitted: all time."),
+    model: Optional[str] = Query(default=None, max_length=150, description="One model's usage alone."),
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Token usage by category (uncached input, cache read/write, output,
+    reasoning), per day and per model, from the same run records as the
+    summary -- so its totals are the summary's."""
+    return await usage_service.get_token_usage(session, user_id, days, model)
 
 
 @router.get("/runs")

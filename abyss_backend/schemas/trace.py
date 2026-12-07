@@ -15,6 +15,8 @@ class TraceSummary(BaseModel):
     start_time: datetime
     end_time: Optional[datetime] = None
     latency_ms: Optional[int] = None
+    # From the start to the first streamed token.
+    first_token_ms: Optional[int] = None
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
@@ -58,6 +60,8 @@ class TraceSpanOut(BaseModel):
     start_time: datetime
     end_time: Optional[datetime] = None
     latency_ms: Optional[int] = None
+    # From the start to the first streamed token.
+    first_token_ms: Optional[int] = None
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
@@ -79,6 +83,40 @@ class TraceSpanOut(BaseModel):
 
 class TraceDetail(TraceSummary):
     spans: list[TraceSpanOut]
+
+
+class TraceThreadSummary(BaseModel):
+    """One conversation's traces, in the period: its turns and what they took."""
+    thread_id: str
+    # The thread's title; null when the thread has been deleted since.
+    title: Optional[str] = None
+    agent_id: Optional[str] = None
+    turns: int  # agent turns (title calls aren't turns)
+    traces: int
+    errors: int
+    first_input: Optional[str] = None
+    last_output: Optional[str] = None
+    first_start: datetime
+    last_start: datetime
+    p50_latency_ms: Optional[int] = None
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    cache_read_tokens: int = 0
+    total_cost: Optional[float] = None
+
+
+class TraceThreadListResponse(BaseModel):
+    items: list[TraceThreadSummary]
+    total: int
+    next_cursor: Optional[str] = None
+    enabled: bool
+    last_synced_at: Optional[datetime] = None
+
+
+class TraceThreadDetail(TraceThreadSummary):
+    """A thread's summary and its traces, oldest first (spans: GET /traces/{id})."""
+    items: list[TraceSummary]
 
 
 class TraceDayStat(BaseModel):

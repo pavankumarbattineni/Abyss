@@ -3,14 +3,20 @@
 Every chat turn (and thread-title call) runs with a pre-assigned LangSmith run
 id and metadata (user, thread, agent, stream), so after the turn ends we fetch
 exactly that trace -- no searching, no duplicates. LangSmith ingests runs a
-few seconds after they finish, so the fetch retries until the trace is
-complete and stable. A manual refresh catches anything a restart interrupted.
+few seconds after they finish (minutes for a long answer's hundreds of runs),
+so the fetch retries for up to ~10 minutes until the trace is complete and
+stable. That task lives in the server process, so a restart can still cut it
+short: catch_up_forever re-checks LangSmith's recent traces on start and every
+CATCH_UP_EVERY_S, and stores any that are missing or incomplete here. A trace
+is late, then, never lost. The Tracing page's refresh does the same at once.
 
 Storage rules: one `traces` row per trace (summary for lists/charts), one
-`trace_spans` row per run. Inputs/outputs are trimmed to PAYLOAD_LIMIT chars;
-LLM messages are normalised to {role, content, tool_calls}. Rows older than
-RETENTION_DAYS are purged. A trace is only ever stored for the user named in
-its own metadata.
+`trace_spans` row per run. Inputs/outputs are trimmed to PAYLOAD_LIMIT chars
+(an LLM call's messages keep their shape, shortened); LLM messages are
+normalised to {role, content, tool_calls}. Tokens, costs, latency and first
+token are LangSmith's own figures, so Tracing shows what LangSmith shows.
+Rows older than RETENTION_DAYS are purged. A trace is only ever stored for
+the user named in its own metadata.
 """
 import asyncio
 import json
@@ -24,10 +30,10 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
-from database.models import Trace, TraceSpan, utcnow
+from database.models import Trace, TraceSpan, User, utcnow
 from database.session import async_session_maker
 from utils import langsmith_client as ls
-from utils.token_usage import TokenCount
+from utils.token_usage import TokenCount, abyss_provider
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +41,16 @@ RETENTION_DAYS = 14
 PAYLOAD_LIMIT = 16_000
 PREVIEW_LIMIT = 300
 ERROR_LIMIT = 4_000
-# After a turn: wait for LangSmith's ingestion, then retry until complete.
-SYNC_DELAYS_S = (3, 4, 6, 10, 15, 20, 30, 45)
+# An LLM call's messages, when they don't fit: each older one shortened to
+# MESSAGE_LIMIT chars, the newest to LAST_MESSAGE_LIMIT.
+MESSAGE_LIMIT = 1_500
+LAST_MESSAGE_LIMIT = 8_000
+# After a turn: wait for LangSmith's ingestion, then retry until complete
+# (~10 minutes in all; a long answer can take minutes to ingest).
+SYNC_DELAYS_S = (3, 4, 6, 10, 15, 20, 30, 45, 60, 90, 120, 180)
+# Catch-up: how often, and how far back, LangSmith is re-checked.
+CATCH_UP_EVERY_S = 600
+CATCH_UP_WINDOW = timedelta(days=2)
 
 KIND_AGENT_TURN = "agent_turn"
 KIND_THREAD_TITLE = "thread_title"
@@ -146,8 +160,40 @@ def shape_payload(run_type: str, value: Any) -> tuple[Any, bool]:
     if run_type == "llm":
         messages = _messages_in(value)
         if messages:
-            value = {"messages": messages}
+            return fit_messages(messages)
     return trim_payload(value)
+
+
+def _shorten(message: dict, limit: int) -> dict:
+    content = message.get("content") or ""
+    if len(content) <= limit:
+        return message
+    return {**message, "content": content[:limit] + f"\n\n… ({len(content) - limit:,} more characters)"}
+
+
+def fit_messages(messages: list[dict], limit: int = PAYLOAD_LIMIT) -> tuple[dict, bool]:
+    """An LLM call's messages within `limit` chars, still as messages (so
+    Tracing can show them as a conversation): unchanged when they fit;
+    otherwise each shortened, and the oldest left out until they fit -- the
+    system prompt and the newest message are kept. A note marks the gap."""
+    full = {"messages": messages}
+    if len(json.dumps(full, default=str, ensure_ascii=False)) <= limit:
+        return json.loads(json.dumps(full, default=str, ensure_ascii=False)), False
+    short = [_shorten(m, MESSAGE_LIMIT) for m in messages[:-1]] + [_shorten(messages[-1], LAST_MESSAGE_LIMIT)]
+    head = short[:1] if short[0]["role"] == "system" and len(short) > 1 else []
+    rest = short[len(head):]
+    size = lambda items: len(json.dumps(items, default=str, ensure_ascii=False))  # noqa: E731
+    kept: list[dict] = []
+    for message in reversed(rest):
+        if kept and size(head + [message] + kept) > limit - 200:
+            break
+        kept.insert(0, message)
+    left_out = len(rest) - len(kept)
+    note = [{"role": "system", "content": f"… {left_out} earlier message{'s' if left_out != 1 else ''} left out"}] if left_out else []
+    value = {"messages": head + note + kept}
+    if size(value) > limit:  # one message alone too large: fall back to a text cut
+        return trim_payload(value, limit)
+    return json.loads(json.dumps(value, default=str, ensure_ascii=False)), True
 
 
 def span_order(runs: Iterable[Any]) -> list[Any]:
@@ -194,10 +240,34 @@ def _token_details(run: Any) -> dict:
     }
 
 
+def _first_token_ms(run: Any) -> int | None:
+    """Milliseconds from the run's start to its first streamed token."""
+    first = getattr(run, "first_token_time", None)
+    if not isinstance(first, datetime):
+        return None
+    return latency_ms(to_naive_utc(run.start_time), to_naive_utc(first))
+
+
+def _span_cost(run: Any, details: dict) -> float | None:
+    """LangSmith's cost for the run, as LangSmith shows it. Only a model call
+    LangSmith has no price for is priced here, at Abyss's prices (utils/pricing.py)."""
+    cost = _cost(run.total_cost)
+    if cost is not None or run.run_type != "llm":
+        return cost
+    meta = (run.extra or {}).get("metadata") or {}
+    tokens = TokenCount(
+        input_tokens=run.prompt_tokens or 0, cache_read_tokens=details["cache_read_tokens"],
+        cache_write_tokens=details["cache_write_tokens"], output_tokens=run.completion_tokens or 0,
+        reasoning_tokens=details["reasoning_tokens"],
+    )
+    return tokens.cost_usd(abyss_provider(meta.get("ls_provider")), _model(run)) if tokens else None
+
+
 def build_spans(runs: list[Any]) -> list[dict]:
     rows = []
     for position, run in enumerate(span_order(runs)):
         start, end = to_naive_utc(run.start_time), to_naive_utc(run.end_time)
+        details = _token_details(run)
         inputs, in_cut = shape_payload(run.run_type, run.inputs)
         outputs, out_cut = shape_payload(run.run_type, run.outputs)
         meta = {k: v for k, v in ((run.extra or {}).get("metadata") or {}).items() if k in _META_KEYS}
@@ -216,11 +286,12 @@ def build_spans(runs: list[Any]) -> list[dict]:
             "start_time": start,
             "end_time": end,
             "latency_ms": latency_ms(start, end),
+            "first_token_ms": _first_token_ms(run),
             "prompt_tokens": run.prompt_tokens or 0,
             "completion_tokens": run.completion_tokens or 0,
             "total_tokens": run.total_tokens or 0,
-            **_token_details(run),
-            "total_cost": _cost(run.total_cost),
+            **details,
+            "total_cost": _span_cost(run, details),
             "model": (_model(run) or None) if run.run_type == "llm" else None,
             "inputs": inputs,
             "outputs": outputs,
@@ -278,6 +349,12 @@ def summarize(root: Any, spans: list[dict]) -> dict:
         "start_time": start,
         "end_time": end,
         "latency_ms": latency_ms(start, end),
+        # How long the user waited for the answer to start: LangSmith's own
+        # figure for the turn, else the first model call that streamed.
+        "first_token_ms": _first_token_ms(root) if _first_token_ms(root) is not None else next(
+            (latency_ms(start, s["start_time"]) + s["first_token_ms"]
+             for s in llm if s["first_token_ms"] is not None and s["start_time"] and start), None,
+        ),
         # LLM spans hold the token counts; chain spans repeat their children's.
         "prompt_tokens": sum(s["prompt_tokens"] for s in llm),
         "completion_tokens": sum(s["completion_tokens"] for s in llm),
@@ -357,12 +434,58 @@ async def sync_after_run(trace_ids: list[str], user_id: str) -> None:
                 logger.warning("Trace sync for %s failed: %s", trace_id, exc)
         if not pending:
             break
-    for trace_id in pending:  # store whatever exists; a refresh completes it
+    for trace_id in pending:  # store whatever exists; catch-up completes it
         try:
-            await sync_trace(trace_id, user_id)
+            if await sync_trace(trace_id, user_id) is None:
+                logger.info("Trace %s not in LangSmith yet; left to the catch-up", trace_id)
         except Exception as exc:
             logger.warning("Final trace sync for %s failed: %s", trace_id, exc)
     await purge_expired()
+
+
+async def catch_up(window: timedelta = CATCH_UP_WINDOW) -> int:
+    """Store every recent trace LangSmith has that is missing here or was
+    stored incomplete -- whoever it belongs to (its own metadata says), as
+    long as that user still exists. Returns how many were stored."""
+    if not ls.tracing_enabled():
+        return 0
+    roots = await asyncio.to_thread(ls.list_root_runs, datetime.now(UTC) - window)
+    if not roots:
+        return 0
+    ids = {str(r.trace_id) for r in roots}
+    async with async_session_maker() as session:
+        done = set((await session.execute(
+            select(Trace.id).where(Trace.id.in_(ids), Trace.complete == True)
+        )).scalars())
+        users = set((await session.execute(select(User.id))).scalars())
+    stored = 0
+    for root in roots:
+        trace_id = str(root.trace_id)
+        owner = ((root.extra or {}).get("metadata") or {}).get("user_id")
+        if trace_id in done or owner not in users or root.end_time is None:
+            continue
+        try:
+            if await sync_trace(trace_id, owner) is not None:
+                stored += 1
+        except Exception as exc:
+            logger.warning("Trace catch-up for %s failed: %s", trace_id, exc)
+    if stored:
+        logger.info("Trace catch-up stored %d trace(s)", stored)
+    return stored
+
+
+async def catch_up_forever() -> None:
+    """Background, for the server's lifetime: catch_up on start, then every
+    CATCH_UP_EVERY_S. Never raises."""
+    while True:
+        try:
+            await catch_up()
+            await purge_expired()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # LangSmith or the database briefly away
+            logger.warning("Trace catch-up failed: %s", exc)
+        await asyncio.sleep(CATCH_UP_EVERY_S)
 
 
 async def sync_recent(user_id: str) -> dict:

@@ -1,7 +1,7 @@
 import csv
 import io
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from sqlalchemy import Select, desc, func, select
@@ -10,9 +10,12 @@ from utils.pagination import newest_first, older_than, split_page
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from database.models import Agent, StreamRecord, Thread
+from database.models import Agent, StreamRecord, Thread, utcnow
 from services.thread_service import count_active_threads
-from schemas.usage import UsageRunItem, UsageRunListResponse, UsageSummaryResponse
+from schemas.usage import (
+    TokenTally, TokenUsageDay, TokenUsageModel, TokenUsageResponse,
+    UsageRunItem, UsageRunListResponse, UsageSummaryResponse,
+)
 from utils.datetime_utils import to_storage_naive as _to_storage_naive
 from utils.pricing import cache_savings_usd
 from utils.token_usage import PARTS, TokenCount, run_parts
@@ -52,6 +55,77 @@ def _parts(record: StreamRecord) -> dict[str, dict]:
     )
     cost = float(record.cost_usd) if record.cost_usd is not None else None
     return run_parts(record.usage_breakdown, totals, (record.llm_provider, record.llm_model), cost)
+
+
+def run_calls(record: StreamRecord) -> list[tuple[str | None, str | None, TokenCount, float | None, int]]:
+    """A run's usage per model: (provider, model, tokens, cost, calls). Each
+    part's calls are at their own model (a title or a specialist may use
+    another than the answer); a run from before the per-part breakdown is
+    all at its own model, at its saved cost."""
+    totals = TokenCount(
+        input_tokens=record.input_tokens or 0, cache_read_tokens=record.cache_read_tokens or 0,
+        cache_write_tokens=record.cache_write_tokens or 0, output_tokens=record.output_tokens or 0,
+        reasoning_tokens=record.reasoning_tokens or 0,
+    )
+    run_model = (record.llm_provider, record.llm_model)
+    if not record.usage_breakdown:
+        cost = float(record.cost_usd) if record.cost_usd is not None else None
+        return [(record.llm_provider, record.llm_model, totals, cost, 0)] if totals else []
+    merged: dict[tuple, list] = {}
+    for entry in record.usage_breakdown:
+        provider, model = (entry.get("provider"), entry.get("model")) if entry.get("model") else run_model
+        count = TokenCount(**{k: int(entry.get(k) or 0) for k in (
+            "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens")})
+        slot = merged.setdefault((provider, model), [TokenCount(), None, 0])
+        slot[0] = slot[0] + count
+        cost = count.cost_usd(provider, model)
+        if cost is not None:
+            slot[1] = (slot[1] or 0.0) + cost
+        slot[2] += int(entry.get("calls") or 0)
+    return [(p, m, c, round(cost, 6) if cost is not None else None, calls) for (p, m), (c, cost, calls) in merged.items()]
+
+
+def _tally(into: dict, count: TokenCount, cost: float | None, calls: int) -> None:
+    into["input_tokens"] += count.input_tokens
+    into["cache_read_tokens"] += count.cache_read_tokens
+    into["cache_write_tokens"] += count.cache_write_tokens
+    into["output_tokens"] += count.output_tokens
+    into["reasoning_tokens"] += count.reasoning_tokens
+    into["cost_usd"] += cost or 0.0
+    into["calls"] += calls
+
+
+def _blank() -> dict:
+    return dict.fromkeys(("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens",
+                          "reasoning_tokens", "cost_usd", "calls"), 0)
+
+
+def _finish(values: dict) -> dict:
+    out = dict(values)
+    out["uncached_input_tokens"] = max(0, out["input_tokens"] - out["cache_read_tokens"] - out["cache_write_tokens"])
+    out["total_tokens"] = out["input_tokens"] + out["output_tokens"]
+    out["cost_usd"] = round(out["cost_usd"], 6)
+    return out
+
+
+def token_usage(records: list[StreamRecord], model: str | None) -> tuple[int, dict, dict, dict]:
+    """(runs, totals, per day, per model) of these runs -- totals and days
+    for `model` alone when given; per model always for every model."""
+    totals, days, models = _blank(), {}, {}
+    runs = 0
+    for record in records:
+        counted = False
+        for provider, name, count, cost, calls in run_calls(record):
+            key = name or "unknown"
+            slot = models.setdefault(key, {**_blank(), "provider": provider, "model": key})
+            _tally(slot, count, cost, calls)
+            if model and key != model:
+                continue
+            counted = True
+            _tally(totals, count, cost, calls)
+            _tally(days.setdefault(record.created_at.date().isoformat(), _blank()), count, cost, calls)
+        runs += counted
+    return runs, totals, days, models
 
 
 class UsageService:
@@ -208,6 +282,30 @@ class UsageService:
             cache_write_tokens=sum(int(r[4]) for r in cache_rows),
             cache_saved_usd=round(saved, 6),
             spend_by_part={part: round(cost, 6) for part, cost in spend_by_part.items() if cost},
+        )
+
+    async def get_token_usage(
+        self, session: AsyncSession, user_id: str, days: Optional[int], model: Optional[str],
+    ) -> TokenUsageResponse:
+        """Every run's tokens (the same records the summary adds up), per day
+        and per model, over the last `days` days (None: all time)."""
+        query = (
+            select(StreamRecord)
+            .options(load_only(StreamRecord.created_at, *_USAGE_COLUMNS))
+            .join(Thread, Thread.id == StreamRecord.thread_id)
+            .where(Thread.user_id == user_id, StreamRecord.input_tokens.isnot(None))
+        )
+        if days:
+            query = query.where(StreamRecord.created_at >= utcnow() - timedelta(days=days))
+        records = list((await session.execute(query)).scalars())
+        runs, totals, by_day, by_model = token_usage(records, model)
+        return TokenUsageResponse(
+            days=days, model=model, runs=runs, totals=TokenTally(**_finish(totals)),
+            by_day=[TokenUsageDay(date=d, **_finish(v)) for d, v in sorted(by_day.items())],
+            by_model=sorted(
+                (TokenUsageModel(**_finish(v)) for v in by_model.values()),
+                key=lambda m: m.total_tokens, reverse=True,
+            ),
         )
 
     async def list_runs(
