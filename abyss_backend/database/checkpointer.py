@@ -28,6 +28,11 @@ async def init_checkpointer() -> None:
         conninfo=_build_conninfo(),
         max_size=CHECKPOINTER_POOL_SIZE,
         kwargs={"autocommit": True, "prepare_threshold": 0},
+        # Test each connection as it's handed out and replace a dead one: Neon
+        # closes idle connections when its compute suspends, and without this
+        # every chat run after a quiet spell failed with "terminating connection
+        # due to administrator command" (the SQLAlchemy pool has pool_pre_ping).
+        check=AsyncConnectionPool.check_connection,
         open=False,
     )
     await _pool.open(wait=True)
