@@ -611,6 +611,45 @@ function bridge(channel: string): string {
     size(); post("ready");
     try { new ResizeObserver(size).observe(document.documentElement); } catch (e) { setInterval(size, 500); }
   });
+  // A card asks for a thumbnail: the top of the page as laid out (ratio is
+  // height / width), drawn into a JPEG at most maxWidth wide by the runtime's
+  // capture.js, loaded only now. Posts the data URL, or null when it can't.
+  // A JPEG has no transparency, so what's under the page is painted: the
+  // page's own background; else that of what's at its top left (a component
+  // with its own background on a transparent page); else the frame's.
+  function opaque(color) {
+    var parts = String(color || "").split(",");
+    var clear = !color || color === "transparent" || (parts.length === 4 && parseFloat(parts[3]) === 0);
+    return clear ? "" : color;
+  }
+  function background() {
+    var color = opaque(getComputedStyle(document.documentElement).backgroundColor) ||
+      (document.body && opaque(getComputedStyle(document.body).backgroundColor));
+    for (var el = document.elementFromPoint(1, 1); !color && el && el !== document.body; el = el.parentElement) {
+      color = opaque(getComputedStyle(el).backgroundColor);
+    }
+    return color || (/dark/.test(getComputedStyle(document.documentElement).colorScheme) && matchMedia("(prefers-color-scheme: dark)").matches ? "#121212" : "#ffffff");
+  }
+  function capture(request) {
+    var w = window.innerWidth, h = Math.round(w * request.ratio), scale = Math.min(1, request.maxWidth / w);
+    var bg = background();
+    window.__abyssCapture.toJpeg(document.documentElement, {
+      width: w, height: h, canvasWidth: Math.round(w * scale), canvasHeight: Math.round(h * scale),
+      pixelRatio: 1, quality: 0.8, backgroundColor: bg, skipFonts: true, cacheBust: false
+    }).then(function (url) { post("capture", url); }, function () { post("capture", null); });
+  }
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (event.source !== parent || !data || data.channel !== CHANNEL || data.type !== "capture") return;
+    var request = data.data || {};
+    if (!(request.ratio > 0) || !(request.maxWidth > 0) || typeof request.src !== "string") return;
+    if (window.__abyssCapture) return capture(request);
+    var script = document.createElement("script");
+    script.src = request.src;
+    script.onload = function () { capture(request); };
+    script.onerror = function () { post("capture", null); };
+    (document.head || document.documentElement).appendChild(script);
+  });
 })();`;
 }
 

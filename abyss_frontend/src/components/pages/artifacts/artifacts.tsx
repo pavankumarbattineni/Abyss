@@ -119,6 +119,7 @@ export function ArtifactsPage() {
                   type={artifact.type}
                   version={artifact.current_version}
                   excerpt={artifact.excerpt}
+                  thumbnailVersion={artifact.thumbnail_version ?? null}
                   updatedAt={artifact.updated_at}
                   detail={`${artifact.agent_name} · ${ARTIFACT_TYPE_LABELS[artifact.type]}`}
                   layout="tile"

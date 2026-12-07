@@ -1,3 +1,5 @@
+import { isAxiosError } from "axios";
+
 import { api } from "@/lib/axios";
 import type { ArtifactContent, ArtifactDetail, ArtifactListQuery, ArtifactListResponse } from "@/types";
 
@@ -16,6 +18,25 @@ class ArtifactService {
   async getVersion(id: string, version: number): Promise<ArtifactContent> {
     const { data } = await api.get<ArtifactContent>(`/artifacts/${id}/versions/${version}`);
     return data;
+  }
+
+  /** The stored picture of a version (a page or component); null when there's none of it. */
+  async getThumbnail(id: string, version: number): Promise<Blob | null> {
+    try {
+      const { data } = await api.get<Blob>(`/artifacts/${id}/thumbnail`, { params: { version }, responseType: "blob" });
+      return data;
+    } catch (error) {
+      if (isAxiosError(error) && error.response?.status === 404) return null;
+      throw error;
+    }
+  }
+
+  /** Stores the picture of the current version, made from its live preview. */
+  async saveThumbnail(id: string, version: number, image: Blob): Promise<void> {
+    await api.put(`/artifacts/${id}/thumbnail`, image, {
+      params: { version },
+      headers: { "Content-Type": image.type || "image/jpeg" },
+    });
   }
 
   async renameArtifact(id: string, title: string): Promise<ArtifactDetail> {

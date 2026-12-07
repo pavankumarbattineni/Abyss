@@ -416,3 +416,5 @@ ARTIFACT_TYPES = ("html", "react", "markdown")
 ARTIFACT_TITLE_MAX_LENGTH = 200
 ARTIFACT_MAX_CHARS = 400_000
 ARTIFACT_MAX_VERSIONS = 50
+# A stored thumbnail (a small JPEG/PNG/WebP made in the browser): about 20-60 KB in practice.
+ARTIFACT_THUMBNAIL_MAX_BYTES = 200_000

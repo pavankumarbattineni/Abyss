@@ -41,7 +41,22 @@ interface CodePreviewProps {
    *   not interactive, no messages.
    */
   variant?: "block" | "fill" | "thumbnail";
+  /**
+   * Thumbnail only: once the page has loaded without errors, it is drawn into
+   * a small JPEG (THUMBNAIL_CAPTURE) and handed over as a data URL, once per run.
+   */
+  onCapture?: (dataUrl: string) => void;
 }
+
+/**
+ * A captured thumbnail: the top of the page at the cards' proportions (height
+ * / width, a little taller than their frames, which crop it from the top),
+ * at most this wide; and how long after loading, so entrance animations end.
+ */
+export const THUMBNAIL_CAPTURE = { ratio: 0.65, maxWidth: 640, delayMs: 1_500 } as const;
+/** A capture's data URL beyond this is refused (the server takes 200 KB of image). */
+const MAX_CAPTURE_CHARS = 270_000;
+const JPEG_DATA_URL = "data:image/jpeg;base64,";
 
 interface FrameState {
   key: string;
@@ -91,7 +106,7 @@ const freshFrame = (key: string): FrameState => ({
  * (see lib/code-preview.ts for the isolation rules). Preview shows only the
  * running page, Code only its source -- the same pattern as InteractiveBlock.
  */
-export function CodePreview({ kind, language, code, variant = "block" }: CodePreviewProps) {
+export function CodePreview({ kind, language, code, variant = "block", onCapture }: CodePreviewProps) {
   const embedded = variant !== "block";
   const thumbnail = variant === "thumbnail";
   const [mode, setMode] = useState<"preview" | "code">("preview");
@@ -229,6 +244,38 @@ export function CodePreview({ kind, language, code, variant = "block" }: CodePre
       window.clearTimeout(timer);
     };
   }, [doc, channel]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A thumbnail's picture: asked for once the page is loaded and settled with
+  // nothing wrong (an error or blocked file cancels it), taken once per run.
+  const onCaptureRef = useRef(onCapture);
+  useEffect(() => {
+    onCaptureRef.current = onCapture;
+  });
+  const capturable =
+    thumbnail && !!onCapture && !!runtimeBase && frame.ready && !frame.errors.length && !frame.blocked.length && !navigatedAway;
+  useEffect(() => {
+    if (!capturable) return;
+    let taken = false;
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== frameRef.current?.contentWindow) return;
+      const data = event.data as { channel?: unknown; type?: unknown; data?: unknown } | null;
+      if (taken || !data || data.channel !== channel || data.type !== "capture") return;
+      taken = true;
+      // The page's own code shares the frame and could post this too: only a JPEG of a sane size is taken.
+      const url = data.data;
+      if (typeof url === "string" && url.startsWith(JPEG_DATA_URL) && url.length <= MAX_CAPTURE_CHARS) onCaptureRef.current?.(url);
+    };
+    window.addEventListener("message", onMessage);
+    const { ratio, maxWidth, delayMs } = THUMBNAIL_CAPTURE;
+    const timer = window.setTimeout(() => {
+      const request = { ratio, maxWidth, src: `${runtimeBase}/lib/capture.js` };
+      frameRef.current?.contentWindow?.postMessage({ channel, type: "capture", data: request }, "*");
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+    };
+  }, [capturable, channel, runtimeBase]);
 
   const building = kind === "react" && !reactResult;
   // Blocked files usually explain a page that looks unstyled or does nothing:

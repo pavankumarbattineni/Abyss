@@ -326,3 +326,51 @@ async def test_one_answer_makes_one_version():
     later = Session(None)
     row = await ArtifactService()._add_version(later, artifact, "<p>v2</p>", "Blue", "run2")
     assert later.added == [row] and row.version == 2 and artifact.current_version == 2
+
+
+def test_thumbnails_are_recognised_by_their_bytes_not_their_claimed_type():
+    from services.artifact_service import image_type
+
+    assert image_type(b"\xff\xd8\xff\xe0rest") == "image/jpeg"
+    assert image_type(b"\x89PNG\r\n\x1a\nrest") == "image/png"
+    assert image_type(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == "image/webp"
+    for not_an_image in (b"", b"<svg onload=alert(1)>", b"<html>", b"RIFF\x00\x00\x00\x00WAVE", b"GIF89a"):
+        assert image_type(not_an_image) is None
+
+
+async def test_a_thumbnail_is_stored_only_for_the_current_version_of_a_page(monkeypatch):
+    from database.models import Artifact
+    from services.artifact_service import ArtifactService
+    from utils.errors import ConflictError
+
+    service = ArtifactService()
+    jpeg = b"\xff\xd8\xff" + b"x" * 100
+    page = Artifact(id="a1", type="html", current_version=3)
+
+    async def get(session, user_id, artifact_id):
+        return page
+    monkeypatch.setattr(service, "get", get)
+
+    await service.save_thumbnail(None, "u1", "a1", 3, jpeg)
+    assert (page.thumbnail, page.thumbnail_version) == (jpeg, 3)
+    # An older version's picture would show as the current one.
+    with pytest.raises(ConflictError, match="isn't the current version"):
+        await service.save_thumbnail(None, "u1", "a1", 2, jpeg)
+    with pytest.raises(ArtifactError, match="JPEG, PNG or WebP"):
+        await service.save_thumbnail(None, "u1", "a1", 3, b"<svg/>")
+    with pytest.raises(ArtifactError, match="at most"):
+        await service.save_thumbnail(None, "u1", "a1", 3, b"\xff\xd8\xff" + b"x" * 200_000)
+    # Documents show their opening lines instead.
+    page.type = "markdown"
+    with pytest.raises(ArtifactError, match="Only pages and components"):
+        await service.save_thumbnail(None, "u1", "a1", 3, jpeg)
+    assert page.thumbnail_version == 3  # nothing rejected was stored
+
+    # Reading: only the picture of the version asked for.
+    page.type = "html"
+
+    class Session:
+        async def execute(self, statement):
+            return SimpleNamespace(scalar_one_or_none=lambda: jpeg)
+    assert await service.thumbnail(Session(), "u1", "a1", 3) == jpeg
+    assert await service.thumbnail(Session(), "u1", "a1", 4) is None

@@ -12,6 +12,8 @@ export interface ArtifactSummary {
   current_version: number;
   size: number;
   excerpt: string | null;
+  /** The version the stored thumbnail shows (a page or component), if any. */
+  thumbnail_version?: number | null;
   created_at: string;
   updated_at: string;
 }

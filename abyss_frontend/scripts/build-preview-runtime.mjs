@@ -14,6 +14,8 @@
  * - For React previews (`require` in the compiled component): the globals
  *   above plus framer-motion and lucide-react, bundled against the preview's
  *   own React 18 (window.React).
+ * - capture.js: html-to-image, loaded by the preview itself only when a card
+ *   asks it for a thumbnail (window.__abyssCapture).
  *
  * Versions are the exact devDependencies in package.json.
  */
@@ -197,6 +199,8 @@ await Promise.all([
   ),
   iife("react/framer-motion.js", `export * from "framer-motion";`, { globalName: "__previewMotion", plugins: [reactGlobals] }),
   iife("react/lucide-react.js", `export * from "lucide-react";`, { globalName: "__previewLucideReact", plugins: [reactGlobals] }),
+  // Thumbnails: the page draws itself into a small JPEG (see the bridge in src/lib/code-preview.ts).
+  iife("capture.js", `export { toJpeg } from "html-to-image";`, { globalName: "__abyssCapture" }),
 ]);
 
 // Classic builds published by the packages themselves.

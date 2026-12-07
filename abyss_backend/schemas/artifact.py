@@ -19,6 +19,8 @@ class ArtifactSummary(BaseModel):
     current_version: int
     size: int
     excerpt: Optional[str] = None
+    # The version the stored thumbnail shows (GET /artifacts/{id}/thumbnail), if any.
+    thumbnail_version: Optional[int] = None
     created_at: datetime
     updated_at: datetime
 

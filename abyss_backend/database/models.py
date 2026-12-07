@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from typing import Optional
 from uuid import uuid4
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database.session import Base
 from constants import (
@@ -448,6 +448,12 @@ class Artifact(BasicModel):
     title: Mapped[str] = mapped_column(String(ARTIFACT_TITLE_MAX_LENGTH), nullable=False)
     type: Mapped[str] = mapped_column(String(20), nullable=False)  # constants.ARTIFACT_TYPES
     current_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # A small picture of a page or component (JPEG, PNG or WebP), made in the
+    # browser from its live preview, and the version it shows: lists show it
+    # instead of running a preview per card while it matches current_version.
+    # Deferred: loaded only when asked for, never with a list.
+    thumbnail: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    thumbnail_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     __table_args__ = (
         Index("ix_artifacts_user_updated", "user_id", "updated_at"),

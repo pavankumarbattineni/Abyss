@@ -19,9 +19,15 @@ from typing import Optional
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from constants import ARTIFACT_MAX_CHARS, ARTIFACT_MAX_VERSIONS, ARTIFACT_TITLE_MAX_LENGTH, ARTIFACT_TYPES
+from constants import (
+    ARTIFACT_MAX_CHARS,
+    ARTIFACT_MAX_VERSIONS,
+    ARTIFACT_THUMBNAIL_MAX_BYTES,
+    ARTIFACT_TITLE_MAX_LENGTH,
+    ARTIFACT_TYPES,
+)
 from database.models import Agent, Artifact, ArtifactVersion, Thread, utcnow
-from utils.errors import NotFoundError
+from utils.errors import ConflictError, NotFoundError
 
 # Characters of a document artifact shown on its card (lists never send content).
 EXCERPT_CHARS = 200
@@ -294,6 +300,22 @@ def outline(type: str, content: str) -> list[tuple[int, str]]:
     return [(n, label[:_OUTLINE_ENTRY_CHARS]) for n, label, _ in entries[:_OUTLINE_MAX_ENTRIES]]
 
 
+# The types with a live preview, so a thumbnail; a document's card shows its opening lines.
+THUMBNAIL_TYPES = ("html", "react")
+
+_IMAGE_SIGNATURES = ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"))
+
+
+def image_type(data: bytes) -> str | None:
+    """An image's type by its first bytes, never by what the client says: JPEG, PNG or WebP."""
+    for signature, mime in _IMAGE_SIGNATURES:
+        if data.startswith(signature):
+            return mime
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
 def _check_size(content: str) -> None:
     if len(content) > ARTIFACT_MAX_CHARS:
         raise ArtifactError(
@@ -498,6 +520,34 @@ class ArtifactService:
         )).all()
         items = [(a, name, size, excerpt if a.type == "markdown" else None) for a, name, size, excerpt in rows[:limit]]
         return items, len(rows) > limit
+
+    # --- thumbnails ---------------------------------------------------------
+
+    async def save_thumbnail(
+        self, session: AsyncSession, user_id: str, artifact_id: str, version: int, image: bytes,
+    ) -> Artifact:
+        """Stores the picture of `version` of a page or component. Only of the
+        current version: a picture of an older one would be shown as the current."""
+        artifact = await self.get(session, user_id, artifact_id)
+        if artifact.type not in THUMBNAIL_TYPES:
+            raise ArtifactError("Only pages and components have thumbnails.")
+        if version != artifact.current_version:
+            raise ConflictError(f"Version {version} isn't the current version ({artifact.current_version}).")
+        if len(image) > ARTIFACT_THUMBNAIL_MAX_BYTES:
+            raise ArtifactError(f"A thumbnail can be at most {ARTIFACT_THUMBNAIL_MAX_BYTES:,} bytes.")
+        if image_type(image) is None:
+            raise ArtifactError("A thumbnail must be a JPEG, PNG or WebP image.")
+        artifact.thumbnail, artifact.thumbnail_version = image, version
+        return artifact
+
+    async def thumbnail(self, session: AsyncSession, user_id: str, artifact_id: str, version: int) -> bytes | None:
+        """The stored picture of `version`, or None when there's none of it."""
+        artifact = await self.get(session, user_id, artifact_id)
+        if artifact.thumbnail_version != version:
+            return None
+        return (await session.execute(
+            select(Artifact.thumbnail).where(Artifact.id == artifact.id)
+        )).scalar_one_or_none()
 
     # --- managing (the Artifacts screen) -----------------------------------
 
