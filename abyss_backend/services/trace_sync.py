@@ -155,21 +155,16 @@ def trim_payload(value: Any, limit: int = PAYLOAD_LIMIT) -> tuple[Any, bool]:
     return {"_truncated": text[:limit]}, True
 
 
-def _message_id(message: Any) -> Any:
+def _message_id(message: Any) -> str | None:
+    """A message's own id (a serialised `lc` message keeps it in kwargs)."""
     if not isinstance(message, dict):
         return None
-    kwargs = message.get("kwargs")
-    return message.get("id") if "id" in message and not isinstance(message.get("id"), list) else (
-        kwargs.get("id") if isinstance(kwargs, dict) else None)
+    data = message.get("kwargs") if message.get("lc") and isinstance(message.get("kwargs"), dict) else message
+    return data.get("id") if isinstance(data.get("id"), str) else None
 
 
 def _is_human(message: Any) -> bool:
-    if not isinstance(message, dict):
-        return False
-    lc_id = message.get("id")
-    if isinstance(lc_id, list) and lc_id:
-        return lc_id[-1] == "HumanMessage"
-    return message.get("type") == "human" or message.get("role") == "user"
+    return (normalize_message(message) or {}).get("role") == "user"
 
 
 def turn_output(inputs: Any, outputs: Any) -> Any:
@@ -362,6 +357,7 @@ def summarize(root: Any, spans: list[dict]) -> dict:
     meta = (root.extra or {}).get("metadata") or {}
     kind = meta.get("abyss_kind") or KIND_AGENT_TURN
     start, end = to_naive_utc(root.start_time), to_naive_utc(root.end_time)
+    first_token = _first_token_ms(root)
     llm = [s for s in spans if s["run_type"] == "llm"]
     costs = [s["total_cost"] for s in llm if s["total_cost"] is not None]
     root_in, root_out = _messages_in(root.inputs), _messages_in(root.outputs)
@@ -387,7 +383,7 @@ def summarize(root: Any, spans: list[dict]) -> dict:
         "latency_ms": latency_ms(start, end),
         # How long the user waited for the answer to start: LangSmith's own
         # figure for the turn, else the first model call that streamed.
-        "first_token_ms": _first_token_ms(root) if _first_token_ms(root) is not None else next(
+        "first_token_ms": first_token if first_token is not None else next(
             (latency_ms(start, s["start_time"]) + s["first_token_ms"]
              for s in llm if s["first_token_ms"] is not None and s["start_time"] and start), None,
         ),
@@ -476,7 +472,33 @@ async def sync_after_run(trace_ids: list[str], user_id: str) -> None:
                 logger.info("Trace %s not in LangSmith yet; left to the catch-up", trace_id)
         except Exception as exc:
             logger.warning("Final trace sync for %s failed: %s", trace_id, exc)
-    await purge_expired()
+
+
+def _root_owner(root: Any) -> str | None:
+    return ((root.extra or {}).get("metadata") or {}).get("user_id")
+
+
+def to_store(roots: list[Any], done: set[str], users: set[str]) -> list[tuple[str, str]]:
+    """(trace id, owner) of the finished roots that aren't stored complete
+    yet and belong to a user who still exists."""
+    picked: list[tuple[str, str]] = []
+    for root in roots:
+        trace_id, owner = str(root.trace_id), _root_owner(root)
+        if trace_id not in done and owner in users and root.end_time is not None:
+            picked.append((trace_id, owner))
+    return list(dict.fromkeys(picked))
+
+
+async def _store_each(picked: list[tuple[str, str]], what: str) -> int:
+    """sync_trace each; one failure doesn't stop the rest. Returns how many were stored."""
+    stored = 0
+    for trace_id, owner in picked:
+        try:
+            if await sync_trace(trace_id, owner) is not None:
+                stored += 1
+        except Exception as exc:
+            logger.warning("Trace %s for %s failed: %s", what, trace_id, exc)
+    return stored
 
 
 async def catch_up(window: timedelta = CATCH_UP_WINDOW) -> int:
@@ -489,22 +511,14 @@ async def catch_up(window: timedelta = CATCH_UP_WINDOW) -> int:
     if not roots:
         return 0
     ids = {str(r.trace_id) for r in roots}
+    owners = {o for o in (_root_owner(r) for r in roots) if o}
     async with async_session_maker() as session:
         done = set((await session.execute(
             select(Trace.id).where(Trace.id.in_(ids), Trace.complete == True)
         )).scalars())
-        users = set((await session.execute(select(User.id))).scalars())
-    stored = 0
-    for root in roots:
-        trace_id = str(root.trace_id)
-        owner = ((root.extra or {}).get("metadata") or {}).get("user_id")
-        if trace_id in done or owner not in users or root.end_time is None:
-            continue
-        try:
-            if await sync_trace(trace_id, owner) is not None:
-                stored += 1
-        except Exception as exc:
-            logger.warning("Trace catch-up for %s failed: %s", trace_id, exc)
+        users = set((await session.execute(select(User.id).where(User.id.in_(owners))))
+                    .scalars()) if owners else set()
+    stored = await _store_each(to_store(roots, done, users), "catch-up")
     if stored:
         logger.info("Trace catch-up stored %d trace(s)", stored)
     return stored
@@ -535,15 +549,9 @@ async def sync_recent(user_id: str) -> dict:
         done = set((await session.execute(
             select(Trace.id).where(Trace.user_id == user_id, Trace.complete == True)
         )).scalars())
-    synced = 0
-    for root in roots:
-        if str(root.trace_id) in done:
-            continue
-        try:
-            if await sync_trace(str(root.trace_id), user_id) is not None:
-                synced += 1
-        except Exception as exc:
-            logger.warning("Trace refresh for %s failed: %s", root.trace_id, exc)
+    # Unfinished runs too: they show as in progress until the catch-up completes them.
+    picked = [(t, user_id) for t in dict.fromkeys(str(r.trace_id) for r in roots) if t not in done]
+    synced = await _store_each(picked, "refresh")
     await purge_expired()
     return {"enabled": True, "synced": synced}
 

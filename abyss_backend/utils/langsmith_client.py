@@ -34,41 +34,35 @@ def _client() -> Client:
     return Client(api_key=_cfg["api_key"], api_url=_cfg.get("endpoint") or None)
 
 
-def fetch_trace_runs(trace_id: str) -> list[Run]:
-    """Every run of one trace, in Abyss's project."""
+# A root run as the sync needs it to pick traces (not their inputs/outputs: ~8x less data).
+_ROOT_FIELDS = ["id", "trace_id", "name", "run_type", "start_time", "end_time", "extra"]
+
+
+def _list_runs(**query) -> list[Run]:
+    """Runs in Abyss's project. None yet when the project doesn't exist:
+    LangSmith creates it on the first traced run."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         try:
-            return list(_client().list_runs(project_name=project_name(), trace_id=trace_id))
+            return list(_client().list_runs(project_name=project_name(), **query))
         except LangSmithNotFoundError:
-            # The project doesn't exist (yet): LangSmith creates it on the
-            # first traced run, so until then there's simply nothing to read.
             return []
+
+
+def fetch_trace_runs(trace_id: str) -> list[Run]:
+    """Every run of one trace, in full."""
+    return _list_runs(trace_id=trace_id)
 
 
 def list_user_root_runs(user_id: str, since: datetime, limit: int = 100) -> list[Run]:
     """Root runs tagged with this user's id (metadata.user_id), newest first."""
     # user_id is a UUID from our own database; quotes can't appear in it.
     query = f'and(eq(metadata_key, "user_id"), eq(metadata_value, "{user_id}"))'
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        try:
-            return list(
-                _client().list_runs(
-                    project_name=project_name(), is_root=True, start_time=since, filter=query, limit=limit
-                )
-            )
-        except LangSmithNotFoundError:
-            return []  # no project yet -- see fetch_trace_runs
+    return _list_runs(is_root=True, start_time=since, filter=query, limit=limit, select=_ROOT_FIELDS)
 
 
 def list_root_runs(since: datetime) -> list[Run]:
     """Every root run (trace) since `since`, whoever's it is: for the
     background catch-up, which stores each for its own user. No limit: the
     client pages through them (LangSmith allows at most 100 per request)."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        try:
-            return list(_client().list_runs(project_name=project_name(), is_root=True, start_time=since))
-        except LangSmithNotFoundError:
-            return []  # no project yet -- see fetch_trace_runs
+    return _list_runs(is_root=True, start_time=since, select=_ROOT_FIELDS)

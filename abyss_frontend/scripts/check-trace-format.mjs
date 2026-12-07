@@ -10,7 +10,12 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const bundled = await build({
-  entryPoints: [join(root, "src/lib/trace-format.ts")],
+  // Both modules: number formats (trace-format) and message handling (trace-messages).
+  stdin: {
+    contents: 'export * from "./src/lib/trace-format.ts"; export * from "./src/lib/trace-messages.ts";',
+    resolveDir: root,
+    loader: "ts",
+  },
   bundle: true,
   format: "esm",
   write: false,
@@ -27,7 +32,7 @@ const bundled = await build({
     },
   }],
 });
-const { formatCost, formatTokens, formatTokensExact, previewLine, topModels, turnOutput } = await import(
+const { formatCost, formatTokens, formatTokensExact, previewLine, topModels, turnOutput, toMessages } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 );
 
@@ -80,4 +85,17 @@ assert.deepEqual(turnOutput({ messages: [q2] }, { messages: [q1, a1, q2, a2] }),
 assert.deepEqual(turnOutput({ messages: [{ content: "x" }] }, { messages: [q1, a1, q2, a2] }).value, { messages: [q2, a2] });
 assert.deepEqual(turnOutput({ messages: [q1] }, { messages: [q1, a1] }), { value: { messages: [q1, a1] }, leftOut: 0 });
 assert.deepEqual(turnOutput({ a: 1 }, "text"), { value: "text", leftOut: 0 });
+// Messages in every shape runs carry them: plain, serialised, normalised.
+const serialised = { lc: 1, type: "constructor", id: ["langchain", "schema", "messages", "AIMessage"], kwargs: { content: [{ type: "text", text: "Hi" }], tool_calls: [{ name: "search", args: { q: "x" } }] } };
+assert.deepEqual(toMessages([[{ lc: 1, id: ["x", "SystemMessage"], kwargs: { content: "be brief" } }, serialised]]), [
+  { role: "system", content: "be brief", name: undefined, tool_calls: undefined },
+  { role: "assistant", content: "Hi", name: undefined, tool_calls: [{ name: "search", args: { q: "x" } }] },
+]);
+assert.equal(toMessages({ messages: [{ role: "user", content: "q" }] })[0].role, "user");
+assert.equal(toMessages({ messages: [{ type: "human", content: "q" }], other: 1 }), null); // other fields: shown as fields
+assert.equal(toMessages([{ foo: 1 }]), null);
+assert.equal(toMessages({ input: "x" }), null);
+// A serialised turn: scoped by the question's id.
+const lcq = (id, text) => ({ lc: 1, id: ["x", "HumanMessage"], kwargs: { id, content: text } });
+assert.equal(turnOutput({ messages: [lcq("b", "two")] }, { messages: [lcq("a", "one"), serialised, lcq("b", "two"), serialised] }).leftOut, 2);
 console.log("trace-format: all cases pass");

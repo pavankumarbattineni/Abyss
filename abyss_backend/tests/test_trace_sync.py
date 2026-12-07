@@ -236,3 +236,41 @@ def test_turn_output_falls_back_to_last_human_and_leaves_others():
     assert ts.turn_output({"messages": [msgs[0]]}, {"messages": msgs[:2]}) == {"messages": msgs[:2]}
     assert ts.turn_output({"x": 1}, {"y": 2}) == {"y": 2}
     assert ts.turn_output(None, "text") == "text"
+
+
+def test_turn_output_with_serialised_messages():
+    q1, a1 = lc("HumanMessage", "first", id="q1"), lc("AIMessage", "one", id="a1")
+    q2, a2 = lc("HumanMessage", "second", id="q2"), lc("AIMessage", "two", id="a2")
+    assert ts.turn_output({"messages": [q2]}, {"messages": [q1, a1, q2, a2]}) == {"messages": [q2, a2]}
+    # No ids: from the last human message.
+    q1.pop("kwargs").pop("id", None)
+    assert ts.turn_output({"messages": [{"content": "?"}]}, {"messages": [lc("HumanMessage", "a"), a1, lc("HumanMessage", "b"), a2]})["messages"][0]["kwargs"]["content"] == "b"
+
+
+def test_catch_up_stores_only_missing_finished_traces_of_existing_users():
+    def root(trace_id, user, end=1.0):
+        return run("abyss.agent_turn", "chain", "x", trace_id=trace_id, end=end, extra={"metadata": {"user_id": user}})
+
+    roots = [root("t1", "u1"), root("t2", "u1"), root("t3", "gone"), root("t4", "u2", end=None),
+             root("t5", None), root("t1", "u1")]
+    assert ts.to_store(roots, done={"t2"}, users={"u1", "u2"}) == [("t1", "u1")]
+
+
+def test_root_listings_fetch_only_the_fields_they_need(monkeypatch):
+    from datetime import UTC, datetime
+
+    from utils import langsmith_client as ls
+
+    seen = []
+
+    class Recorder:
+        def list_runs(self, **query):
+            seen.append(query)
+            return []
+
+    monkeypatch.setattr(ls, "_client", lambda: Recorder())
+    ls.list_root_runs(datetime.now(UTC))
+    ls.list_user_root_runs("u", datetime.now(UTC))
+    ls.fetch_trace_runs("t")
+    assert all("inputs" not in q["select"] and "trace_id" in q["select"] for q in seen[:2])
+    assert "select" not in seen[2]  # a trace itself: in full

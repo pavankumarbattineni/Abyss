@@ -16,6 +16,8 @@ export const TraceThreadPage = ({ threadId }: { threadId: string }) => {
   const { data: thread, isLoading, isError } = useQuery<TraceThreadDetail>({
     queryKey: ["traces", "thread", threadId],
     queryFn: () => traceService.thread(threadId),
+    // While a turn is still arriving from LangSmith, its figures in the list keep up too.
+    refetchInterval: (query) => (query.state.data?.items.some((t) => !t.complete) ? 5000 : false),
   });
 
   if (isLoading) return <PageSkeleton />;
