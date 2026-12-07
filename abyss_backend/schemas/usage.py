@@ -110,6 +110,28 @@ class TokenUsageModel(TokenTally):
     model: str
 
 
+class TokenPrices(BaseModel):
+    """USD per 1M tokens, as Abyss prices them (utils/model_prices.json; a
+    cache write is 1.25x input)."""
+    input: Optional[float] = None
+    cache_read: Optional[float] = None
+    cache_write: Optional[float] = None
+    output: Optional[float] = None
+
+
+class TokenUsageProviderModel(TokenTally):
+    model: str
+    prices: Optional[TokenPrices] = None  # None: a model the price table doesn't list
+
+
+class TokenUsageProvider(TokenTally):
+    """One provider's usage on one key: source "byok" is the user's own key
+    (what that provider's dashboard shows), "default" Abyss's platform key."""
+    provider: str
+    source: str
+    models: list[TokenUsageProviderModel]
+
+
 class TokenUsageResponse(BaseModel):
     """Token usage over a period (days=None: all time), optionally for one model."""
     days: Optional[int] = None
@@ -120,3 +142,5 @@ class TokenUsageResponse(BaseModel):
     # Every model used in the period (unfiltered), most tokens first: the
     # filter's choices, and the per-model chart.
     by_model: list[TokenUsageModel]
+    # Per provider and key, for `model` alone when given: adds up to totals.
+    by_provider: list[TokenUsageProvider] = []

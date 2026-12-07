@@ -13,12 +13,14 @@ from sqlalchemy.orm import load_only
 from database.models import Agent, StreamRecord, Thread, utcnow
 from services.thread_service import count_active_threads
 from schemas.usage import (
-    TokenTally, TokenUsageDay, TokenUsageModel, TokenUsageResponse,
+    TokenPrices, TokenTally, TokenUsageDay, TokenUsageModel, TokenUsageProvider,
+    TokenUsageProviderModel, TokenUsageResponse,
     UsageRunItem, UsageRunListResponse, UsageSummaryResponse,
 )
 from utils.datetime_utils import to_storage_naive as _to_storage_naive
-from utils.pricing import cache_savings_usd
-from utils.token_usage import PARTS, TokenCount, run_parts
+from constants import LLM_SOURCE_DEFAULT
+from utils.pricing import cache_savings_usd, unit_prices
+from utils.token_usage import PARTS, TokenCount, abyss_provider, run_parts
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +44,7 @@ _CSV_COLUMNS = (
 _USAGE_COLUMNS = (
     StreamRecord.input_tokens, StreamRecord.cache_read_tokens, StreamRecord.cache_write_tokens,
     StreamRecord.output_tokens, StreamRecord.reasoning_tokens, StreamRecord.usage_breakdown,
-    StreamRecord.cost_usd, StreamRecord.llm_provider, StreamRecord.llm_model,
+    StreamRecord.cost_usd, StreamRecord.llm_provider, StreamRecord.llm_model, StreamRecord.llm_source,
 )
 
 
@@ -126,6 +128,35 @@ def token_usage(records: list[StreamRecord], model: str | None) -> tuple[int, di
             _tally(days.setdefault(record.created_at.date().isoformat(), _blank()), count, cost, calls)
         runs += counted
     return runs, totals, days, models
+
+
+def provider_usage(records: list[StreamRecord], model: str | None) -> dict[tuple[str, str], dict]:
+    """Usage per (provider, key source), each with its models -- for `model`
+    alone when given, so the providers add up to token_usage's totals. A
+    run's source covers all its calls: on the user's own key every model
+    Abyss calls for it (answer, specialists, title) uses that key."""
+    providers: dict[tuple[str, str], dict] = {}
+    for record in records:
+        source = getattr(record, "llm_source", None) or LLM_SOURCE_DEFAULT
+        for provider, name, count, cost, calls in run_calls(record):
+            key = name or "unknown"
+            if model and key != model:
+                continue
+            vendor = abyss_provider(provider) or "unknown"
+            slot = providers.setdefault((vendor, source), {**_blank(), "provider": vendor, "source": source, "models": {}})
+            _tally(slot, count, cost, calls)
+            _tally(slot["models"].setdefault(key, {**_blank(), "model": key, "provider": vendor}), count, cost, calls)
+    return providers
+
+
+def _provider_row(values: dict) -> TokenUsageProvider:
+    models = []
+    for item in values["models"].values():
+        prices = unit_prices(item["provider"], item["model"])
+        row = {k: v for k, v in _finish(item).items() if k != "provider"}
+        models.append(TokenUsageProviderModel(**row, prices=TokenPrices(**prices) if prices else None))
+    models.sort(key=lambda m: m.total_tokens, reverse=True)
+    return TokenUsageProvider(**{**_finish({k: v for k, v in values.items() if k != "models"}), "models": models})
 
 
 class UsageService:
@@ -305,6 +336,10 @@ class UsageService:
             by_model=sorted(
                 (TokenUsageModel(**_finish(v)) for v in by_model.values()),
                 key=lambda m: m.total_tokens, reverse=True,
+            ),
+            by_provider=sorted(
+                (_provider_row(v) for v in provider_usage(records, model).values()),
+                key=lambda p: (p.source != "byok", -p.total_tokens),
             ),
         )
 

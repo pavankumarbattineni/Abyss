@@ -2,14 +2,14 @@
 from datetime import datetime
 from types import SimpleNamespace
 
-from services.usage_service import _finish, run_calls, token_usage
-from utils.pricing import compute_cost_usd
+from services.usage_service import _finish, _provider_row, provider_usage, run_calls, token_usage
+from utils.pricing import compute_cost_usd, unit_prices
 
 
-def record(day, *, breakdown=None, model="gpt-6-luna", provider="openai", cost=None, **tokens):
+def record(day, *, breakdown=None, model="gpt-6-luna", provider="openai", cost=None, source="default", **tokens):
     base = dict(input_tokens=0, cache_read_tokens=0, cache_write_tokens=0, output_tokens=0, reasoning_tokens=0)
     return SimpleNamespace(created_at=datetime(2026, 12, day, 6), usage_breakdown=breakdown,
-                           llm_provider=provider, llm_model=model, cost_usd=cost, **{**base, **tokens})
+                           llm_provider=provider, llm_model=model, cost_usd=cost, llm_source=source, **{**base, **tokens})
 
 
 def entry(part, model, provider="openai", calls=1, **tokens):
@@ -55,3 +55,31 @@ def test_a_run_without_a_breakdown_keeps_its_saved_cost():
 def test_breakdown_costs_use_the_price_table():
     calls = {model: cost for _, model, _, cost, _ in run_calls(TURN)}
     assert calls["gpt-6-luna"] == compute_cost_usd("openai", "gpt-6-luna", 900, 600, 180, 100)
+
+
+BYOK = record(6, input_tokens=300, output_tokens=30, source="byok", model="gemini-3-flash", provider="google_genai",
+              breakdown=[entry("main", "gemini-3-flash", provider="google_genai", input_tokens=300, output_tokens=30)])
+
+
+def test_providers_split_by_key_and_add_up_to_the_totals():
+    providers = provider_usage([TURN, OLD, BYOK], None)
+    assert set(providers) == {("openai", "default"), ("anthropic", "default"), ("google", "byok")}
+    _, totals, _, _ = token_usage([TURN, OLD, BYOK], None)
+    for field in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens", "calls"):
+        assert sum(p[field] for p in providers.values()) == totals[field]
+    assert round(sum(p["cost_usd"] for p in providers.values()), 6) == round(totals["cost_usd"], 6)
+
+
+def test_provider_models_carry_the_unit_prices_used():
+    row = _provider_row(provider_usage([TURN], None)[("openai", "default")])
+    assert [m.model for m in row.models] == ["gpt-6-luna", "gpt-6-luna-mini"]
+    luna = row.models[0]
+    assert luna.uncached_input_tokens == 200 and luna.cache_read_tokens == 600 and luna.cache_write_tokens == 100
+    prices = unit_prices("openai", "gpt-6-luna")
+    if prices:
+        assert luna.prices.input == prices["input"] and luna.prices.cache_write == round(prices["input"] * 1.25, 6)
+
+
+def test_provider_split_follows_the_model_filter():
+    providers = provider_usage([TURN, OLD, BYOK], "claude-haiku-5-5")
+    assert list(providers) == [("anthropic", "default")]

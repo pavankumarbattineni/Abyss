@@ -103,6 +103,27 @@ export interface TokenUsageModel extends TokenTally {
   model: string;
 }
 
+/** USD per 1M tokens, as Abyss prices them (a cache write is 1.25x input). */
+export interface TokenPrices {
+  input: number | null;
+  cache_read: number | null;
+  cache_write: number | null;
+  output: number | null;
+}
+
+export interface TokenUsageProviderModel extends TokenTally {
+  model: string;
+  /** Null: a model the price table doesn't list. */
+  prices: TokenPrices | null;
+}
+
+/** One provider's usage on one key: "byok" is the user's own key, "default" Abyss's. */
+export interface TokenUsageProvider extends TokenTally {
+  provider: string;
+  source: "byok" | "default" | string;
+  models: TokenUsageProviderModel[];
+}
+
 export interface TokenUsageResponse {
   /** Null: all time. */
   days: number | null;
@@ -112,4 +133,6 @@ export interface TokenUsageResponse {
   by_day: TokenUsageDay[];
   /** Every model in the period (unfiltered), most tokens first. */
   by_model: TokenUsageModel[];
+  /** Per provider and key, for `model` alone when given: adds up to totals. */
+  by_provider: TokenUsageProvider[];
 }
