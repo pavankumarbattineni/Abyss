@@ -33,8 +33,21 @@ function creditOf(image: WikimediaImage): string {
   return [image.author, license].filter(Boolean).join(" · ");
 }
 
+/** A Wikimedia file's own name ("Edinburgh Castle from Grass Market"), for a picture
+ *  the model gave no words to; undefined for web images (their address is a token). */
+function fileName(image: WikimediaImage): string | undefined {
+  if (PROXIED_IMAGE.test(image.src)) return undefined;
+  const last = image.src.split("/").at(-1) ?? "";
+  try {
+    const name = decodeURIComponent(last).replace(/^\d+px-/, "").replace(/\.\w+$/, "").replace(/_/g, " ").trim();
+    return name || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function altOf(image: WikimediaImage, title?: string): string {
-  return image.alt ?? image.caption ?? image.name ?? title ?? "Image";
+  return image.alt ?? image.caption ?? image.name ?? fileName(image) ?? title ?? `Image from ${sourceOf(image)}`;
 }
 
 // Wikimedia's image servers throttle a burst of downloads (HTTP 429): a
@@ -420,7 +433,7 @@ function Viewer({
             </div>
             <div className="shrink-0 border-t border-white/10 px-4 py-3 pr-12 sm:px-6">
               <DialogTitle className="text-sm font-medium text-white">
-                {image.name ?? image.caption ?? title ?? "Image"}
+                {image.name ?? image.caption ?? altOf(image, title)}
                 {count > 1 && (
                   <span className="ml-2 font-normal text-white/60 tabular-nums">
                     {index + 1} of {count}
@@ -496,7 +509,7 @@ function Single({ image, title, open }: { image: WikimediaImage; title?: string;
 export function ImageVisual({ data }: { data: ImageData }) {
   const [opened, setOpened] = useState<number | null>(null);
   const { images, title } = data;
-  const layout = imageLayout(images.length, data.layout);
+  const layout = imageLayout(images.length, data.layout, images.every((image) => !!image.text?.trim()));
   const props = { images, title, open: setOpened };
   return (
     <div className="font-sans">

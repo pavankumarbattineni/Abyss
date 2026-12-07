@@ -13,7 +13,8 @@
  *
  * A gallery is for answers that are the pictures ("show me 25 images of...");
  * a scrolling row keeps pictures that support the text from taking it over.
- * A hint that doesn't fit the count is ignored (a "hero" of two is a pair).
+ * A hint that doesn't fit is ignored: a "hero" of two is a pair, and a "list"
+ * needs every picture's line of text (without it, it's just captioned photos).
  */
 export type ImageLayoutHint = "row" | "hero" | "gallery" | "list";
 export type ImageLayout = "single" | "pair" | "trio" | "row" | "hero" | "gallery" | "list";
@@ -25,8 +26,9 @@ export const GALLERY_PREVIEW = 6;
 /** From this many, pictures make a gallery even without the hint. */
 export const GALLERY_FROM = 9;
 
-export function imageLayout(count: number, hint?: ImageLayoutHint): ImageLayout {
-  if (hint === "list") return "list";
+/** `described`: every picture has its own line of text (`text`), as a list needs. */
+export function imageLayout(count: number, hint?: ImageLayoutHint, described = false): ImageLayout {
+  if (hint === "list" && described) return "list";
   if (count <= 1) return "single";
   if (count === 2) return "pair";
   if (count === 3) return "trio";
@@ -36,14 +38,27 @@ export function imageLayout(count: number, hint?: ImageLayoutHint): ImageLayout 
 }
 
 /**
+ * A Wikimedia thumbnail address the model cut short: search_images returns
+ * `.../thumb/a/ab/Name.jpg/960px-Name.jpg`, and a model sometimes drops the
+ * repeated last part, leaving an address Wikimedia refuses. The 960px copy is
+ * put back (an SVG's is a PNG); any other address is returned as it is.
+ */
+export function completeThumb(src: string): string {
+  const match = /^(https:\/\/(?:upload|thumb)\.wikimedia\.org\/.+\/thumb\/[0-9a-f]\/[0-9a-f]{2}\/)([^/]+\.(jpe?g|png|gif|webp|svg))$/i.exec(src);
+  if (!match) return src;
+  const file = match[2];
+  return `${match[1]}${file}/960px-${file}${match[3].toLowerCase() === "svg" ? ".png" : ""}`;
+}
+
+/**
  * A sharper copy of a Wikimedia thumbnail for the full-size viewer (the chat's
- * tiles load the 800px one search_images returned): the same file at 1280px,
- * one of Wikimedia's standard sizes. Null when there is none to ask for -- not
- * a Wikimedia thumbnail, or already that large. A file smaller than that fails
- * to load and the viewer falls back to the thumbnail.
+ * tiles load the smaller one search_images returned): the same file at 1280px,
+ * one of Wikimedia's standard sizes, from either of its image hosts. Null when
+ * there is none to ask for -- not a Wikimedia thumbnail, or already that large.
+ * A file smaller than that fails to load and the viewer falls back to the thumbnail.
  */
 export function largerImage(src: string): string | null {
-  const match = /^(https:\/\/upload\.wikimedia\.org\/.+\/thumb\/.+\/)(\d+)px-([^/]+)$/.exec(src);
+  const match = /^(https:\/\/(?:upload|thumb)\.wikimedia\.org\/.+\/thumb\/.+\/)(\d+)px-([^/]+)$/.exec(src);
   if (!match || Number(match[2]) >= 1280) return null;
   return `${match[1]}1280px-${match[3]}`;
 }

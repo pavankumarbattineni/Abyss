@@ -271,7 +271,8 @@ _FORMATS: tuple[VisualFormat, ...] = (
         "- Only from the search_images tool: copy src, page, author, license (and source) "
         "exactly as it returned them; show only images whose title shows they are of the "
         "subject. Never invent or guess an image URL. Put each image in the "
-        "section it illustrates.\n"
+        "section it illustrates -- except several items with one picture each, which "
+        'share one "list" block.\n'
         "- Layout follows the count: 2-3 sit side by side, 4-8 scroll in a row, 9+ make a "
         'gallery. Set "layout" only to change that: "hero" (one large picture and two '
         'beside it, the rest behind "+N") to open with one subject\'s look; "gallery" when '

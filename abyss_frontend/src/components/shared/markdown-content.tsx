@@ -102,6 +102,8 @@ interface PositionedNode {
 function FencedBlock({ node, isStreaming, ...props }: { node?: unknown; isStreaming: boolean } & React.ComponentProps<"pre">) {
   const unfinishedFrom = useContext(UnfinishedTailContext);
   const block = fencedCode(node);
+  // An empty block -- a stray ``` left after the last one -- has nothing to show.
+  if (block && !block.code.trim()) return null;
   // An interactive component written as a visual: drawn as the component it is.
   const moved = block?.language === VISUAL_LANGUAGE && !isStreaming ? interactiveFromVisual(block.code, isVisualFormat) : null;
   if (moved) return <InteractiveBlock source={moved} isStreaming={false} />;

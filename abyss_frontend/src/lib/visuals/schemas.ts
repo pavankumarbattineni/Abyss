@@ -12,7 +12,7 @@
 import { z } from "zod";
 
 import { evaluateFormula } from "@/lib/formula";
-import { MAX_IMAGES } from "@/lib/visuals/image-layout";
+import { completeThumb, MAX_IMAGES } from "@/lib/visuals/image-layout";
 import { COLUMN_TYPES, MAX_ROWS, MAX_SHEETS, excelSheetNames, type CellValue } from "@/lib/visuals/spreadsheet";
 
 const text = z.string().trim().min(1);
@@ -578,6 +578,7 @@ const wikimediaImage = z.object({
   src: z
     .string()
     .trim()
+    .transform(completeThumb)
     .refine((src) => WIKIMEDIA_IMAGE.test(src) || PROXIED_IMAGE.test(src), "the image must come from search_images (Wikimedia or the image proxy)"),
   /** The site a web image comes from (credited instead of Wikimedia Commons). */
   source: optText,

@@ -183,16 +183,19 @@ export function ModelPicker() {
       >
         {/* "Model · High" (three dots on a phone); the model's name gives way first. A
             fixed effort isn't shown: there is nothing to choose. */}
-        <SelectValue className="flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 truncate">{selectedName}</span>
-          {effortChoosable && (
-            <>
-              <span aria-hidden="true" className="hidden shrink-0 text-foreground/80 sm:inline">
-                · {effortLabel}
-              </span>
-              <EffortMeter effort={effort} className="sm:hidden" />
-            </>
-          )}
+        <SelectValue>
+          {/* Radix's value element takes no class: the row is this span. */}
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 truncate">{selectedName}</span>
+            {effortChoosable && (
+              <>
+                <span aria-hidden="true" className="hidden shrink-0 text-foreground/80 sm:inline">
+                  · {effortLabel}
+                </span>
+                <EffortMeter effort={effort} className="sm:hidden" />
+              </>
+            )}
+          </span>
         </SelectValue>
       </SelectTrigger>
       <SelectContent align="start" className="max-h-80 w-64" footer={effortRow} onKeyDown={onMenuKeyDown}>

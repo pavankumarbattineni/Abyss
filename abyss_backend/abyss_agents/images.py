@@ -392,7 +392,10 @@ trip -- and ask for as many as the answer will show: `limit` is per subject
 Returns the best images per subject first -- sharp photographs ahead of maps,
 logos and archival scans unless those were asked for -- each with src, page,
 author and license (and `source`, the site, where it isn't Wikimedia Commons):
-show them with ```visual {{"format":"image"}} blocks, copying those fields exactly."""
+show them with ```visual {{"format":"image"}} blocks, copying those fields exactly.
+Several items with one picture each (places, species, products): ONE block for all
+of them, "layout": "list", each image with the item's "name" and a one-line "text"
+(search with limit 1 per item). get_visual_format("image") gives every layout."""
 
 
 # Only prepares what the answer shows: the chat lists no step for it (tool_display.py).
