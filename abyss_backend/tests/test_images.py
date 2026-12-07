@@ -90,7 +90,7 @@ def test_tool_sends_only_the_keywords_and_returns_json(monkeypatch):
     out = json.loads(_run(monkeypatch, handler, limit=50))
     assert len(out) == 2
     assert seen["params"]["gsrsearch"].startswith("mitochondrion ")
-    assert seen["params"]["gsrlimit"] == "16"  # 2 x the capped 8, then filtered
+    assert seen["params"]["gsrlimit"] == "20"  # 2 x the search depth (12), capped at 20, then filtered
     assert "@" not in seen["agent"]
 
 
@@ -143,6 +143,43 @@ def test_only_results_about_the_subject_are_kept_best_first():
     assert [r["title"] for r in kept] == ["Daniel Radcliffe as Harry Potter", "Daniel Radcliffe 2009"]
     # Generic words alone ("movie set photo") never make an image relevant.
     assert relevant("movie set photo", results, 5) == results[:5]  # nothing distinctive to check: unfiltered
+
+
+def test_sharp_photographs_come_before_soft_maps_logos_and_old_scans():
+    from abyss_agents.images import quality, relevant
+
+    def r(title, w, h, **more):
+        return {"title": title, "width": min(w, 800), "height": h, "full_width": w, "full_height": h, **more}
+
+    results = [
+        r("Kyoto location map", 2400, 2000),
+        r("Kyoto temple at dusk", 640, 480),
+        r("Kyoto 1890 street", 1800, 1200),
+        r("Kyoto Kinkaku-ji in autumn", 4000, 2667),
+        r("Kyoto city logo", 1600, 1600),
+    ]
+    order = [x["title"] for x in relevant("Kyoto", results, 5)]
+    assert order[0] == "Kyoto Kinkaku-ji in autumn"  # sharp photograph first
+    assert order[-2:] == ["Kyoto location map", "Kyoto city logo"]  # drawings last, still kept
+    # Asked for, a map is no worse than a photograph; a search about the past keeps its old photos up.
+    assert quality("Kyoto map", results[0]) > quality("Kyoto", results[0])
+    assert quality("old Kyoto history", results[2]) > quality("Kyoto", results[2])
+    # A strip is cramped in any card; an unknown size counts as neither.
+    assert quality("x", r("Panorama", 6000, 1000)) < quality("x", r("Frame", 6000, 4000))
+    assert quality("x", {"title": "no size"}) == 0
+
+
+def test_resized_copies_of_one_picture_appear_once():
+    from abyss_agents.images import pick
+
+    def web(name):
+        return {"src": f"abyss-image:{name}", "title": "Taj Mahal at sunrise", "key": f"https://site.example.com/img/{name}"}
+
+    copies = [web("taj-mahal-sunrise.jpg"), web("taj-mahal-sunrise-1024x768.jpg"), web("taj-mahal-sunrise-scaled.jpg"),
+              web("taj-mahal-sunrise_thumb.jpg"), web("taj-mahal-gardens.jpg")]
+    assert [x["key"].rsplit("/", 1)[-1] for x in pick("Taj Mahal", [copies], 10)] == [
+        "taj-mahal-sunrise.jpg", "taj-mahal-gardens.jpg",
+    ]
 
 
 def test_the_model_gets_only_what_it_copies():

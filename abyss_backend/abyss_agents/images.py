@@ -9,14 +9,16 @@ without sources gets the exact-subject and openly licensed ones.
 
 For each call this coordinator:
   1. searches every chosen source for every subject at once (each source
-     with its own concurrency gate and 6 h cache, so one slow or failing
-     source never holds up the others);
+     with its own concurrency gate and cache time -- days for encyclopedias,
+     hours for the open web, minutes for a search that found nothing -- so one
+     slow or failing source never holds up the others);
   2. per subject, alternates the sources' results in the agent's order,
      keeps only images whose title, description or page names the subject
-     (relevant()), drops copies of the same image, sites that keep failing or
-     are excluded (image_sites.py) and images too small to read;
+     (relevant()), the sharpest and most photographic first (quality()),
+     drops copies of the same image (even resized ones), sites that keep
+     failing or are excluded (image_sites.py) and images too small to read;
   3. tops up a subject that came back short from the open web (Brave) --
-     never the first choice, so answers don't fill with arbitrary web images;
+     unless the agent chose the web for it already;
   4. returns the best `limit` per subject, with only the fields the model
      copies (for_model()).
 
@@ -49,8 +51,9 @@ from utils.redis_client import key as redis_key
 
 logger = logging.getLogger(__name__)
 
-MAX_QUERIES = 5
-MAX_RESULTS = 8
+# Enough for a whole gallery in one call: every extra call resends the conversation.
+MAX_QUERIES = 10
+MAX_RESULTS = 12
 # Below this many images for a subject, the open web tops it up.
 _TOP_UP_BELOW = 2
 # Smaller images (when the size is known) are icons or thumbnails, unreadable in a gallery.
@@ -93,19 +96,61 @@ def _about(result: dict) -> str:
 def relevant(query: str, results: list[dict], limit: int) -> list[dict]:
     """Only results whose title, description or page names the query's subject
     (one of its distinctive words), most matching words first -- so an image is
-    never unrelated to what was searched. Order is kept among equals (the
-    sources' own ranking, in the agent's order)."""
+    never unrelated to what was searched -- and among those the better picture
+    first (quality()). Order is kept among equals (the sources' own ranking, in
+    the agent's order)."""
     subject = _words(query) - _GENERIC
     if not subject:
-        return results[:limit]
+        return sorted(results, key=lambda r: -quality(query, r))[:limit]
     stem = lambda w: w[:6] if len(w) >= 6 else w  # noqa: E731 -- "mitochondrion" ~ "mitochondria"
     wanted = {stem(w) for w in subject}
     scored = []
     for i, r in enumerate(results):
         hits = len(wanted & {stem(w) for w in _words(_about(r))})
         if hits:
-            scored.append((-hits, i, r))
-    return [r for _, _, r in sorted(scored)][:limit]
+            scored.append((-hits, -quality(query, r), i, r))
+    return [r for *_, r in sorted(scored, key=lambda s: s[:3])][:limit]
+
+
+# --- Quality ---------------------------------------------------------------------
+
+# A long edge this sharp shows well in a gallery and full screen; a smaller one is soft.
+_SHARP, _GOOD, _SOFT = 1600, 1000, 600
+# What a picture's name says when it is a drawing or a document rather than a
+# photograph of the subject: kept, but after the photographs -- unless the
+# search asks for one (a map, a diagram...).
+_NOT_A_PHOTO = {
+    "map", "maps", "locator", "logo", "flag", "coat", "emblem", "icon", "signature", "diagram", "diagrams",
+    "chart", "graph", "schematic", "svg", "infographic", "blueprint", "plan", "plans",
+}
+# An old year in a picture's name: often an archival scan. Fine when the search is about the past.
+_OLD_YEAR = re.compile(r"\b(1[5-8]\d\d|19[0-4]\d)\b")
+_ABOUT_THE_PAST = {"history", "historic", "historical", "old", "vintage", "ancient", "archive", "archival", "early"}
+
+
+def quality(query: str, result: dict) -> int:
+    """How good a picture this is likely to be for `query`, from what the
+    search returned (no download): sharpness from the original's size, a
+    usable shape, and whether it is a photograph rather than a map, logo or
+    diagram (unless those were asked for) or an archival scan. Higher is better."""
+    score = 0
+    width = result.get("full_width") or result.get("width")
+    height = result.get("full_height") or result.get("height")
+    try:
+        width, height = int(width), int(height)
+        edge = max(width, height)
+        score += 2 if edge >= _SHARP else 1 if edge >= _GOOD else -1 if edge < _SOFT else 0
+        if not 1 / 3 <= width / height <= 3:  # a strip or a banner: cramped in any card
+            score -= 1
+    except (TypeError, ValueError, ZeroDivisionError):
+        pass
+    asked = _words(query)
+    named = _words(f"{_about(result)} {result.get('key') or ''}")
+    if named & _NOT_A_PHOTO and not asked & _NOT_A_PHOTO:
+        score -= 3
+    if _OLD_YEAR.search(str(result.get("title") or "")) and not asked & _ABOUT_THE_PAST and not re.search(r"\d", query):
+        score -= 1
+    return score
 
 
 # --- Merging ---------------------------------------------------------------------
@@ -119,12 +164,19 @@ def interleave(*lists: list[dict], limit: int | None = None) -> list[dict]:
     return out if limit is None else out[:limit]
 
 
+# What sites add to a file name for a resized copy: "-1024x768", "-scaled", "_thumb", "-min".
+_COPY_SUFFIX = re.compile(r"(?:[-_]\d{2,4}x\d{2,4}|-scaled|[-_]thumb(?:nail)?|-min|-large|-medium|-small)(?=\.[a-z0-9]+$)")
+
+
 def _identity(result: dict) -> str:
     """The same picture found by several sources -- at different sizes or
-    hosts -- shares its file name: one key for all its copies."""
+    hosts -- shares its file name: one key for all its copies (a Wikimedia
+    thumbnail's "800px-" and a site's "-1024x768" or "-scaled" left out)."""
     raw = str(result.get("key") or result.get("src") or "")
     name = urlsplit(raw).path.rsplit("/", 1)[-1] if "/" in raw else raw
     name = re.sub(r"^\d+px-", "", name.lower())
+    for _ in range(2):  # "photo-scaled-1024x768.jpg"
+        name = _COPY_SUFFIX.sub("", name)
     return name if len(name) >= 12 else raw.lower()
 
 
@@ -228,8 +280,8 @@ async def find_images(searches: list[tuple[str, list[str]]], limit: int = 3) -> 
     excluded = image_sites.configured_blocks()
     fallback = image_sources.FALLBACK
     client = http_client()  # shared: every search of the turn reuses its connections
-    gates = {name: asyncio.Semaphore(s.concurrency) for name, s in image_sources.CHOOSABLE.items()}
-    gates[fallback.name] = asyncio.Semaphore(fallback.concurrency)
+    # One gate per source, the fallback's shared with its choosable self ("web").
+    gates = {s.name: asyncio.Semaphore(s.concurrency) for s in (*image_sources.CHOOSABLE.values(), fallback)}
     # Every subject x chosen source at once.
     await _load_shared([(s, query) for query, sources in plans for s in sources])
     runs = [[_cached(s, client, gates[s.name], query) for s in sources] for query, sources in plans]
@@ -238,8 +290,8 @@ async def find_images(searches: list[tuple[str, list[str]]], limit: int = 3) -> 
     names = [subject_names([r for r in lists if r]) for lists in found]
     picked = [pick(query, [r for r in lists if r], limit, skipped, excluded, names[i])
               for i, ((query, _), lists) in enumerate(zip(plans, found))]
-    # The open web only for subjects the chosen sources came back short on.
-    short = [i for i, p in enumerate(picked) if len(p) < min(limit, _TOP_UP_BELOW)]
+    # The open web for subjects the chosen sources came back short on -- unless it was one of them.
+    short = [i for i, p in enumerate(picked) if len(p) < min(limit, _TOP_UP_BELOW) and fallback not in plans[i][1]]
     extra: dict[int, list[dict] | None] = {}
     if short and fallback.available():
         await _load_shared([(fallback, plans[i][0]) for i in short])
@@ -324,19 +376,23 @@ search_images.description = f"""Find real images of the subjects an answer expla
 Use it when seeing the real thing helps: a place, landmark, person, organism,
 artwork, object, historical photo, a labelled diagram, or a film's, series',
 book's or game's poster or cover.
-`queries`: one to five subjects, each {{"query": a few English keywords naming
+`queries`: one to {MAX_QUERIES} subjects, each {{"query": a few English keywords naming
 one subject, "sources": the sources that suit THAT subject, best first}}, e.g.
 [{{"query": "Interstellar film", "sources": ["wikipedia"]}},
  {{"query": "Christopher Nolan", "sources": ["wikidata", "wikipedia"]}},
+ {{"query": "Lauterbrunnen valley", "sources": ["web", "commons"]}},
  {{"query": "human heart anatomy", "sources": ["commons", "openverse"]}}].
 Sources:
 {image_sources.describe()}
-Choose for each subject what will actually picture it; the open web tops up a
-subject only when these come back short.
-Returns up to `limit` (1-8) images per subject, best match first, each with
-src, page, author and license (and `source`, the site, where it isn't
-Wikimedia Commons): show them with ```visual {{"format":"image"}} blocks,
-copying those fields exactly."""
+Choose for each subject what will actually picture it; the open web also tops
+up a subject the others come back short on.
+Search every subject the answer needs in one call -- each call costs a round
+trip -- and ask for as many as the answer will show: `limit` is per subject
+(1-{MAX_RESULTS}; 3 by default, more for a gallery).
+Returns the best images per subject first -- sharp photographs ahead of maps,
+logos and archival scans unless those were asked for -- each with src, page,
+author and license (and `source`, the site, where it isn't Wikimedia Commons):
+show them with ```visual {{"format":"image"}} blocks, copying those fields exactly."""
 
 
 # Only prepares what the answer shows: the chat lists no step for it (tool_display.py).

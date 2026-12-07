@@ -63,6 +63,9 @@ def parse_files(payload: dict, via: str | None = None) -> list[dict]:
             "license": "© its owner" if non_free else (plain(field("LicenseShortName"), 40) or "See file page"),
             "width": info.get("thumbwidth") or info.get("width"),
             "height": info.get("thumbheight") or info.get("height"),
+            # The original's size (the thumbnail above is capped at THUMB_WIDTH): how sharp it can be shown.
+            "full_width": info.get("width"),
+            "full_height": info.get("height"),
             "key": urlsplit(src).path.rsplit("/", 1)[-1].lower(),
         }
         if non_free and via:
