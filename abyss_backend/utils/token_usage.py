@@ -93,14 +93,32 @@ class UsageLedger:
 
     def __init__(self) -> None:
         self._entries: dict[tuple[str, str | None, str | None], TokenCount] = {}
+        # Per entry: (model calls, the largest one call's input tokens) -- known
+        # for calls added one by one; a run's saved totals alone don't tell.
+        self._calls: dict[tuple[str, str | None, str | None], tuple[int, int]] = {}
         self.run_model: tuple[str | None, str | None] = (None, None)
 
-    def add(self, part: str, provider: str | None, model: str | None, usage: dict | TokenCount) -> None:
+    def add(
+        self, part: str, provider: str | None, model: str | None, usage: dict | TokenCount,
+        *, calls: int | None = None, largest_input: int | None = None,
+    ) -> None:
+        """Adds one model call's usage (a usage dict), or a TokenCount -- of
+        `calls` calls whose largest input was `largest_input`, when known."""
         count = usage if isinstance(usage, TokenCount) else TokenCount.from_usage(usage)
         if not count:
             return
         key = (part, _PROVIDERS.get(provider or "", provider), model)
         self._entries[key] = self._entries.get(key, TokenCount()) + count
+        if not isinstance(usage, TokenCount):
+            calls, largest_input = 1, count.input_tokens
+        if calls:
+            seen, largest = self._calls.get(key, (0, 0))
+            self._calls[key] = (seen + calls, max(largest, largest_input or 0))
+
+    def calls(self, part: str | None = None) -> tuple[int, int]:
+        """(model calls, the largest one call's input tokens) of a part, or of the run."""
+        known = [v for (p, _, _), v in self._calls.items() if part is None or p == part]
+        return sum(c for c, _ in known), max((largest for _, largest in known), default=0)
 
     def _priced(self, provider: str | None, model: str | None) -> tuple[str | None, str | None]:
         return (provider, model) if model else self.run_model
@@ -118,20 +136,30 @@ class UsageLedger:
         ])
 
     def parts(self) -> dict[str, dict]:
-        """Each part's tokens and cost (parts with no calls left out)."""
-        return {
-            part: {**asdict(self.total(part)), "cost_usd": self.cost_usd(part)}
-            for part in PARTS
-            if self.total(part)
-        }
+        """Each part's tokens and cost (parts with no calls left out), with its
+        model calls and largest call's input where known."""
+        out = {}
+        for part in PARTS:
+            if not self.total(part):
+                continue
+            calls, largest = self.calls(part)
+            out[part] = {
+                **asdict(self.total(part)), "cost_usd": self.cost_usd(part),
+                **({"calls": calls, "largest_call_input_tokens": largest} if calls else {}),
+            }
+        return out
 
     # Saved on the run (StreamRecord.usage_breakdown), so a run paused for a
     # tool approval continues its own ledger when it resumes.
     def to_json(self) -> list[dict]:
-        return [
-            {"part": part, "provider": provider, "model": model, **asdict(count)}
-            for (part, provider, model), count in self._entries.items()
-        ]
+        out = []
+        for key, count in self._entries.items():
+            part, provider, model = key
+            entry = {"part": part, "provider": provider, "model": model, **asdict(count)}
+            if key in self._calls:
+                entry["calls"], entry["largest_call_input_tokens"] = self._calls[key]
+            out.append(entry)
+        return out
 
     @classmethod
     def from_json(cls, data: list[dict] | None) -> UsageLedger:
@@ -139,7 +167,10 @@ class UsageLedger:
         names = {f.name for f in fields(TokenCount)}
         for entry in data or []:
             count = TokenCount(**{k: int(v or 0) for k, v in entry.items() if k in names})
-            ledger.add(entry.get("part") or PART_MAIN, entry.get("provider"), entry.get("model"), count)
+            ledger.add(
+                entry.get("part") or PART_MAIN, entry.get("provider"), entry.get("model"), count,
+                calls=int(entry.get("calls") or 0), largest_input=int(entry.get("largest_call_input_tokens") or 0),
+            )
         return ledger
 
 

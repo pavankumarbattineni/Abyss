@@ -12,6 +12,11 @@ class UsagePart(BaseModel):
     output_tokens: int = 0
     reasoning_tokens: int = 0
     cost_usd: Optional[float] = None
+    # Model calls, and the largest one call's input: input_tokens adds up every
+    # call (each resends the conversation), this is the context one call carried.
+    # Unknown (None) for runs from before they were recorded.
+    calls: Optional[int] = None
+    largest_call_input_tokens: Optional[int] = None
 
 
 class UsageRunItem(BaseModel):

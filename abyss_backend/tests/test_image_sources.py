@@ -155,8 +155,35 @@ def test_unknown_or_missing_sources_mean_the_default_ones_never_the_web(monkeypa
     seen = _route(monkeypatch, {"commons.wikimedia.org": _commons(3)}, brave_key="test-key")
     _search(queries=[{"query": "red panda", "sources": ["brave", "google"]}], limit=3)
     assert {"en.wikipedia.org", "www.wikidata.org", "commons.wikimedia.org", "api.openverse.org"} <= set(seen)
-    assert "api.search.brave.com" not in seen  # the agent can't choose the open web
+    assert "api.search.brave.com" not in seen  # the web only when chosen by name ("web") or to top up
     assert [s.name for s in image_sources.chosen(["Wikidata", "nope", "wikidata"])] == ["wikidata"]
+
+
+_BRAVE_RED_PANDAS = {"results": [
+    {"title": f"Red panda {i}", "url": f"https://zoo.example.com/rp{i}",
+     "properties": {"url": f"https://zoo.example.com/rp{i}.jpg", "width": 1800, "height": 1200},
+     "thumbnail": {"src": f"https://imgs.search.brave.com/rp{i}"}} for i in range(1, 4)
+]}
+
+
+def test_the_agent_can_choose_the_web_and_it_is_searched_once(monkeypatch):
+    searches = []
+
+    async def brave(request):
+        searches.append(request.url.params["q"])
+        return _BRAVE_RED_PANDAS
+
+    seen = _route(monkeypatch, {"api.search.brave.com": brave, "commons.wikimedia.org": {}}, brave_key="test-key")
+    out = _search(queries=[{"query": "red panda", "sources": ["web", "commons"]}], limit=3)
+    assert [r["source"] for r in out] == ["zoo.example.com"] * 3
+    assert searches == ["red panda"]  # chosen, so not searched again to top up
+    assert "commons.wikimedia.org" in seen
+
+
+def test_the_web_without_a_key_falls_back_to_the_default_sources(monkeypatch):
+    _route(monkeypatch, {})
+    assert [s.name for s in image_sources.chosen(["web"])] == list(image_sources.DEFAULT)
+    assert [s.name for s in image_sources.chosen(["web", "commons"])] == ["commons"]
 
 
 def test_the_same_image_from_two_sources_appears_once(monkeypatch):

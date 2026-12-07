@@ -3,11 +3,19 @@
 
 from types import SimpleNamespace
 
+import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 import constants
 from abyss_agents import history as h
+
+
+@pytest.fixture(autouse=True)
+def compact_every_finished_turn(monkeypatch):
+    """Most tests here are about how a turn is compacted: with no untrimmed
+    block, every finished turn is. The block tests pass their own size."""
+    monkeypatch.setattr(constants, "PAST_TURNS_UNTRIMMED_TOKENS", 0)
 
 
 def call(name, call_id, text=""):
@@ -182,11 +190,72 @@ def test_summary_message_is_kept_and_not_mistaken_for_a_question():
     ]
 
 
-def test_threshold_is_three_quarters_of_the_window():
+def tool_turn(n, result_chars=400):
+    """One finished turn: a question, a reasoned tool call, its result, the answer."""
+    return [
+        HumanMessage(f"question {n}"),
+        call("search", f"c{n}", [THOUGHT(f"plan {n}")]),
+        ToolMessage("r" * result_chars, tool_call_id=f"c{n}", name="search"),
+        AIMessage([THOUGHT(f"wrap {n}"), {"type": "text", "text": f"answer {n}"}]),
+    ]
+
+
+def test_recent_finished_turns_are_sent_as_they_were():
+    messages = tool_turn(1, result_chars=9000) + [HumanMessage("question 2")]
+    view = h.trim_past_turns(messages, untrimmed_tokens=10_000)
+    assert view[1] is messages[1]  # the call keeps its reasoning, as sent during turn 1
+    assert view[2].content == "r" * 9000  # the result isn't cut yet
+    assert view[3].content == [{"type": "text", "text": "answer 1"}]  # the answer, never sent yet, without its reasoning
+
+
+def test_the_boundary_moves_in_blocks_and_only_forward():
+    turns = [m for n in range(1, 7) for m in tool_turn(n, result_chars=2000)]
+    finished = turns  # six finished turns of ~600 tokens each
+    per_turn = h.count_tokens_approximately(tool_turn(1, result_chars=2000))
+    boundaries = [h.trim_boundary(finished[: 4 * k], 2 * per_turn) for k in range(1, 7)]
+    assert boundaries == sorted(boundaries)  # never moves back
+    assert len(set(boundaries)) < len(boundaries)  # stays put between moves
+    assert h.trim_boundary(finished, 10**9) == 0  # nothing compacted while it all fits
+    assert h.trim_boundary(finished, 0) == len(finished)  # 0: every finished turn
+
+
+def test_a_recent_turn_stopped_before_its_tools_answered_is_repaired():
+    stopped = AIMessage("Searching.", tool_calls=[{"name": "x", "args": {}, "id": "a"}, {"name": "y", "args": {}, "id": "b"}])
+    messages = [HumanMessage("q1"), stopped, ToolMessage("ra", tool_call_id="a"), ToolMessage("stray", tool_call_id="z"),
+                HumanMessage("q2")]
+    view = h.trim_past_turns(messages, untrimmed_tokens=10_000)
+    assert [c["id"] for c in view[1].tool_calls] == ["a"]
+    assert contents(view) == [
+        ("HumanMessage", "q1"), ("AIMessage", "Searching."), ("ToolMessage", "ra"), ("HumanMessage", "q2"),
+    ]
+
+
+def test_compacted_questions_lose_their_time_and_recent_ones_keep_it():
+    stamped = HumanMessage("q1", additional_kwargs={h.ASKED_AT: "2026-12-07T10:00:00+00:00"})
+    messages = [stamped, AIMessage("a1"), HumanMessage("q2")]
+    assert h.ASKED_AT not in h.trim_past_turns(messages, untrimmed_tokens=0)[0].additional_kwargs
+    assert h.trim_past_turns(messages, untrimmed_tokens=10_000)[0].additional_kwargs[h.ASKED_AT]
+    assert stamped.additional_kwargs[h.ASKED_AT]  # the saved question is untouched
+
+
+def test_image_and_format_results_are_cut_shorter_once_past():
+    long = "x" * 20_000
+    messages = [HumanMessage("q1"), call("search_images", "a"), ToolMessage(long, tool_call_id="a", name="search_images"),
+                call("search", "b"), ToolMessage(long, tool_call_id="b", name="search"), AIMessage("a1"), HumanMessage("q2")]
+    view = h.trim_past_turns(messages)
+    assert len(view[2].content) < constants.PAST_TOOL_RESULT_MAX_CHARS_BY_TOOL["search_images"] + 200
+    assert len(view[4].content) > constants.PAST_TOOL_RESULT_MAX_CHARS  # other tools keep the usual share
+
+
+def test_threshold_is_400k_or_three_quarters_of_a_smaller_window():
     big = SimpleNamespace(profile={"max_input_tokens": 1_000_000})
+    gpt6 = SimpleNamespace(profile=None, model="gpt-6-luna")  # 922k window
+    mid = SimpleNamespace(profile={"max_input_tokens": 400_000})
     small = SimpleNamespace(profile={"max_input_tokens": 32_000})
     unknown = SimpleNamespace(profile=None, model="claude-haiku-4-5-20251001")
-    assert h.summary_threshold(big) == 750_000  # e.g. Haiku 5.5: summarized at 750k
+    assert h.summary_threshold(big) == 400_000  # not 750k: a 1M window is summarized at 400k
+    assert h.summary_threshold(gpt6) == 400_000
+    assert h.summary_threshold(mid) == 300_000  # 75% of a window smaller than ~533k
     assert h.summary_threshold(small) == 24_000
     assert h.context_window(unknown) == 200_000
     assert h.context_window(SimpleNamespace(profile=None, model="new-model")) == constants.DEFAULT_CONTEXT_WINDOW
@@ -210,7 +279,7 @@ async def test_summarizes_only_at_the_start_of_a_turn(monkeypatch):
 
 def test_summarizer_reads_the_whole_history_and_counts_the_trimmed_view():
     middleware = h.TurnStartSummarization(FakeListChatModel(responses=["summary"], profile={"max_input_tokens": 1_000_000}))
-    assert middleware.trim_tokens_to_summarize == 750_000
+    assert middleware.trim_tokens_to_summarize == 400_000
     full = [HumanMessage("q1"), call("search", "a"), ToolMessage("x" * 40_000, tool_call_id="a"), AIMessage("a1"),
             HumanMessage("q2")]
     assert middleware.token_counter(full) < h.count_tokens_approximately(full) // 5  # the capped result is what's sent

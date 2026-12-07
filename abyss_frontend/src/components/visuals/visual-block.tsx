@@ -161,7 +161,8 @@ export function VisualBlock({ source, isStreaming = false }: { source: string; i
     <div className="group/block mb-3 last:mb-0">
     <BlockActions
       label={name}
-      onExpand={() => setFullscreen(true)}
+      // An image block opens each picture on its own instead (components/visuals/image.tsx).
+      onExpand={parsed.format === "image" ? undefined : () => setFullscreen(true)}
       items={[
         view === "visual"
           ? { label: "View data", icon: Braces, onClick: () => setView("data") }

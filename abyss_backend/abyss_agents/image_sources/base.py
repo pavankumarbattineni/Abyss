@@ -28,3 +28,6 @@ class ImageSource:
     concurrency: int = 3
     # False when the source can't run here (e.g. no key configured).
     available: Callable[[], bool] = lambda: True
+    # How long its results are reused (abyss_agents/images.py; in this process
+    # and in Redis). Encyclopedias and open-licence archives change slowly.
+    cache_seconds: int = 3 * 24 * 3600

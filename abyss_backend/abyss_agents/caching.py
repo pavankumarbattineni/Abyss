@@ -5,10 +5,13 @@ with exactly what an earlier one did (OpenAI and Gemini automatically; Claude
 at the breakpoints the request marks). Two things here make that work turn
 after turn:
 
-- CurrentTimeMiddleware: the current time rides on the current question, in
-  what the model sees only (never saved), instead of ending the system prompt.
-  In the system prompt it changed every minute, and with it everything after
-  it -- the whole history -- had to be paid in full on the next turn.
+- CurrentTimeMiddleware: the time a question was asked rides on that question
+  (saved with it, so it reads the same in later turns), instead of ending the
+  system prompt. In the system prompt it changed every minute, and with it
+  everything after it -- the whole history -- had to be paid in full on the
+  next turn. Providers reuse a cached prefix only when a request starts with
+  an earlier request exactly, so nothing already sent may change
+  (history.trim_past_turns compacts finished turns in blocks for the same reason).
 - ClaudeCacheMiddleware: Claude's breakpoints (Anthropic's prompt caching,
   https://platform.claude.com/docs/en/build-with-claude/prompt-caching): the
   tools, the system prompt and the end of the request (LangChain's
@@ -30,10 +33,10 @@ from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
-from langchain_core.messages import AnyMessage
+from langchain_core.messages import AnyMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 
-from abyss_agents.history import _is_question
+from abyss_agents.history import ASKED_AT, _is_question
 
 CACHE_CONTROL = {"type": "ephemeral", "ttl": "5m"}
 
@@ -77,11 +80,29 @@ def _with_breakpoint(message: AnyMessage) -> AnyMessage | None:
     return None
 
 
-class CurrentTimeMiddleware(AgentMiddleware):
-    """Adds the current time to the current question for every model call of the turn.
+def new_question(text: str, now: datetime | None = None) -> HumanMessage:
+    """The user's question as the run receives it, with the time it was asked."""
+    return HumanMessage(text, additional_kwargs={ASKED_AT: (now or datetime.now(UTC)).astimezone(UTC).isoformat()})
 
-    The time is fixed when the agent is built (once per request), so every call
-    of a turn sends the same question and the turn's calls share their prefix.
+
+def asked_at(message: AnyMessage) -> datetime | None:
+    """When a question was asked, as saved with it (ASKED_AT); None if it wasn't."""
+    raw = message.additional_kwargs.get(ASKED_AT)
+    try:
+        return datetime.fromisoformat(raw) if isinstance(raw, str) else None
+    except ValueError:
+        return None
+
+
+class CurrentTimeMiddleware(AgentMiddleware):
+    """Adds the time a question was asked to the question, for every model call.
+
+    A question saved with its time (ASKED_AT, set when the user sends it) reads
+    the same in every later turn too, so a turn's requests -- and the next
+    turn's -- keep starting with what the previous one sent. A compacted past
+    question no longer carries a time (history.past_turns). The current
+    question saved without one (an older thread, a specialist's brief) gets
+    the time fixed when the agent was built, once per request.
     """
 
     def __init__(self, now: datetime | None = None) -> None:
@@ -90,10 +111,17 @@ class CurrentTimeMiddleware(AgentMiddleware):
 
     def _with_time(self, request: Any) -> Any:
         messages = list(request.messages)
-        index = _last_question_index(messages)
-        if index is None:
+        last = _last_question_index(messages)
+        if last is None:
             return request
-        messages[index] = _with_text(messages[index], self.note)
+        for index, message in enumerate(messages):
+            if not _is_question(message):
+                continue
+            when = asked_at(message)
+            if when is not None:
+                messages[index] = _with_text(message, current_time_note(when))
+            elif index == last:
+                messages[index] = _with_text(message, self.note)
         return request.override(messages=messages)
 
     def wrap_model_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:

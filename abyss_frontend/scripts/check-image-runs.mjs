@@ -49,10 +49,10 @@ assert.equal(mergeImageRuns(`Intro\n\n${one(POSTER)}\n\nEnd`), `Intro\n\n${one(P
 // An image the gallery wouldn't accept ends the run and stays as written.
 const outside = `${one(POSTER)}\n\n![x](https://example.com/a.png)\n\n${one(SPACE)}`;
 assert.equal(mergeImageRuns(outside), outside);
-// An existing gallery joins a neighbouring image; at most 8 images.
-const big = "```visual\n" + JSON.stringify({ format: "image", title: "Stills", images: Array.from({ length: 8 }, (_, i) => ({ src: `${SPACE}?${i}` })) }) + "\n```";
+// An existing gallery joins a neighbouring image; at most 30 images (MAX_IMAGES).
+const big = "```visual\n" + JSON.stringify({ format: "image", title: "Stills", images: Array.from({ length: 30 }, (_, i) => ({ src: `${SPACE}?${i}` })) }) + "\n```";
 const capped = galleries(mergeImageRuns(`${big}\n${one(POSTER)}`))[0];
-assert.equal(capped.images.length, 8);
+assert.equal(capped.images.length, 30);
 assert.equal(capped.title, "Stills");
 // Other visuals are never touched.
 const chart = '```visual\n{"format":"chart","type":"bar","data":[]}\n```';

@@ -12,6 +12,7 @@
 import { z } from "zod";
 
 import { evaluateFormula } from "@/lib/formula";
+import { completeThumb, MAX_IMAGES } from "@/lib/visuals/image-layout";
 import { COLUMN_TYPES, MAX_ROWS, MAX_SHEETS, excelSheetNames, type CellValue } from "@/lib/visuals/spreadsheet";
 
 const text = z.string().trim().min(1);
@@ -577,6 +578,7 @@ const wikimediaImage = z.object({
   src: z
     .string()
     .trim()
+    .transform(completeThumb)
     .refine((src) => WIKIMEDIA_IMAGE.test(src) || PROXIED_IMAGE.test(src), "the image must come from search_images (Wikimedia or the image proxy)"),
   /** The site a web image comes from (credited instead of Wikimedia Commons). */
   source: optText,
@@ -585,13 +587,18 @@ const wikimediaImage = z.object({
   caption: optText,
   author: optText,
   license: optText,
+  /** In a "list" layout: what the picture shows ("Edinburgh Castle") and a line about it. */
+  name: optText,
+  text: optText,
 });
 export type WikimediaImage = z.output<typeof wikimediaImage>;
-/** One image (its fields at the top level) or a gallery of up to 8 ("images"; a carousel past 4). */
+/** One image (its fields at the top level) or several ("images", up to MAX_IMAGES), laid out by
+ *  their number and the optional "layout" hint (lib/visuals/image-layout.ts). */
 export const imageSchema = z
   .object({
     ...base,
     format: z.literal("image"),
+    layout: z.enum(["row", "hero", "gallery", "list"]).optional().catch(undefined),
     images: z.array(wikimediaImage).min(1).optional(),
     src: z.string().optional(),
     page: z.string().optional(),
@@ -602,13 +609,13 @@ export const imageSchema = z
     source: z.string().optional(),
   })
   .transform((d, ctx) => {
-    if (d.images) return { title: d.title, format: d.format, images: d.images.slice(0, 8) };
+    if (d.images) return { title: d.title, format: d.format, layout: d.layout, images: d.images.slice(0, MAX_IMAGES) };
     const one = wikimediaImage.safeParse(d);
     if (!one.success) {
       for (const issue of one.error.issues) ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
       return z.NEVER;
     }
-    return { title: d.title, format: d.format, images: [one.data] };
+    return { title: d.title, format: d.format, layout: d.layout, images: [one.data] };
   });
 
 export const VISUAL_SCHEMAS = {

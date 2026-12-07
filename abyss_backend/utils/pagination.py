@@ -43,6 +43,11 @@ def older_than(time_column: InstrumentedAttribute, id_column: InstrumentedAttrib
     return [or_(time_column < at, and_(time_column == at, id_column < row_id))]
 
 
+def from_row_on(time_column: InstrumentedAttribute, id_column: InstrumentedAttribute, at: datetime, row_id: str) -> Any:
+    """The WHERE condition for the row (at, row_id) and every row newer than it."""
+    return or_(time_column > at, and_(time_column == at, id_column >= row_id))
+
+
 def newest_first(time_column: InstrumentedAttribute, id_column: InstrumentedAttribute) -> tuple[Any, Any]:
     """The ORDER BY that older_than pages through."""
     return time_column.desc(), id_column.desc()

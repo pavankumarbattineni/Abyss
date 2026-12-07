@@ -266,12 +266,19 @@ _FORMATS: tuple[VisualFormat, ...] = (
         "image",
         "real photos, illustrations, posters or stills found by search_images",
         '{"format":"image","title"?,"src","page","alt","caption"?,"author","license"} or, '
-        'for a gallery of 2-8 images of one subject, {"format":"image","title"?,"images":'
-        '[{"src","page","alt","caption"?,"author","license"}]}\n'
+        'for 2-30 images, {"format":"image","title"?,"layout"?:"row|hero|gallery|list","images":'
+        '[{"src","page","alt","caption"?,"name"?,"text"?,"author","license"}]}\n'
         "- Only from the search_images tool: copy src, page, author, license (and source) "
         "exactly as it returned them; show only images whose title shows they are of the "
         "subject. Never invent or guess an image URL. Put each image in the "
-        "section it illustrates.",
+        "section it illustrates -- except several items with one picture each, which "
+        'share one "list" block.\n'
+        "- Layout follows the count: 2-3 sit side by side, 4-8 scroll in a row, 9+ make a "
+        'gallery. Set "layout" only to change that: "hero" (one large picture and two '
+        'beside it, the rest behind "+N") to open with one subject\'s look; "gallery" when '
+        'the pictures are the answer (the user asked for images); "list" when each '
+        'picture is a different item described in a line -- give each its "name" and '
+        '"text" (then no separate list of those items in the prose).',
     ),
     VisualFormat(
         "spreadsheet",
@@ -376,6 +383,8 @@ GUIDES["artifact"] = (
     "closed tags, every function and variable defined before use, ids and "
     "selectors that match, no imports or files beyond those allowed below. "
     "Don't read it back afterwards to check it: it is in your own message.\n"
+    "- Write code as a person would read it: indented, one statement, rule or "
+    "element per line, never minified or crammed onto a few long lines.\n"
     "- Later changes: edit_artifact with exact replacements of only what must "
     "change, keeping the existing design; replace it whole only for a redesign. "
     "A long page: write its first part, then add the rest with mode append.\n\n"

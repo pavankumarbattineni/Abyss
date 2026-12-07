@@ -178,10 +178,25 @@ export function ModelPicker() {
       disabled={!user || isCatalogLoading || isModelPending}
     >
       <SelectTrigger
-        aria-label="Model"
-        className="h-8 w-auto max-w-40 gap-1.5 rounded-full border-border-soft bg-transparent px-3 text-xs text-muted-foreground hover:text-foreground sm:max-w-52 dark:bg-transparent"
+        aria-label={effortChoosable ? `Model: ${selectedName}, effort ${effortLabel}` : "Model"}
+        className="h-8 w-auto max-w-44 gap-1.5 rounded-full border-border-soft bg-transparent px-3 text-xs text-muted-foreground hover:text-foreground sm:max-w-64 dark:bg-transparent"
       >
-        <SelectValue>{selectedName}</SelectValue>
+        {/* "Model · High" (three dots on a phone); the model's name gives way first. A
+            fixed effort isn't shown: there is nothing to choose. */}
+        <SelectValue>
+          {/* Radix's value element takes no class: the row is this span. */}
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 truncate">{selectedName}</span>
+            {effortChoosable && (
+              <>
+                <span aria-hidden="true" className="hidden shrink-0 text-foreground/80 sm:inline">
+                  · {effortLabel}
+                </span>
+                <EffortMeter effort={effort} className="sm:hidden" />
+              </>
+            )}
+          </span>
+        </SelectValue>
       </SelectTrigger>
       <SelectContent align="start" className="max-h-80 w-64" footer={effortRow} onKeyDown={onMenuKeyDown}>
         {defaults.map((model) => (
@@ -220,5 +235,17 @@ export function ModelPicker() {
         )}
       </SelectContent>
     </Select>
+  );
+}
+
+/** The chosen effort as three dots, filled up to its level (Low one, High all three). */
+function EffortMeter({ effort, className }: { effort: ReasoningEffort; className?: string }) {
+  const level = EFFORTS.findIndex((e) => e.value === effort) + 1;
+  return (
+    <span aria-hidden="true" className={cn("flex shrink-0 items-center gap-0.5", className)}>
+      {EFFORTS.map((option, i) => (
+        <span key={option.value} className={cn("size-1 rounded-full", i < level ? "bg-foreground/80" : "bg-muted-foreground/40")} />
+      ))}
+    </span>
   );
 }

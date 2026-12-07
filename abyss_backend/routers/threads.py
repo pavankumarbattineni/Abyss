@@ -3,6 +3,8 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+
+from constants import MESSAGE_PAGE_QUESTIONS
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.session import get_async_session
@@ -186,17 +188,18 @@ async def send_message(
 async def get_messages(
     thread_id: str,
     before: Optional[str] = Query(None, max_length=200),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(MESSAGE_PAGE_QUESTIONS, ge=1, le=50),
     user_id: str = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    """One page of a thread's messages: the newest ``limit``, or those before
-    ``before`` (a page's next_cursor), oldest first within the page.
+    """One page of a thread: its newest ``limit`` questions, or those before
+    ``before`` (a page's next_cursor), each with what followed it (answer,
+    error notice, summary), oldest first within the page.
 
     Args:
         thread_id: The thread to query.
         before: The page after which older messages are wanted (its next_cursor).
-        limit: Messages per page.
+        limit: Questions per page (10 by default: 10 questions and their answers).
         user_id: The authenticated user's ID.
         session: Async database session.
 

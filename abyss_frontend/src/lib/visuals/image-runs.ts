@@ -12,6 +12,7 @@
  * the image schema requires); anything else ends the run and stays as written.
  * Applied when rendering, so older answers and the live stream get it too.
  */
+import { MAX_IMAGES } from "./image-layout";
 import { PROXIED_IMAGE, WIKIMEDIA_IMAGE } from "./schemas";
 
 type Image = Record<string, unknown> & { src: string };
@@ -22,7 +23,6 @@ interface Piece {
   title?: string;
 }
 
-const MAX_GALLERY = 8;
 // Lines may end in \r\n as well as \n.
 const VISUAL_BLOCK = /^```visual[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*\r?$/gm;
 const MARKDOWN_IMAGE = /^[ \t]*!\[([^\]\n]*)\]\(\s*(\S+?)(?:\s+"[^"\n]*")?\s*\)[ \t]*\r?$/gm;
@@ -89,7 +89,7 @@ export function mergeImageRuns(text: string): string {
     }
     const images = [...bySrc.values()];
     const title = run.find((p) => p.title)?.title;
-    const block = { format: "image", ...(title ? { title } : {}), images: images.slice(0, MAX_GALLERY) };
+    const block = { format: "image", ...(title ? { title } : {}), images: images.slice(0, MAX_IMAGES) };
     out += text.slice(at, run[0].start) + "```visual\n" + JSON.stringify(block) + "\n```";
     at = run.at(-1)!.end;
   }
