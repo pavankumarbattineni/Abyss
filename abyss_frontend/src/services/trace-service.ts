@@ -3,7 +3,6 @@ import type {
   TraceDetail,
   TraceListQuery,
   TraceListResponse,
-  TraceStats,
   TraceSyncResponse,
   TraceThreadDetail,
   TraceThreadListResponse,
@@ -12,11 +11,6 @@ import type {
 class TraceService {
   async list(query: TraceListQuery): Promise<TraceListResponse> {
     const { data } = await api.get<TraceListResponse>("/traces", { params: query });
-    return data;
-  }
-
-  async stats(days: number): Promise<TraceStats> {
-    const { data } = await api.get<TraceStats>("/traces/stats", { params: { days } });
     return data;
   }
 

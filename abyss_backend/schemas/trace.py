@@ -99,6 +99,9 @@ class TraceThreadSummary(BaseModel):
     first_start: datetime
     last_start: datetime
     p50_latency_ms: Optional[int] = None
+    p99_latency_ms: Optional[int] = None
+    # The latest failed trace's error, if any trace failed.
+    last_error: Optional[str] = None
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
@@ -117,46 +120,6 @@ class TraceThreadListResponse(BaseModel):
 class TraceThreadDetail(TraceThreadSummary):
     """A thread's summary and its traces, oldest first (spans: GET /traces/{id})."""
     items: list[TraceSummary]
-
-
-class TraceDayStat(BaseModel):
-    date: str
-    traces: int
-    errors: int
-    p50_latency_ms: Optional[int] = None
-    total_tokens: int
-    total_cost: float
-    prompt_tokens: int = 0
-    cache_read_tokens: int = 0
-
-
-class TraceModelStat(BaseModel):
-    model: str
-    calls: int
-    total_tokens: int
-    total_cost: float
-    prompt_tokens: int = 0
-    cache_read_tokens: int = 0
-    avg_latency_ms: Optional[int] = None
-
-
-class TraceStats(BaseModel):
-    days: int
-    traces: int
-    errors: int
-    error_rate: float
-    p50_latency_ms: Optional[int] = None
-    p95_latency_ms: Optional[int] = None
-    total_tokens: int
-    total_cost: float
-    # The cache-hit rate is cache_read_tokens / prompt_tokens.
-    prompt_tokens: int = 0
-    cache_read_tokens: int = 0
-    cache_write_tokens: int = 0
-    # Output tokens spent reasoning (part of completion_tokens).
-    reasoning_tokens: int = 0
-    by_day: list[TraceDayStat]
-    by_model: list[TraceModelStat]
 
 
 class TraceSyncResponse(BaseModel):
