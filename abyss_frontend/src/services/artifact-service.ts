@@ -1,6 +1,7 @@
 import { isAxiosError } from "axios";
 
 import { api } from "@/lib/axios";
+import type { SavedData } from "@/lib/code-preview";
 import type { ArtifactContent, ArtifactDetail, ArtifactListQuery, ArtifactListResponse } from "@/types";
 
 class ArtifactService {
@@ -37,6 +38,17 @@ class ArtifactService {
       params: { version },
       headers: { "Content-Type": image.type || "image/jpeg" },
     });
+  }
+
+  /** What a page or component has saved (its localStorage); {} when nothing. */
+  async getData(id: string): Promise<SavedData> {
+    const { data } = await api.get<SavedData>(`/artifacts/${id}/data`);
+    return data;
+  }
+
+  /** Replaces what a page or component has saved ({} clears it). */
+  async saveData(id: string, data: SavedData): Promise<void> {
+    await api.put(`/artifacts/${id}/data`, data);
   }
 
   async renameArtifact(id: string, title: string): Promise<ArtifactDetail> {

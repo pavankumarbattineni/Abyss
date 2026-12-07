@@ -6,13 +6,14 @@ manages them here. Every route is scoped to the caller's own artifacts
 clients may cache it for good.
 """
 import base64
+import json
 from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from constants import ARTIFACT_THUMBNAIL_MAX_BYTES
+from constants import ARTIFACT_DATA_MAX_BYTES, ARTIFACT_THUMBNAIL_MAX_BYTES
 from database.models import Artifact
 from database.session import get_async_session
 from schemas.artifact import (
@@ -152,6 +153,38 @@ async def get_artifact_thumbnail(
         media_type=image_type(image) or "application/octet-stream",
         headers={"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"},
     )
+
+
+@router.get("/{artifact_id}/data")
+async def get_artifact_data(
+    artifact_id: str,
+    response: Response,
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+) -> dict[str, str]:
+    """What a page or component has saved (its localStorage), as an object of
+    text keys and values; {} when nothing. Its owner's only."""
+    response.headers["Cache-Control"] = "no-store"
+    return await artifact_service.data(session, user_id, artifact_id)
+
+
+@router.put("/{artifact_id}/data", status_code=status.HTTP_204_NO_CONTENT)
+async def save_artifact_data(
+    artifact_id: str,
+    request: Request,
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Replaces what a page or component has saved, with the body: a JSON
+    object of text keys and values ({} clears it). Kept across versions."""
+    # JSON escapes can make the body several times the data it carries.
+    body = await _read_capped(request, ARTIFACT_DATA_MAX_BYTES * 6 + 1024)
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("The body must be a JSON object of text keys and values.") from exc
+    await artifact_service.save_data(session, user_id, artifact_id, data)
+    await session.commit()
 
 
 @router.patch("/{artifact_id}", response_model=ArtifactDetail)

@@ -418,6 +418,9 @@ ARTIFACT_MAX_CHARS = 400_000
 ARTIFACT_MAX_VERSIONS = 50
 # A stored thumbnail (a small JPEG/PNG/WebP made in the browser): about 20-60 KB in practice.
 ARTIFACT_THUMBNAIL_MAX_BYTES = 200_000
+# A page's saved data (its localStorage, kept for its owner across visits and versions):
+# the UTF-8 bytes of its keys and values together, as the preview counts them.
+ARTIFACT_DATA_MAX_BYTES = 1_000_000
 # A spreadsheet artifact (a JSON workbook, saved as .xlsx): the same limits as the chat's spreadsheet block.
 SPREADSHEET_MAX_SHEETS = 10
 SPREADSHEET_MAX_COLUMNS = 50

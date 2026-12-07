@@ -403,8 +403,16 @@ function policy(runtimeBase: string): string {
   ].join("; ");
 }
 
+/**
+ * What a page keeps in localStorage, saved for an artifact's owner: text keys
+ * and values, at most SAVED_DATA_MAX_BYTES (their UTF-8 bytes) together -- the
+ * server's ARTIFACT_DATA_MAX_BYTES.
+ */
+export type SavedData = Record<string, string>;
+export const SAVED_DATA_MAX_BYTES = 1_000_000;
+
 /** Runs first in every preview: storage stand-in, error and size reporting. */
-function bridge(channel: string): string {
+function bridge(channel: string, saved: SavedData | null): string {
   return `(function () {
   var CHANNEL = ${JSON.stringify(channel)};
   function post(type, data) { try { parent.postMessage({ channel: CHANNEL, type: type, data: data }, "*"); } catch (e) {} }
@@ -444,6 +452,45 @@ function bridge(channel: string): string {
     try { window[name].getItem("__probe"); }
     catch (e) { try { Object.defineProperty(window, name, { value: memoryStorage(), configurable: true }); } catch (_) {} }
   });
+  // An artifact's saved data, when its viewer keeps it: localStorage starts
+  // from what was saved, and every change is sent to be saved (batched over a
+  // moment). Full past what the server keeps, like a real localStorage over
+  // its quota. sessionStorage stays for the visit.
+  var SAVED = ${saved ? JSON.stringify(saved) : "null"};
+  var LIMIT = ${SAVED_DATA_MAX_BYTES};
+  if (SAVED) {
+    var kept = memoryStorage(), used = 0, pending = 0, encoder = new TextEncoder();
+    var bytes = function (s) { return encoder.encode(s).length; };
+    Object.keys(SAVED).forEach(function (k) { kept.setItem(k, SAVED[k]); used += bytes(k) + bytes(String(SAVED[k])); });
+    var snapshot = function () {
+      var all = {};
+      for (var i = 0; i < kept.length; i++) { var k = kept.key(i); all[k] = kept.getItem(k); }
+      return all;
+    };
+    var send = function () { if (pending) { clearTimeout(pending); pending = 0; post("storage", snapshot()); } };
+    var changed = function () { if (!pending) pending = setTimeout(send, 150); };
+    var persisted = {
+      getItem: kept.getItem,
+      key: kept.key,
+      get length() { return kept.length; },
+      setItem: function (k, v) {
+        k = String(k); v = String(v);
+        var before = kept.getItem(k);
+        if (before === v) return;
+        var next = used - (before === null ? 0 : bytes(k) + bytes(before)) + bytes(k) + bytes(v);
+        if (next > LIMIT) throw new DOMException("This page's saved data is full (at most " + LIMIT + " bytes).", "QuotaExceededError");
+        kept.setItem(k, v); used = next; changed();
+      },
+      removeItem: function (k) {
+        k = String(k);
+        var before = kept.getItem(k);
+        if (before === null) return;
+        used -= bytes(k) + bytes(before); kept.removeItem(k); changed();
+      },
+      clear: function () { if (kept.length) { kept.clear(); used = 0; changed(); } }
+    };
+    try { Object.defineProperty(window, "localStorage", { value: persisted, configurable: true }); } catch (_) {}
+  }
   // document.cookie throws without a real origin: an in-memory jar instead.
   try { document.cookie; } catch (e) {
     var jar = {};
@@ -842,14 +889,14 @@ function previewColorScheme(channel: string): string {
 })();`;
 }
 
-function head(channel: string, runtimeBase: string): string {
+function head(channel: string, runtimeBase: string, saved: SavedData | null): string {
   return [
     PREVIEW_BASE,
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta name="color-scheme" content="light dark">',
     `<meta http-equiv="Content-Security-Policy" content="${policy(runtimeBase)}">`,
-    `<script>${inlineScript(bridge(channel))}</script>`,
+    `<script>${inlineScript(bridge(channel, saved))}</script>`,
     `<script>${inlineScript(tailwindV3Shim())}</script>`,
     `<script>${inlineScript(previewColorScheme(channel))}</script>`,
   ].join("\n");
@@ -878,26 +925,31 @@ export function withoutPageRedirects(code: string): string {
   return code.replace(META_REFRESH, "");
 }
 
-/** The sandboxed document for a model-written HTML page. */
-export function buildHtmlPreview(code: string, channel: string, runtimeBase: string): string {
+/**
+ * The sandboxed document for a model-written HTML page. With `saved` (an
+ * artifact in its viewer), its localStorage is kept: it starts from that and
+ * posts "storage" with all of it after each change.
+ */
+export function buildHtmlPreview(code: string, channel: string, runtimeBase: string, saved: SavedData | null = null): string {
   const page = withoutPageRedirects(withLocalLibraries(withLocalTailwind(code, runtimeBase), runtimeBase));
   // Bare imports ("three", "gsap") resolve to the local copies -- unless the
   // page has an import map of its own, which withLocalLibraries completed.
   const importMap = IMPORT_MAP.test(page)
     ? ""
     : `\n<script type="importmap">${inlineScript(JSON.stringify({ imports: libraryImportMap(runtimeBase) }))}</script>`;
-  const injected = head(channel, runtimeBase) + importMap;
+  const injected = head(channel, runtimeBase, saved) + importMap;
   if (/<head[^>]*>/i.test(page)) return page.replace(/<head[^>]*>/i, (tag) => `${tag}\n${injected}`);
   if (/<html[^>]*>/i.test(page)) return page.replace(/<html[^>]*>/i, (tag) => `${tag}\n<head>${injected}</head>`);
   return `<!doctype html><html><head>${injected}</head><body>${page}</body></html>`;
 }
 
-/** The sandboxed document for a compiled React component. */
+/** The sandboxed document for a compiled React component (`saved` as for a page). */
 export function buildReactPreview(
   compiled: string,
   channel: string,
   runtimeBase: string,
   libraries: string[] = [],
+  saved: SavedData | null = null,
 ): string {
   const src = (file: string) => `${runtimeBase.replace(/\/$/, "")}/${file}`;
   // Each import the compile step allowed, mapped to the global its file sets.
@@ -938,7 +990,7 @@ ${compiled}
   return `<!doctype html>
 <html>
 <head>
-${head(channel, runtimeBase)}
+${head(channel, runtimeBase, saved)}
 <script src="${src(RUNTIME.react)}"></script>
 <script src="${src(RUNTIME.reactDom)}"></script>
 <script src="${src(RUNTIME.tailwind)}"></script>

@@ -59,6 +59,8 @@ export const artifactKeys = {
   detail: (id: string) => ["artifacts", "detail", id] as const,
   // A version never changes once its answer ends: cached for good (an artifact save refetches it).
   version: (id: string, version: number) => ["artifacts", "version", id, version] as const,
+  // A page's saved data (its localStorage), shared by all its versions.
+  data: (id: string) => ["artifacts", "data", id] as const,
 };
 
 /**

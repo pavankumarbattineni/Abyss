@@ -1,9 +1,23 @@
 "use client";
 
-import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, CodeXml, Copy, Download, Eye, Maximize2, MessagesSquare, Minimize2, Pencil, RotateCcw, Trash2, X } from "lucide-react";
+import {
+  ChevronDown,
+  CodeXml,
+  Copy,
+  Download,
+  Eraser,
+  Eye,
+  Maximize2,
+  MessagesSquare,
+  Minimize2,
+  Pencil,
+  RotateCcw,
+  Trash2,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -35,6 +49,7 @@ import {
   useArtifactBesideChat,
   useArtifactViewer,
 } from "@/lib/artifacts";
+import type { SavedData } from "@/lib/code-preview";
 import { formatCode } from "@/lib/format-code";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { parseServerDate } from "@/lib/server-date";
@@ -159,6 +174,50 @@ interface ArtifactViewerProps {
   expand: { expanded: boolean; toggle: () => void } | null;
 }
 
+/**
+ * A page's or component's saved data (its localStorage, kept across visits and
+ * versions): loaded before the page runs, and saved after each change it
+ * reports, one save at a time with the latest waiting. Without it (it couldn't
+ * be loaded) the page runs with storage for the visit only.
+ */
+function useSavedData(id: string, enabled: boolean) {
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: artifactKeys.data(id),
+    queryFn: () => artifactService.getData(id),
+    enabled,
+    refetchOnWindowFocus: false,
+  });
+  const queue = useRef<{ busy: boolean; next: SavedData | null; failing: boolean }>({ busy: false, next: null, failing: false });
+  const save = useCallback(
+    (data: SavedData) => {
+      // Kept at once, so the next run (a reload, another version) starts from it.
+      queryClient.setQueryData(artifactKeys.data(id), data);
+      const q = queue.current;
+      q.next = data;
+      if (q.busy) return;
+      q.busy = true;
+      void (async () => {
+        for (let sending = q.next; sending; sending = q.next) {
+          q.next = null;
+          try {
+            await artifactService.saveData(id, sending);
+            q.failing = false;
+          } catch {
+            if (!q.failing) toast.error("This page's changes couldn't be saved.");
+            q.failing = true;
+          }
+        }
+        q.busy = false;
+      })();
+    },
+    [id, queryClient],
+  );
+  const saved = query.data;
+  const storage = useMemo(() => (saved ? { saved, save } : undefined), [saved, save]);
+  return { storage, loading: enabled && query.isPending };
+}
+
 function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerProps) {
   const viewer = useArtifactViewer();
   const queryClient = useQueryClient();
@@ -204,6 +263,16 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
   const isSheet = detail?.type === "spreadsheet";
   const title = detail?.title ?? "";
   const workbook = useMemo(() => (isSheet && content ? parseWorkbook(content.content, title) : null), [isSheet, title, content]);
+  // A page's saved data, and a run count: clearing it starts the page over.
+  const pageKind = detail ? artifactPreviewKind(detail.type) : null;
+  const { storage, loading: dataLoading } = useSavedData(id, !!pageKind);
+  const [run, setRun] = useState(0);
+  const hasData = !!storage && Object.keys(storage.saved).length > 0;
+  const clearData = () => {
+    storage?.save({});
+    setRun((n) => n + 1);
+    toast.success("Saved data cleared.");
+  };
   const download = async () => {
     if (!content || !detail) return;
     if (detail.type === "spreadsheet") {
@@ -345,6 +414,11 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
                 <DropdownMenuItem onSelect={startRename}>
                   <Pencil /> Rename
                 </DropdownMenuItem>
+                {hasData && (
+                  <DropdownMenuItem onSelect={clearData}>
+                    <Eraser /> Clear saved data
+                  </DropdownMenuItem>
+                )}
                 {!isCurrent && shown !== null && (
                   <DropdownMenuItem disabled={restore.isPending} onSelect={() => restore.mutate(shown)}>
                     <RotateCcw /> Restore version {shown}
@@ -404,15 +478,23 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
       </header>
 
       <div className="min-h-0 flex-1 overflow-hidden">
-        {!content || !detail ? (
+        {!content || !detail || dataLoading ? (
           <div className="size-full animate-pulse bg-muted/30" />
         ) : mode === "code" ? (
           <div className="h-full overflow-auto p-3 sm:p-4">
             <CodeBlock language={language} code={code ?? content.content} />
           </div>
         ) : kind ? (
-          // A new key per version: the page restarts from that version's code.
-          <CodePreview key={`${id}-${content.version}`} kind={kind} language={language} code={content.content} variant="fill" />
+          // A new key per version (and after its data is cleared): the page
+          // restarts from that version's code and the saved data.
+          <CodePreview
+            key={`${id}-${content.version}-${run}`}
+            kind={kind}
+            language={language}
+            code={content.content}
+            variant="fill"
+            storage={storage}
+          />
         ) : detail.type === "spreadsheet" ? (
           workbook ? (
             // A new key per version: tabs, search and sort start over.

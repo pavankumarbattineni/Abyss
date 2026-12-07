@@ -454,6 +454,10 @@ class Artifact(BasicModel):
     # Deferred: loaded only when asked for, never with a list.
     thumbnail: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True, deferred=True)
     thumbnail_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # A page's or component's saved data: what it keeps in localStorage (string
+    # keys and values), kept for its owner across visits and versions. Deferred:
+    # loaded only by the viewer.
+    data: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, deferred=True)
 
     __table_args__ = (
         Index("ix_artifacts_user_updated", "user_id", "updated_at"),

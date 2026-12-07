@@ -17,10 +17,11 @@ from datetime import datetime
 from difflib import SequenceMatcher
 from typing import Optional
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from constants import (
+    ARTIFACT_DATA_MAX_BYTES,
     ARTIFACT_MAX_CHARS,
     ARTIFACT_MAX_VERSIONS,
     ARTIFACT_THUMBNAIL_MAX_BYTES,
@@ -310,8 +311,8 @@ def outline(type: str, content: str) -> list[tuple[int, str]]:
     return [(n, label[:_OUTLINE_ENTRY_CHARS]) for n, label, _ in entries[:_OUTLINE_MAX_ENTRIES]]
 
 
-# The types with a live preview, so a thumbnail; a document's card shows its opening lines.
-THUMBNAIL_TYPES = ("html", "react")
+# The types with a live preview, so a thumbnail and saved data; a document's card shows its opening lines.
+PAGE_TYPES = ("html", "react")
 
 _IMAGE_SIGNATURES = ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"))
 
@@ -386,6 +387,11 @@ def _check_size(content: str) -> None:
 def _visible() -> tuple:
     """Artifacts whose thread and agent still exist."""
     return (Thread.is_active == True, Agent.is_active == True)  # noqa: E712
+
+
+def data_size(data: dict[str, str]) -> int:
+    """Saved data's size as the preview counts it: the UTF-8 bytes of its keys and values."""
+    return sum(len(k.encode("utf-8", "surrogatepass")) + len(v.encode("utf-8", "surrogatepass")) for k, v in data.items())
 
 
 class ArtifactService:
@@ -594,7 +600,7 @@ class ArtifactService:
         """Stores the picture of `version` of a page or component. Only of the
         current version: a picture of an older one would be shown as the current."""
         artifact = await self.get(session, user_id, artifact_id)
-        if artifact.type not in THUMBNAIL_TYPES:
+        if artifact.type not in PAGE_TYPES:
             raise ArtifactError("Only pages and components have thumbnails.")
         if version != artifact.current_version:
             raise ConflictError(f"Version {version} isn't the current version ({artifact.current_version}).")
@@ -602,7 +608,7 @@ class ArtifactService:
             raise ArtifactError(f"A thumbnail can be at most {ARTIFACT_THUMBNAIL_MAX_BYTES:,} bytes.")
         if image_type(image) is None:
             raise ArtifactError("A thumbnail must be a JPEG, PNG or WebP image.")
-        artifact.thumbnail, artifact.thumbnail_version = image, version
+        await self._set_quietly(session, artifact.id, thumbnail=image, thumbnail_version=version)
         return artifact
 
     async def thumbnail(self, session: AsyncSession, user_id: str, artifact_id: str, version: int) -> bytes | None:
@@ -613,6 +619,38 @@ class ArtifactService:
         return (await session.execute(
             select(Artifact.thumbnail).where(Artifact.id == artifact.id)
         )).scalar_one_or_none()
+
+    # --- saved data -----------------------------------------------------------
+
+    async def data(self, session: AsyncSession, user_id: str, artifact_id: str) -> dict[str, str]:
+        """What a page or component has saved (its localStorage); {} when nothing."""
+        artifact = await self.get(session, user_id, artifact_id)
+        if artifact.type not in PAGE_TYPES:
+            return {}
+        return (await session.execute(
+            select(Artifact.data).where(Artifact.id == artifact.id)
+        )).scalar_one_or_none() or {}
+
+    async def save_data(self, session: AsyncSession, user_id: str, artifact_id: str, data: object) -> None:
+        """Replaces what a page or component has saved: string keys and values,
+        at most ARTIFACT_DATA_MAX_BYTES together. Empty clears it."""
+        artifact = await self.get(session, user_id, artifact_id)
+        if artifact.type not in PAGE_TYPES:
+            raise ArtifactError("Only pages and components keep saved data.")
+        if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
+            raise ArtifactError("Saved data is an object of text keys and text values.")
+        if data_size(data) > ARTIFACT_DATA_MAX_BYTES:
+            raise ArtifactError(f"Saved data can be at most {ARTIFACT_DATA_MAX_BYTES:,} bytes.")
+        await self._set_quietly(session, artifact.id, data=data or None)
+
+    @staticmethod
+    async def _set_quietly(session: AsyncSession, artifact_id: str, **values) -> None:
+        """Sets columns that aren't the artifact's content (its picture, saved
+        data) without touching updated_at: lists stay in the order of edits."""
+        await session.execute(
+            update(Artifact).where(Artifact.id == artifact_id).values(**values, updated_at=Artifact.updated_at)
+            .execution_options(synchronize_session=False)
+        )
 
     # --- managing (the Artifacts screen) -----------------------------------
 

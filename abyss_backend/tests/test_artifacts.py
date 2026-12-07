@@ -338,6 +338,20 @@ def test_thumbnails_are_recognised_by_their_bytes_not_their_claimed_type():
         assert image_type(not_an_image) is None
 
 
+class Writes:
+    """A session that records what an UPDATE of artifacts sets: the values it
+    stores (updated_at, kept as it is so lists keep the order of edits, left out)."""
+
+    def __init__(self):
+        self.values = []
+
+    async def execute(self, statement):
+        sets = {c.key: v for c, v in statement._values.items()}
+        updated = sets.pop("updated_at")
+        assert str(updated) == "artifacts.updated_at", "updated_at must be left as it is"
+        self.values.append({k: getattr(v, "value", v) for k, v in sets.items()})
+
+
 async def test_a_thumbnail_is_stored_only_for_the_current_version_of_a_page(monkeypatch):
     from database.models import Artifact
     from services.artifact_service import ArtifactService
@@ -351,23 +365,24 @@ async def test_a_thumbnail_is_stored_only_for_the_current_version_of_a_page(monk
         return page
     monkeypatch.setattr(service, "get", get)
 
-    await service.save_thumbnail(None, "u1", "a1", 3, jpeg)
-    assert (page.thumbnail, page.thumbnail_version) == (jpeg, 3)
+    writes = Writes()
+    await service.save_thumbnail(writes, "u1", "a1", 3, jpeg)
+    assert writes.values == [{"thumbnail": jpeg, "thumbnail_version": 3}]
     # An older version's picture would show as the current one.
     with pytest.raises(ConflictError, match="isn't the current version"):
-        await service.save_thumbnail(None, "u1", "a1", 2, jpeg)
+        await service.save_thumbnail(writes, "u1", "a1", 2, jpeg)
     with pytest.raises(ArtifactError, match="JPEG, PNG or WebP"):
-        await service.save_thumbnail(None, "u1", "a1", 3, b"<svg/>")
+        await service.save_thumbnail(writes, "u1", "a1", 3, b"<svg/>")
     with pytest.raises(ArtifactError, match="at most"):
-        await service.save_thumbnail(None, "u1", "a1", 3, b"\xff\xd8\xff" + b"x" * 200_000)
+        await service.save_thumbnail(writes, "u1", "a1", 3, b"\xff\xd8\xff" + b"x" * 200_000)
     # Documents show their opening lines instead.
     page.type = "markdown"
     with pytest.raises(ArtifactError, match="Only pages and components"):
-        await service.save_thumbnail(None, "u1", "a1", 3, jpeg)
-    assert page.thumbnail_version == 3  # nothing rejected was stored
+        await service.save_thumbnail(writes, "u1", "a1", 3, jpeg)
+    assert len(writes.values) == 1  # nothing rejected was stored
 
     # Reading: only the picture of the version asked for.
-    page.type = "html"
+    page.type, page.thumbnail_version = "html", 3
 
     class Session:
         async def execute(self, statement):
@@ -452,3 +467,48 @@ async def test_a_spreadsheet_is_checked_on_every_save_and_never_appended(monkeyp
     assert sheet.current_version == 1  # nothing saved
     await service.write(Session(), "u1", "s1", WORKBOOK, append=False)
     assert sheet.current_version == 2
+
+
+async def test_a_pages_saved_data_is_text_kept_quietly_and_capped(monkeypatch):
+    from constants import ARTIFACT_DATA_MAX_BYTES
+    from database.models import Artifact
+    from services.artifact_service import ArtifactService, data_size
+
+    service = ArtifactService()
+    page = Artifact(id="a1", type="react", current_version=2)
+
+    async def get(session, user_id, artifact_id):
+        return page
+    monkeypatch.setattr(service, "get", get)
+
+    writes = Writes()
+    await service.save_data(writes, "u1", "a1", {"todos": '[{"t":"milk"}]', "theme": "dark"})
+    assert writes.values == [{"data": {"todos": '[{"t":"milk"}]', "theme": "dark"}}]
+    await service.save_data(writes, "u1", "a1", {})  # cleared
+    assert writes.values[-1] == {"data": None}
+
+    # Counted as the preview counts it: the UTF-8 bytes of keys and values.
+    assert data_size({"k": "é", "₹": ""}) == 1 + 2 + 3
+    await service.save_data(writes, "u1", "a1", {"k": "x" * (ARTIFACT_DATA_MAX_BYTES - 1)})
+    with pytest.raises(ArtifactError, match="at most"):
+        await service.save_data(writes, "u1", "a1", {"k": "x" * ARTIFACT_DATA_MAX_BYTES})
+    for not_text in ([], "x", {"n": 1}, {"o": {"a": "b"}}, {"none": None}):
+        with pytest.raises(ArtifactError, match="text keys and text values"):
+            await service.save_data(writes, "u1", "a1", not_text)
+    page.type = "spreadsheet"
+    with pytest.raises(ArtifactError, match="Only pages and components"):
+        await service.save_data(writes, "u1", "a1", {"a": "b"})
+    assert len(writes.values) == 3  # nothing rejected was stored
+
+    # Reading: {} when nothing is saved, and for types without a page.
+    assert await service.data(None, "u1", "a1") == {}
+    page.type = "html"
+
+    class Session:
+        def __init__(self, stored):
+            self.stored = stored
+
+        async def execute(self, statement):
+            return SimpleNamespace(scalar_one_or_none=lambda: self.stored)
+    assert await service.data(Session({"a": "b"}), "u1", "a1") == {"a": "b"}
+    assert await service.data(Session(None), "u1", "a1") == {}
