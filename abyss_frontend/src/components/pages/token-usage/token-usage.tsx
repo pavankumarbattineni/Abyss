@@ -8,7 +8,7 @@ import { ArrowLeft } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from "@/components/ui";
-import { formatCost, formatTokens, formatTokensExact } from "@/lib/trace-format";
+import { formatCost, formatTokens, formatTokensExact, topModels } from "@/lib/trace-format";
 import { cn } from "@/lib/utils";
 import { usageService } from "@/services";
 import type { TokenTally, TokenUsageDay, TokenUsageModel, TokenUsageResponse } from "@/types";
@@ -297,15 +297,30 @@ function DailyChart({ days, rows }: { days: number | null; rows: TokenUsageDay[]
   );
 }
 
-/** Each model's tokens by kind: a bar each (click one to filter), then the exact numbers. */
-function ModelBreakdown({ models, selected, onSelect }: { models: TokenUsageModel[]; selected: string | null; onSelect: (model: string) => void }) {
+const TOP_MODELS = 5;
+
+/** The top five models' tokens by kind, the rest as "Others": a bar each (click a
+ * model to filter), then the exact numbers. The rows add up to the total. */
+function ModelBreakdown({ models: all, selected, onSelect }: { models: TokenUsageModel[]; selected: string | null; onSelect: (model: string) => void }) {
+  const models = useMemo(
+    () => topModels(all, TOP_MODELS).map((row) => ({ ...row, label: row.others ? `Others (${row.others.length})` : row.model })),
+    [all],
+  );
+  const grouped = models.find((row) => row.others);
   const height = Math.max(120, models.length * 40 + 24);
   return (
     <section aria-labelledby="tokens-by-model" className="rounded-xl border border-border bg-card p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 id="tokens-by-model" className="text-sm font-semibold text-foreground">
-          By model
-        </h2>
+        <div>
+          <h2 id="tokens-by-model" className="text-sm font-semibold text-foreground">
+            By model
+          </h2>
+          {grouped?.others && (
+            <p className="text-xs text-muted-foreground">
+              Top {TOP_MODELS} of {all.length} models; the other {grouped.others.length} are added up as Others.
+            </p>
+          )}
+        </div>
         <Legend />
       </div>
       {models.length === 0 ? (
@@ -317,8 +332,8 @@ function ModelBreakdown({ models, selected, onSelect }: { models: TokenUsageMode
               <BarChart data={models} layout="vertical" margin={{ top: 0, right: 8, bottom: 0, left: 0 }}>
                 <CartesianGrid horizontal={false} stroke="var(--border)" />
                 <XAxis type="number" tickLine={false} axisLine={false} tick={AXIS_TICK} tickFormatter={(v: number) => formatTokens(v)} />
-                <YAxis type="category" dataKey="model" tickLine={false} axisLine={false} width={150} tick={AXIS_TICK} />
-                <Tooltip content={<StackTooltip title={(row) => String(row.model)} />} cursor={{ fill: "var(--muted)", opacity: 0.6 }} />
+                <YAxis type="category" dataKey="label" tickLine={false} axisLine={false} width={150} tick={AXIS_TICK} />
+                <Tooltip content={<StackTooltip title={(row) => String(row.label)} />} cursor={{ fill: "var(--muted)", opacity: 0.6 }} />
                 {CATEGORIES.map((c, i) => (
                   <Bar
                     key={c.key}
@@ -332,8 +347,8 @@ function ModelBreakdown({ models, selected, onSelect }: { models: TokenUsageMode
                     isAnimationActive={false}
                     cursor="pointer"
                     onClick={(item) => {
-                      const name = (item.payload as { model?: string } | undefined)?.model;
-                      if (name) onSelect(name);
+                      const row = item.payload as { model?: string; others?: string[] } | undefined;
+                      if (row?.model && !row.others) onSelect(row.model);
                     }}
                   />
                 ))}
@@ -354,15 +369,21 @@ function ModelBreakdown({ models, selected, onSelect }: { models: TokenUsageMode
               </thead>
               <tbody>
                 {models.map((m) => (
-                  <tr key={m.model} className={cn("border-b border-border-soft last:border-b-0", selected === m.model && "bg-accent")}>
+                  <tr key={m.others ? "__others" : m.model} className={cn("border-b border-border-soft last:border-b-0", !m.others && selected === m.model && "bg-accent")}>
                     <th scope="row" className="py-2 pr-3 text-left font-normal">
-                      <button
-                        type="button"
-                        onClick={() => onSelect(m.model)}
-                        className="rounded font-mono text-xs text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        {m.model}
-                      </button>
+                      {m.others ? (
+                        <span className="text-xs text-foreground" title={m.others.join(", ")}>
+                          {m.label} <span className="text-muted-foreground">models</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onSelect(m.model)}
+                          className="rounded font-mono text-xs text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        >
+                          {m.model}
+                        </button>
+                      )}
                     </th>
                     {CATEGORIES.map((c) => (
                       <td key={c.key} className="px-3 py-2 text-right font-mono tabular-nums text-foreground">

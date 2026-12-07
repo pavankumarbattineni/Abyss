@@ -108,6 +108,9 @@ export interface TraceThreadSummary {
   first_start: string;
   last_start: string;
   p50_latency_ms: number | null;
+  p99_latency_ms: number | null;
+  /** The latest failed trace's error, if any failed. */
+  last_error: string | null;
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;

@@ -148,6 +148,7 @@ def _thread_stats(where: list) -> Select:
             func.min(Trace.start_time).label("first_start"),
             func.max(Trace.start_time).label("last_start"),
             func.percentile_cont(0.5).within_group(Trace.latency_ms).filter(turn).label("p50"),
+            func.percentile_cont(0.99).within_group(Trace.latency_ms).filter(turn).label("p99"),
             func.coalesce(func.sum(Trace.prompt_tokens), 0).label("prompt_tokens"),
             func.coalesce(func.sum(Trace.completion_tokens), 0).label("completion_tokens"),
             func.coalesce(func.sum(Trace.total_tokens), 0).label("total_tokens"),
@@ -159,11 +160,11 @@ def _thread_stats(where: list) -> Select:
     )
 
 
-async def _thread_texts(session: AsyncSession, user_id: str, thread_ids: list[str], since) -> tuple[dict, dict, dict]:
+async def _thread_texts(session: AsyncSession, user_id: str, thread_ids: list[str], since) -> tuple[dict, dict, dict, dict]:
     """For these threads: the first turn's question, the last turn's answer
-    (title calls left out), and each thread's title."""
+    (title calls left out), the latest error, and each thread's title."""
     if not thread_ids:
-        return {}, {}, {}
+        return {}, {}, {}, {}
     where = (Trace.user_id == user_id, Trace.thread_id.in_(thread_ids),
              Trace.kind == trace_sync.KIND_AGENT_TURN, Trace.start_time >= since)
     first = dict((await session.execute(
@@ -174,19 +175,27 @@ async def _thread_texts(session: AsyncSession, user_id: str, thread_ids: list[st
         select(Trace.thread_id, Trace.output_preview).where(*where)
         .distinct(Trace.thread_id).order_by(Trace.thread_id, Trace.start_time.desc())
     )).all())
+    errors = dict((await session.execute(
+        select(Trace.thread_id, Trace.error)
+        .where(Trace.user_id == user_id, Trace.thread_id.in_(thread_ids), Trace.start_time >= since,
+               Trace.status == "error")
+        .distinct(Trace.thread_id).order_by(Trace.thread_id, Trace.start_time.desc())
+    )).all())
     titles = dict((await session.execute(
         select(Thread.id, Thread.title).where(Thread.id.in_(thread_ids), Thread.user_id == user_id)
     )).all())
-    return first, last, titles
+    return first, last, errors, titles
 
 
-def _thread_summary(row: Any, first: dict, last: dict, titles: dict) -> TraceThreadSummary:
+def _thread_summary(row: Any, first: dict, last: dict, errors: dict, titles: dict) -> TraceThreadSummary:
     return TraceThreadSummary(
         thread_id=row.thread_id, title=titles.get(row.thread_id), agent_id=row.agent_id,
         turns=row.turns, traces=row.traces, errors=row.errors,
         first_input=first.get(row.thread_id), last_output=last.get(row.thread_id),
         first_start=row.first_start, last_start=row.last_start,
         p50_latency_ms=int(row.p50) if row.p50 is not None else None,
+        p99_latency_ms=int(row.p99) if row.p99 is not None else None,
+        last_error=errors.get(row.thread_id),
         prompt_tokens=int(row.prompt_tokens), completion_tokens=int(row.completion_tokens),
         total_tokens=int(row.total_tokens), cache_read_tokens=int(row.cache_read_tokens),
         total_cost=float(row.total_cost) if row.total_cost is not None else None,
@@ -226,12 +235,12 @@ async def list_trace_threads(
         select(grouped).where(*older_than(grouped.c.last_start, grouped.c.thread_id, cursor))
         .order_by(*newest_first(grouped.c.last_start, grouped.c.thread_id)).limit(limit + 1)
     )).all(), limit, lambda r: (r.last_start, r.thread_id))
-    first, last, titles = await _thread_texts(session, user_id, [r.thread_id for r in rows], since)
+    first, last, errors, titles = await _thread_texts(session, user_id, [r.thread_id for r in rows], since)
     last_synced = (await session.execute(
         select(func.max(Trace.synced_at)).where(Trace.user_id == user_id)
     )).scalar_one_or_none()
     return TraceThreadListResponse(
-        items=[_thread_summary(r, first, last, titles) for r in rows],
+        items=[_thread_summary(r, first, last, errors, titles) for r in rows],
         total=total, next_cursor=next_cursor,
         enabled=langsmith_client.tracing_enabled(), last_synced_at=last_synced,
     )
@@ -254,9 +263,9 @@ async def get_trace_thread(
     traces = (await session.execute(
         select(Trace).where(*where).order_by(Trace.start_time.asc(), Trace.id.asc())
     )).scalars().all()
-    first, last, titles = await _thread_texts(session, user_id, [thread_id], since)
+    first, last, errors, titles = await _thread_texts(session, user_id, [thread_id], since)
     return TraceThreadDetail(
-        **_thread_summary(row, first, last, titles).model_dump(),
+        **_thread_summary(row, first, last, errors, titles).model_dump(),
         items=[TraceSummary.model_validate(t) for t in traces],
     )
 

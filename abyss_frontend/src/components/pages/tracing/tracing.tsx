@@ -13,10 +13,8 @@ import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, Select
 import { useCursorPages, useDebounce } from "@/hooks";
 import { cn } from "@/lib/utils";
 import { traceService } from "@/services";
-import type { TraceListResponse, TraceStats, TraceThreadListResponse } from "@/types";
+import type { TraceListResponse, TraceThreadListResponse } from "@/types";
 import { ThreadTable } from "./thread-table";
-import { TraceActivityChart } from "./trace-activity-chart";
-import { TraceKpis } from "./trace-kpis";
 import { TraceTable } from "./trace-table";
 
 const PERIODS = [
@@ -79,10 +77,6 @@ export const TracingPage = () => {
       }),
     placeholderData: (previous) => previous,
   });
-  const statsQuery = useQuery<TraceStats>({
-    queryKey: ["traces", "stats", days],
-    queryFn: () => traceService.stats(days),
-  });
 
   const sync = useMutation({
     mutationFn: () => traceService.sync(),
@@ -100,7 +94,7 @@ export const TracingPage = () => {
   const filtersActive = status !== "all" || (tab === "traces" && kind !== "agent_turn") || !!q;
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 p-4 sm:p-6">
+    <div className="mx-auto flex w-full max-w-[110rem] flex-col gap-5 p-4 sm:p-6">
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
@@ -149,9 +143,6 @@ export const TracingPage = () => {
         />
       ) : (
         <>
-          <TraceKpis stats={statsQuery.data} isLoading={statsQuery.isLoading} />
-          <TraceActivityChart days={days} data={statsQuery.data?.by_day} isLoading={statsQuery.isLoading} />
-
           {/* Threads | Traces, then their filters */}
           <div className="flex flex-wrap items-center gap-2">
             <div role="tablist" aria-label="View" className="inline-flex rounded-lg border border-border bg-card p-0.5">

@@ -1,6 +1,6 @@
 import { Bot, Brain, Database, FileText, Link2, Search, Wrench, type LucideIcon } from "lucide-react";
 
-import type { SpanType, TraceSpan } from "@/types";
+import type { SpanType, TokenTally, TokenUsageModel, TraceSpan } from "@/types";
 
 /** 850 ms, 4.2 s, 1 m 05 s. */
 export function formatDuration(ms: number | null | undefined): string {
@@ -109,4 +109,25 @@ export function previewLine(text: string | null | undefined): string | null {
     .trim();
   if (prose) return prose;
   return /```/.test(trimmed) ? "Visual" : null;
+}
+
+/** A row of the Token usage "By model" breakdown; `others` lists the models folded into "Others". */
+export interface ModelUsageRow extends TokenUsageModel {
+  others?: string[];
+}
+
+const TALLY_KEYS = [
+  "input_tokens", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens",
+  "output_tokens", "reasoning_tokens", "total_tokens", "cost_usd", "calls",
+] as const satisfies readonly (keyof TokenTally)[];
+
+/** The `limit` models that used the most tokens, then every other model added up as
+ * one "Others" row, so the rows still add up to the total. */
+export function topModels(models: TokenUsageModel[], limit = 5): ModelUsageRow[] {
+  const sorted = [...models].sort((a, b) => b.total_tokens - a.total_tokens || a.model.localeCompare(b.model));
+  if (sorted.length <= limit) return sorted;
+  const rest = sorted.slice(limit);
+  const others: ModelUsageRow = { provider: null, model: "Others", others: rest.map((m) => m.model) } as ModelUsageRow;
+  for (const key of TALLY_KEYS) others[key] = rest.reduce((sum, m) => sum + (m[key] ?? 0), 0);
+  return [...sorted.slice(0, limit), others];
 }

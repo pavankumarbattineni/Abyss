@@ -9,7 +9,7 @@ import { formatFullDateTime } from "@/lib/relative-time";
 import { parseServerDate } from "@/lib/server-date";
 import { formatCost, formatDuration, formatTokens, formatTokensExact, spanDisplayName, spanTypeStyle } from "@/lib/trace-format";
 import { cn } from "@/lib/utils";
-import type { TraceMessage, TraceSpan } from "@/types";
+import type { TraceDetail, TraceMessage, TraceSpan } from "@/types";
 import { tokenDetail } from "@/utils/cache-rate";
 import { StatusDot } from "../tracing/trace-table";
 
@@ -19,64 +19,90 @@ interface SpanInspectorProps {
   span: TraceSpan;
   /** ms from the start of the trace. */
   offsetMs: number;
+  /** The turn the run belongs to: "Turn 2", "Thread title". */
+  turnLabel: string;
+  /** The whole trace, when the run shown is the turn itself: adds its call counts and models. */
+  trace?: TraceDetail;
+  /** Controls on the right of the header (e.g. Previous / Next turn). */
+  actions?: React.ReactNode;
 }
 
-export function SpanInspector({ span, offsetMs }: SpanInspectorProps) {
+/** One run in full: what it is, what it took, and its input, output and metadata. */
+export function SpanInspector({ span, offsetMs, turnLabel, trace, actions }: SpanInspectorProps) {
   const [tab, setTab] = useState<Tab>("input");
   const [raw, setRaw] = useState<boolean>(false);
   const style = spanTypeStyle(span.run_type);
   const Icon = style.icon;
   const payload = tab === "input" ? span.inputs : tab === "output" ? span.outputs : span.meta;
   const truncated = (tab === "input" && span.inputs_truncated) || (tab === "output" && span.outputs_truncated);
+  const statusText = span.status === "error" ? "Failed" : span.status === "pending" ? "In progress" : "Succeeded";
 
   return (
-    <section aria-label="Span details" className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card">
-      {/* Identity */}
-      <header className="border-b border-border px-4 py-3">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium"
-            style={{ color: style.color, background: `color-mix(in srgb, ${style.color} 12%, transparent)` }}
-          >
-            <Icon className="size-3" aria-hidden="true" />
-            {style.label}
-          </span>
-          <StatusDot status={span.status} />
-          <span>{span.status === "error" ? "Failed" : span.status === "pending" ? "In progress" : "Succeeded"}</span>
-        </div>
-        <h2 className="mt-1.5 truncate text-base font-semibold text-foreground" title={span.name}>
+    <section aria-label="Run details" className="flex min-w-0 flex-col">
+      {/* Identity: which run, of which turn */}
+      <header className="sticky top-0 z-10 flex flex-wrap items-center gap-x-2 gap-y-2 border-b border-border bg-background/95 px-4 py-3 backdrop-blur sm:px-6">
+        <span
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md"
+          style={{ color: style.color, background: `color-mix(in srgb, ${style.color} 14%, transparent)` }}
+          title={style.label}
+        >
+          <Icon className="size-4" aria-hidden="true" />
+        </span>
+        <h2 className="min-w-0 truncate text-base font-semibold text-foreground" title={span.name}>
           {spanDisplayName(span)}
         </h2>
+        <span className="inline-flex items-center gap-0.5 rounded-md bg-muted pr-1 pl-2 text-xs text-muted-foreground">
+          ID
+          <CopyButton label="Copy run ID" text={span.id} />
+        </span>
+        <span className="rounded-md border border-highlight/60 bg-accent px-2 py-0.5 text-xs font-semibold text-foreground">{turnLabel}</span>
+        {actions && <div className="ml-auto flex items-center gap-1">{actions}</div>}
       </header>
 
-      {/* Measurements */}
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-b border-border px-4 py-3 text-sm">
-        <Metric label="Duration" value={formatDuration(span.latency_ms)} />
-        <Metric
-          label="Started"
-          value={`+${formatDuration(offsetMs)}`}
-          title={formatFullDateTime(parseServerDate(span.start_time))}
-        />
-        {span.first_token_ms != null && <Metric label="First token" value={formatDuration(span.first_token_ms)} />}
+      {/* What it took */}
+      <dl className="flex flex-wrap gap-x-6 gap-y-3 border-b border-border px-4 py-3 sm:px-6">
+        <Fact label="Status">
+          <span className="inline-flex items-center gap-1.5 font-sans">
+            <StatusDot status={span.status} />
+            {statusText}
+          </span>
+        </Fact>
+        <Fact label="Latency">{formatDuration(span.latency_ms)}</Fact>
+        {span.first_token_ms != null && <Fact label="First token">{formatDuration(span.first_token_ms)}</Fact>}
+        <Fact label="Started" title={formatFullDateTime(parseServerDate(span.start_time))}>
+          +{formatDuration(offsetMs)}
+        </Fact>
         {span.total_tokens > 0 && (
-          <Metric
+          <Fact
             label="Tokens"
-            value={formatTokens(span.total_tokens)}
             detail={tokenDetail(span)}
             title={`${formatTokensExact(span.total_tokens)} tokens: ${formatTokensExact(span.prompt_tokens)} in, ${formatTokensExact(span.completion_tokens)} out`}
-          />
+          >
+            {formatTokens(span.total_tokens)}
+          </Fact>
         )}
-        {span.total_cost != null && <Metric label="Cost" value={formatCost(span.total_cost)} />}
-        {span.model && (
-          <div className="col-span-2 min-w-0">
-            <dt className="text-xs text-muted-foreground">Model</dt>
-            <dd className="truncate font-mono text-sm text-foreground">{span.model}</dd>
-          </div>
+        {span.total_cost != null && <Fact label="Cost">{formatCost(span.total_cost)}</Fact>}
+        {trace && <Fact label="LLM calls">{trace.llm_calls}</Fact>}
+        {trace && (
+          <Fact label="Tool calls" detail={trace.error_count ? `${trace.error_count} failed` : undefined}>
+            {trace.tool_calls}
+          </Fact>
+        )}
+        {(span.model || (trace && trace.models.length > 0)) && (
+          <Fact label={trace && trace.models.length > 1 ? "Models" : "Model"}>
+            <span className="flex flex-wrap gap-1">
+              {(span.model ? [span.model] : (trace?.models ?? [])).map((model) => (
+                <span key={model} className="rounded bg-muted px-1.5 py-px text-xs">
+                  {model}
+                </span>
+              ))}
+            </span>
+          </Fact>
         )}
       </dl>
 
       {span.error && (
-        <div role="alert" className="mx-4 mt-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+        <div role="alert" className="mx-4 mt-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 sm:mx-6">
           <p className="flex items-center gap-1.5 text-xs font-semibold text-destructive">
             <AlertTriangle className="size-3.5" aria-hidden="true" /> Error
           </p>
@@ -86,9 +112,9 @@ export function SpanInspector({ span, offsetMs }: SpanInspectorProps) {
         </div>
       )}
 
-      {/* Payload */}
-      <div className="flex items-center justify-between gap-2 px-4 pt-3">
-        <div role="tablist" aria-label="Span data" className="inline-flex rounded-lg bg-muted p-0.5">
+      {/* Input, output, metadata */}
+      <div className="flex items-center justify-between gap-2 px-4 pt-4 sm:px-6">
+        <div role="tablist" aria-label="Run data" className="inline-flex rounded-lg bg-muted p-0.5">
           {(["input", "output", "metadata"] as const).map((value) => (
             <button
               key={value}
@@ -97,7 +123,7 @@ export function SpanInspector({ span, offsetMs }: SpanInspectorProps) {
               aria-selected={tab === value}
               onClick={() => setTab(value)}
               className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-medium capitalize transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                "rounded-md px-3 py-1 text-sm font-medium capitalize transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
                 tab === value ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -119,7 +145,7 @@ export function SpanInspector({ span, offsetMs }: SpanInspectorProps) {
           </span>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-auto px-4 pt-2 pb-4" role="tabpanel">
+      <div className="px-4 pt-3 pb-8 sm:px-6" role="tabpanel">
         {/* Keyed by tab: each tab starts with fresh fold states. */}
         {raw && payload != null ? <CodeView text={JSON.stringify(payload, null, 2)} /> : <Payload key={tab} value={payload} />}
         {truncated && (
@@ -132,12 +158,12 @@ export function SpanInspector({ span, offsetMs }: SpanInspectorProps) {
   );
 }
 
-function Metric({ label, value, detail, title }: { label: string; value: string; detail?: string; title?: string }) {
+function Fact({ label, children, detail, title }: { label: string; children: React.ReactNode; detail?: string; title?: string }) {
   return (
     <div className="min-w-0" title={title}>
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="font-mono text-sm tabular-nums text-foreground">
-        {value}
+      <dd className="mt-0.5 font-mono text-sm tabular-nums text-foreground">
+        {children}
         {detail && <span className="ml-1.5 font-sans text-xs text-muted-foreground">{detail}</span>}
       </dd>
     </div>
@@ -159,6 +185,8 @@ function Payload({ value }: { value: unknown }) {
     return <CodeView text={String((value as { _truncated: string })._truncated)} />;
   }
   if (typeof value === "string") return <TextBlock text={value} />;
+  const messages = toMessages(value);
+  if (messages) return <MessageList messages={messages} />;
   if (typeof value === "object" && !Array.isArray(value)) return <Fields value={value as Record<string, unknown>} />;
   return <CodeView text={JSON.stringify(value, null, 2)} />;
 }
@@ -174,6 +202,58 @@ function asText(value: unknown): string | null {
   return null;
 }
 
+const ROLE_OF: Record<string, TraceMessage["role"]> = {
+  human: "user",
+  user: "user",
+  HumanMessage: "user",
+  ai: "assistant",
+  assistant: "assistant",
+  AIMessage: "assistant",
+  AIMessageChunk: "assistant",
+  system: "system",
+  SystemMessage: "system",
+  tool: "tool",
+  ToolMessage: "tool",
+};
+
+/** A message's content as text: a string, or the text parts of a list of parts. */
+function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => (typeof part === "string" ? part : typeof (part as { text?: unknown })?.text === "string" ? (part as { text: string }).text : ""))
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/** A LangChain message list (plain or serialized) as messages; null when the value isn't one. */
+function toMessages(value: unknown): TraceMessage[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const items: unknown[] = value.length === 1 && Array.isArray(value[0]) ? value[0] : value;
+  const messages: TraceMessage[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") return null;
+    const outer = item as Record<string, unknown>;
+    const data = (outer.kwargs && typeof outer.kwargs === "object" ? outer.kwargs : outer) as Record<string, unknown>;
+    const kind = Array.isArray(outer.id) ? String(outer.id[outer.id.length - 1]) : String(data.type ?? data.role ?? "");
+    const role = ROLE_OF[kind];
+    if (!role || !("content" in data)) return null;
+    const calls = Array.isArray(data.tool_calls)
+      ? (data.tool_calls as { name?: unknown; args?: unknown }[]).map((call) => ({
+          name: typeof call?.name === "string" ? call.name : null,
+          args: call?.args,
+        }))
+      : [];
+    messages.push({
+      role,
+      content: contentText(data.content),
+      name: typeof data.name === "string" ? data.name : undefined,
+      tool_calls: calls.length ? calls : undefined,
+    });
+  }
+  return messages;
+}
+
 /** A tool's or step's inputs/outputs: each field under its name, as text where it is text. */
 function Fields({ value }: { value: Record<string, unknown> }) {
   const entries = Object.entries(value).filter(([, v]) => v != null && v !== "");
@@ -181,11 +261,18 @@ function Fields({ value }: { value: Record<string, unknown> }) {
   return (
     <div className="flex flex-col gap-3">
       {entries.map(([key, field]) => {
-        const text = asText(field);
+        const messages = toMessages(field);
+        const text = messages ? null : asText(field);
         return (
           <section key={key} className="min-w-0">
             <h3 className="mb-1 font-mono text-[11px] font-semibold text-muted-foreground">{key}</h3>
-            {text != null ? <TextBlock text={text} /> : <CodeView text={JSON.stringify(field, null, 2)} />}
+            {messages ? (
+              <MessageList messages={messages} />
+            ) : text != null ? (
+              <TextBlock text={text} />
+            ) : (
+              <CodeView text={JSON.stringify(field, null, 2)} />
+            )}
           </section>
         );
       })}

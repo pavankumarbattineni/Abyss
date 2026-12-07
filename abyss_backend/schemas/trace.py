@@ -99,6 +99,9 @@ class TraceThreadSummary(BaseModel):
     first_start: datetime
     last_start: datetime
     p50_latency_ms: Optional[int] = None
+    p99_latency_ms: Optional[int] = None
+    # The latest failed trace's error, if any trace failed.
+    last_error: Optional[str] = None
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int

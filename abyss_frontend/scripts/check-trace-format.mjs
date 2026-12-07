@@ -27,7 +27,7 @@ const bundled = await build({
     },
   }],
 });
-const { formatCost, formatTokens, formatTokensExact, previewLine } = await import(
+const { formatCost, formatTokens, formatTokensExact, previewLine, topModels } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 );
 
@@ -57,4 +57,20 @@ assert.equal(previewLine("```visual\n{\"format\":\"image\",\"images\":[{\"src\":
 assert.equal(previewLine("## Places\n- [Taj Mahal](https://x) at dawn"), "Places Taj Mahal at dawn");
 assert.equal(previewLine("   "), null);
 assert.equal(previewLine("Used *web_search* twice"), "Used web_search twice");
+// Token usage by model: the top five, the rest as "Others", nothing lost.
+const tally = (model, total) => ({
+  model, provider: "x", input_tokens: total - 10, uncached_input_tokens: total - 30, cache_read_tokens: 15, cache_write_tokens: 5,
+  output_tokens: 10, reasoning_tokens: 2, total_tokens: total, cost_usd: total / 1e6, calls: 1,
+});
+const seven = [100, 700, 300, 500, 200, 600, 400].map((t, i) => tally(`m${i}`, t));
+const rows = topModels(seven);
+assert.deepEqual(rows.map((r) => r.model), ["m1", "m5", "m3", "m6", "m2", "Others"]);
+assert.deepEqual(rows[5].others, ["m4", "m0"]);
+assert.equal(rows[5].total_tokens, 300);
+assert.equal(rows[5].calls, 2);
+for (const key of ["total_tokens", "input_tokens", "output_tokens", "cache_read_tokens", "calls"]) {
+  assert.equal(rows.reduce((s, r) => s + r[key], 0), seven.reduce((s, r) => s + r[key], 0), `topModels keeps every ${key}`);
+}
+assert.equal(topModels(seven.slice(0, 5)).length, 5);
+assert.equal(topModels(seven.slice(0, 5)).some((r) => r.others), false);
 console.log("trace-format: all cases pass");
