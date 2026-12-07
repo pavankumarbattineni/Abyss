@@ -1,9 +1,10 @@
 import { useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { usePathname } from "next/navigation";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { type SpreadsheetData, spreadsheetSchema } from "@/lib/visuals/schemas";
+import { computeWorkbook, readWorkbook } from "@/lib/visuals/workbook";
 import type { ArtifactType } from "@/types";
 import { ENTRY_FILES, type PreviewKind, type ProjectFiles } from "./code-preview";
 
@@ -19,7 +20,7 @@ const CODE: Record<ArtifactType, { language: string; extension: string; mime: st
   html: { language: "html", extension: "html", mime: "text/html" },
   react: { language: "jsx", extension: "jsx", mime: "text/javascript" },
   markdown: { language: "markdown", extension: "md", mime: "text/markdown" },
-  // Its code is the workbook's JSON; its download is the .xlsx (workbookBlob).
+  // Its code is the workbook's JSON; its download is the .xlsx (workbookXlsx).
   spreadsheet: { language: "json", extension: "json", mime: "application/json" },
 };
 
@@ -29,22 +30,6 @@ export const artifactLanguage = (type: ArtifactType) => CODE[type].language;
 export const artifactPreviewKind = (type: ArtifactType): PreviewKind | null =>
   type === "html" ? "html" : type === "react" ? "react" : null;
 
-/**
- * A spreadsheet artifact's workbook, read with the chat spreadsheet block's
- * rules (sheet names made Excel-safe, rows padded to their columns); null when
- * its JSON can't be read. The file is named after the workbook, else the artifact.
- */
-export function parseWorkbook(content: string, title: string): SpreadsheetData | null {
-  let json: unknown;
-  try {
-    json = JSON.parse(content);
-  } catch {
-    return null;
-  }
-  if (!json || typeof json !== "object" || Array.isArray(json)) return null;
-  const parsed = spreadsheetSchema.safeParse({ ...json, format: "spreadsheet", title });
-  return parsed.success ? parsed.data : null;
-}
 
 const slugOf = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "artifact";
 
@@ -81,6 +66,22 @@ export const artifactKeys = {
   // A page's saved data (its localStorage), shared by all its versions.
   data: (id: string) => ["artifacts", "data", id] as const,
 };
+
+/**
+ * A spreadsheet version's workbook with its formulas worked out (null when its
+ * JSON can't be read as one), shared by its card and the viewer: worked out once.
+ */
+export function useComputedWorkbook(id: string, version: number | undefined, content: string | undefined) {
+  return useQuery({
+    queryKey: [...artifactKeys.version(id, version ?? 0), "workbook"],
+    queryFn: async () => {
+      const book = readWorkbook(content ?? "");
+      return book ? computeWorkbook(book) : null;
+    },
+    enabled: version !== undefined && content !== undefined,
+    staleTime: Infinity,
+  });
+}
 
 /**
  * The artifact viewer, opened from any card through the URL

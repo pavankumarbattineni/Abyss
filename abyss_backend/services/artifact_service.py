@@ -344,9 +344,17 @@ def check_workbook(content: str) -> None:
         raise ArtifactError(f"The spreadsheet isn't valid JSON (line {exc.lineno}, column {exc.colno}: {exc.msg}).") from None
     sheets = data.get("sheets") if isinstance(data, dict) else None
     if not isinstance(sheets, list) or not sheets:
-        raise ArtifactError(f"No sheets. {_SPREADSHEET_SHAPE}")
+        from services.workbook_check import CELLS_SHAPE
+
+        raise ArtifactError(f"No sheets. {CELLS_SHAPE}")
     if len(sheets) > SPREADSHEET_MAX_SHEETS:
         raise ArtifactError(f"{len(sheets)} sheets; at most {SPREADSHEET_MAX_SHEETS}.")
+    if any(isinstance(sheet, dict) and "cells" in sheet for sheet in sheets):
+        from services.workbook_check import check_cells_workbook  # it raises this module's ArtifactError
+
+        check_cells_workbook(sheets)
+        return
+    # The older form: typed columns, then rows of plain values.
     for s, sheet in enumerate(sheets, 1):
         where = f"Sheet {s}" + (f" ({sheet['name']})" if isinstance(sheet, dict) and isinstance(sheet.get("name"), str) else "")
         columns = sheet.get("columns") if isinstance(sheet, dict) else None

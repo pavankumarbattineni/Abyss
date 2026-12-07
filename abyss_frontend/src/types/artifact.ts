@@ -1,6 +1,6 @@
 /**
  * html: a web page; react: a component (export default); markdown: a document;
- * spreadsheet: an Excel workbook, stored as JSON (lib/artifacts.ts parseWorkbook).
+ * spreadsheet: an Excel workbook, stored as JSON (lib/visuals/workbook.ts readWorkbook).
  */
 export type ArtifactType = "html" | "react" | "markdown" | "spreadsheet";
 

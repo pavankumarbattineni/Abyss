@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -38,7 +38,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui";
-import { SpreadsheetVisual } from "@/components/visuals/spreadsheet";
 import {
   ARTIFACT_TYPE_LABELS,
   artifactEntryFile,
@@ -48,14 +47,15 @@ import {
   artifactLanguage,
   artifactPreviewKind,
   fileLanguage,
-  parseWorkbook,
   useArtifactBesideChat,
   useArtifactViewer,
+  useComputedWorkbook,
 } from "@/lib/artifacts";
 import { formatCode } from "@/lib/format-code";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { parseServerDate } from "@/lib/server-date";
-import { fileBase, workbookBlob } from "@/lib/visuals/spreadsheet";
+import { fileBase } from "@/lib/visuals/spreadsheet";
+import { workbookXlsx } from "@/lib/visuals/workbook";
 import { cn } from "@/lib/utils";
 import { artifactService } from "@/services";
 import type { ArtifactDetail } from "@/types";
@@ -63,6 +63,7 @@ import { downloadBlob } from "@/utils/download";
 import { copyText } from "../block-actions";
 import { CodeBlock } from "../code-block";
 import { CodePreview } from "../code-preview";
+import { WorkbookGrid } from "./workbook-grid";
 import { ConfirmDialog } from "../confirm-dialog";
 import { MarkdownContent } from "../markdown-content";
 import { useSavedData } from "./use-saved-data";
@@ -231,8 +232,7 @@ function ArtifactViewer({ id, version, besideThread, expand, onOpenChat }: Artif
   const shownCode = files && openFile !== entryFile ? files[openFile] : code;
   // A spreadsheet's workbook, shown as its sheets and saved as .xlsx (its code is the JSON).
   const isSheet = detail?.type === "spreadsheet";
-  const title = detail?.title ?? "";
-  const workbook = useMemo(() => (isSheet && content ? parseWorkbook(content.content, title) : null), [isSheet, title, content]);
+  const { data: workbook, isPending: workbookPending } = useComputedWorkbook(id, isSheet ? content?.version : undefined, isSheet ? content?.content : undefined);
   // A page's saved data, and a run count: clearing it starts the page over.
   const pageKind = detail ? artifactPreviewKind(detail.type) : null;
   const { storage, loading: dataLoading } = useSavedData(id, !!pageKind);
@@ -248,7 +248,7 @@ function ArtifactViewer({ id, version, besideThread, expand, onOpenChat }: Artif
     if (detail.type === "spreadsheet") {
       if (!workbook) return;
       try {
-        downloadBlob(await workbookBlob(workbook.sheets), `${fileBase(workbook.filename ?? detail.title)}.xlsx`);
+        downloadBlob(await workbookXlsx(workbook), `${fileBase(workbook.filename ?? detail.title)}.xlsx`);
       } catch {
         toast.error("The Excel file couldn't be created. Try again.");
       }
@@ -495,10 +495,10 @@ function ArtifactViewer({ id, version, besideThread, expand, onOpenChat }: Artif
           />
         ) : detail.type === "spreadsheet" ? (
           workbook ? (
-            // A new key per version: tabs, search and sort start over.
-            <div key={`${id}-${content.version}`} className="h-full p-3 sm:p-4">
-              <SpreadsheetVisual data={workbook} csv={false} fill />
-            </div>
+            // A new key per version: its first sheet and cell again.
+            <WorkbookGrid key={`${id}-${content.version}`} book={workbook} />
+          ) : workbookPending ? (
+            <div className="h-full animate-pulse bg-muted/30" />
           ) : (
             <p className="mx-auto max-w-md px-6 py-16 text-center font-sans text-sm text-muted-foreground">
               This version&apos;s data can&apos;t be read as a workbook. View its code to see it.
