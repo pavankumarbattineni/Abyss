@@ -160,6 +160,7 @@ export function ArtifactViewerHost() {
         version={viewer.version}
         besideThread={canBeside ? threadId : null}
         expand={canBeside ? { expanded, toggle: () => setExpanded((value) => !value) } : null}
+        onOpenChat={() => setExpanded(false)}
       />
     </section>
   );
@@ -175,9 +176,11 @@ interface ArtifactViewerProps {
   besideThread: string | null;
   /** On a chat page with room for both: expand over the chat, or bring it back beside. */
   expand: { expanded: boolean; toggle: () => void } | null;
+  /** Going to its chat: the artifact goes along, beside the chat (not expanded over it). */
+  onOpenChat: () => void;
 }
 
-function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerProps) {
+function ArtifactViewer({ id, version, besideThread, expand, onOpenChat }: ArtifactViewerProps) {
   const viewer = useArtifactViewer();
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<"preview" | "code">("preview");
@@ -434,11 +437,15 @@ function ArtifactViewer({ id, version, besideThread, expand }: ArtifactViewerPro
             </Button>
           </Hint>
         )}
-        {/* Not when that chat is the one it's open on. */}
+        {/* Not when that chat is the one it's open on. The artifact stays open, the
+            version shown included: beside the chat on a wide screen, over it otherwise. */}
         {detail && detail.thread_id !== besideThread && (
           <Hint label="Open the chat">
             <Button variant="ghost" size="icon-sm" aria-label="Open the chat" className="shrink-0" asChild>
-              <Link href={`/agents/${detail.agent_id}/threads/${detail.thread_id}`}>
+              <Link
+                href={`/agents/${detail.agent_id}/threads/${detail.thread_id}?artifact=${id}${version ? `&v=${version}` : ""}`}
+                onClick={onOpenChat}
+              >
                 <MessagesSquare className="size-4" />
               </Link>
             </Button>
