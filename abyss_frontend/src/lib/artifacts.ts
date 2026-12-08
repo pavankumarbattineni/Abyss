@@ -1,10 +1,13 @@
 import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { usePathname } from "next/navigation";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { computeWorkbook, readWorkbook } from "@/lib/visuals/workbook";
+import { fileBase } from "@/lib/visuals/spreadsheet";
+import { type ComputedWorkbook, computeWorkbook, readWorkbook, workbookXlsx } from "@/lib/visuals/workbook";
+import { artifactService } from "@/services";
+import { downloadBlob } from "@/utils/download";
 import type { ArtifactType } from "@/types";
 import { ENTRY_FILES, type PreviewKind, type ProjectFiles } from "./code-preview";
 
@@ -73,14 +76,38 @@ export const artifactKeys = {
  */
 export function useComputedWorkbook(id: string, version: number | undefined, content: string | undefined) {
   return useQuery({
-    queryKey: [...artifactKeys.version(id, version ?? 0), "workbook"],
-    queryFn: async () => {
-      const book = readWorkbook(content ?? "");
-      return book ? computeWorkbook(book) : null;
-    },
+    ...workbookQuery(id, version ?? 0, content ?? ""),
     enabled: version !== undefined && content !== undefined,
+  });
+}
+
+const workbookQuery = (id: string, version: number, content: string) => ({
+  queryKey: [...artifactKeys.version(id, version), "workbook"],
+  queryFn: async () => {
+    const book = readWorkbook(content);
+    return book ? computeWorkbook(book) : null;
+  },
+  staleTime: Infinity,
+});
+
+/** Saves a workbook as its .xlsx, named after the workbook, else the artifact. */
+export async function downloadWorkbook(book: ComputedWorkbook, title: string) {
+  downloadBlob(await workbookXlsx(book), `${fileBase(book.filename ?? title)}.xlsx`);
+}
+
+/**
+ * Saves a spreadsheet version as .xlsx without opening it (a chat card's
+ * Download): its content and workbook come from the cache when already there.
+ */
+export async function downloadWorkbookVersion(queryClient: QueryClient, id: string, version: number, title: string) {
+  const content = await queryClient.fetchQuery({
+    queryKey: artifactKeys.version(id, version),
+    queryFn: () => artifactService.getVersion(id, version),
     staleTime: Infinity,
   });
+  const book = await queryClient.fetchQuery(workbookQuery(id, version, content.content));
+  if (!book) throw new Error("This version can't be read as a workbook.");
+  await downloadWorkbook(book, title);
 }
 
 /**

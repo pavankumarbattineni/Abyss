@@ -5,12 +5,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText } from "lucide-react";
 
 import { artifactKeys, artifactPreviewKind, artifactLanguage, useComputedWorkbook } from "@/lib/artifacts";
-import { cn } from "@/lib/utils";
-import { type ComputedWorkbook, cellAlign, formatResult } from "@/lib/visuals/workbook";
+import type { ComputedWorkbook } from "@/lib/visuals/workbook";
 import { artifactService } from "@/services";
 import type { ArtifactType } from "@/types";
 import { CodePreview } from "../code-preview";
-import { CELL_LOOK } from "./workbook-grid";
+import { SHEET_FONT, SheetTable, sheetTableWidth, useSheetLayout } from "./workbook-grid";
 
 interface ArtifactThumbnailProps {
   id: string;
@@ -142,46 +141,44 @@ export function ArtifactThumbnail({ id, type, version, excerpt, thumbnailVersion
   );
 }
 
-/** The top left of a workbook's first sheet, worked out and styled, on white paper like the file. */
+/** How much of the first sheet a card shows: its top left, as Excel opens it. */
+const PICTURE = { rows: 16, minColumns: 6, minWidth: 360, maxWidth: 640 };
+
+/**
+ * The top left of a workbook's first sheet, exactly as the viewer (and
+ * Excel) draws it -- column letters, row numbers, gridlines, styles, A1
+ * selected in green -- at its real size, scaled down to fit the card.
+ */
 function WorkbookThumbnail({ book }: { book: ComputedWorkbook | null }) {
-  const sheet = book?.sheets[0];
-  if (!book || !sheet) return <div className="size-full bg-muted/30" />;
-  const columns = Math.min(Math.max(sheet.columns, 4), 5);
+  const box = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const node = box.current;
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  if (!book?.sheets[0]) return <div className="size-full bg-white" />;
   return (
-    <table
-      className="w-full table-fixed border-collapse bg-white text-[9px] leading-tight text-[#1f1f1f] [color-scheme:light]"
-      style={{ fontFamily: "Calibri, Carlito, 'Segoe UI', Arial, sans-serif" }}
+    <div ref={box} className="relative size-full overflow-hidden bg-white [color-scheme:light]">
+      {width > 0 && <ScaledSheet book={book} width={width} />}
+    </div>
+  );
+}
+
+function ScaledSheet({ book, width }: { book: ComputedWorkbook; width: number }) {
+  const layout = useSheetLayout(book, 0);
+  // Drawn about twice the card's width, so a small card still shows a few columns.
+  const drawn = Math.min(Math.max(width * 2, PICTURE.minWidth), PICTURE.maxWidth);
+  let columns = 0;
+  while (columns < 26 && (columns < PICTURE.minColumns || sheetTableWidth(layout, columns) < drawn)) columns++;
+  return (
+    <div
+      className="absolute top-0 left-0 origin-top-left text-[13px] text-[#1f1f1f]"
+      style={{ width: drawn, transform: `scale(${width / drawn})`, fontFamily: SHEET_FONT }}
     >
-      <tbody>
-        {Array.from({ length: 12 }, (_, r) => (
-          <tr key={r} className="h-[15px]">
-            {Array.from({ length: columns }, (_, c) => {
-              // A title or note alone on its row runs across it, as in the sheet.
-              const row = sheet.cells[r] ?? [];
-              const alone = (row[0]?.style === "title" || row[0]?.style === "note") && row.slice(1).every((x) => !x);
-              if (alone && c > 0) return null;
-              const cell = row[c] ?? null;
-              const value = book.values[0][r]?.[c] ?? null;
-              const align = cellAlign(value, cell);
-              return (
-                <td
-                  key={c}
-                  colSpan={alone ? columns : undefined}
-                  className={cn(
-                    "truncate border border-[#e1e1e1] px-1",
-                    align === "right" && "text-right tabular-nums",
-                    align === "center" && "text-center",
-                    cell?.style && CELL_LOOK[cell.style],
-                    cell?.style === "title" && "text-[10px]",
-                  )}
-                >
-                  {formatResult(value, cell)}
-                </td>
-              );
-            })}
-          </tr>
-        ))}
-      </tbody>
-    </table>
+      <SheetTable layout={layout} rowCount={PICTURE.rows} colCount={columns} selected={{ row: 0, col: 0 }} />
+    </div>
   );
 }

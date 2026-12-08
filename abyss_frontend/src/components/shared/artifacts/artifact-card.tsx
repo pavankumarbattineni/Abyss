@@ -1,9 +1,12 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { ChevronRight, Download, Ellipsis, ExternalLink, Sheet } from "lucide-react";
+import { toast } from "sonner";
 
-import { ARTIFACT_TYPE_LABELS, useArtifactViewer } from "@/lib/artifacts";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui";
+import { ARTIFACT_TYPE_LABELS, downloadWorkbookVersion, useArtifactViewer } from "@/lib/artifacts";
 import { cn } from "@/lib/utils";
 import type { ArtifactType } from "@/types";
 import { RelativeTime } from "../relative-time";
@@ -35,9 +38,12 @@ interface ArtifactCardProps {
 /** An artifact: opens it full screen. */
 export function ArtifactCard({ id, title, type, version, layout, updatedAt, detail, note, excerpt, thumbnailVersion, compact = false }: ArtifactCardProps) {
   const viewer = useArtifactViewer();
-  // A spreadsheet is an Excel file: its card says so.
-  const label = type === "spreadsheet" ? `${ARTIFACT_TYPE_LABELS[type]} · XLSX` : ARTIFACT_TYPE_LABELS[type];
+  const label = ARTIFACT_TYPE_LABELS[type];
   const open = () => viewer.open(id, layout === "inline" ? version : undefined);
+
+  // In an answer, a spreadsheet is an Excel file: a file card, as Excel files are shown.
+  if (layout === "inline" && type === "spreadsheet")
+    return <WorkbookFileCard id={id} title={title} version={version} note={note} onOpen={open} />;
 
   if (layout === "inline") {
     return (
@@ -85,12 +91,61 @@ export function ArtifactCard({ id, title, type, version, layout, updatedAt, deta
   );
 }
 
+/**
+ * A spreadsheet in an answer, as an Excel file: a green card with the
+ * spreadsheet mark, its name and "Spreadsheet · XLSX"; Download saves this
+ * version's .xlsx without opening it, the menu opens or downloads it.
+ */
+function WorkbookFileCard({ id, title, version, note, onOpen }: { id: string; title: string; version: number; note?: string; onOpen: () => void }) {
+  const queryClient = useQueryClient();
+  const download = () =>
+    downloadWorkbookVersion(queryClient, id, version, title).catch(() => toast.error("The Excel file couldn't be created. Try again."));
+  const action =
+    "flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[#217346]/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:hover:bg-white/10";
+  return (
+    <div className="group/artifact my-3 flex w-full max-w-md items-center gap-1 rounded-xl border border-[#cfe6d6] bg-[#f1f8f3] p-2 pr-2 font-sans transition-colors hover:border-[#217346]/40 dark:border-[#2b3f30] dark:bg-[#1b281e] dark:hover:border-[#3f6b4b]">
+      <button
+        type="button"
+        onClick={onOpen}
+        title={`Version ${version}${note ? ` · ${note}` : ""}`}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg p-1 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      >
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-[#dcefe2] text-[#217346] dark:bg-[#183a23] dark:text-[#4ec274]">
+          <Sheet className="size-5" aria-hidden="true" />
+        </span>
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-medium text-foreground">{title}</span>
+          <span className="block truncate text-xs text-muted-foreground">Spreadsheet · XLSX</span>
+        </span>
+      </button>
+      <button type="button" onClick={download} aria-label="Download Excel" title="Download" className={action}>
+        <Download className="size-4" aria-hidden="true" />
+      </button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" aria-label="More" className={action}>
+            <Ellipsis className="size-4" aria-hidden="true" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={onOpen}>
+            <ExternalLink /> Open
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={download}>
+            <Download /> Download Excel
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
 /** Each type's frame colour: a page, a component and a document tell apart at a glance. */
 const FRAME_TINT: Record<ArtifactType, string> = {
   html: "bg-primary/20",
   react: "bg-highlight-soft",
   markdown: "bg-muted",
-  spreadsheet: "bg-success-soft",
+  spreadsheet: "bg-[#217346]/15 dark:bg-[#217346]/30",
 };
 
 /** The preview as a page set in a tinted frame: space left, right and above, cut off at the bottom. */

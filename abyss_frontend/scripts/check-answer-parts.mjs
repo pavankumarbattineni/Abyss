@@ -110,7 +110,7 @@ const thoughts = [
 assert.equal(formatElapsed(workTime(thoughts)), "1m 14s"); // thoughts and tool calls together
 assert.equal(workTime([{ kind: "delegation", durationMs: 5_000 }]), undefined);
 
-// Artifacts: a saved write is its own card part, where it was written; a running
+// Artifacts: a saved write is its own card part, after all the answer's text; a running
 // write is a "writing" card; a read or a rejected write stays an ordinary step.
 const saved = { artifact_id: "a1", title: "Pricing", type: "html", version: 2, note: "Blue header" };
 const write = { kind: "tool_call", id: "w", agent: "agent", toolName: "edit_artifact", status: "succeeded", artifact: true, at: 6, output: JSON.stringify(saved) };
@@ -121,8 +121,14 @@ assert.equal(artifactCard({ ...write, output: "Error: Edit 1: the text to replac
 assert.deepEqual(artifactCard({ ...write, status: "running", output: undefined, input: '{"title":"Pricing","content_chars":1200}' }), { status: "writing", title: "Pricing", chars: 1200 });
 assert.deepEqual(
   answerParts("Intro.Done.", [read, write]).map((part) => part.kind),
-  ["text", "activity", "artifact", "text"],
+  ["text", "activity", "text", "artifact"],
 );
+// A card written between two steps doesn't split them: one group, then the text, then the card.
+const think = { kind: "thought", id: "t1", agent: "agent", content: "Planning", at: 0 };
+const think2 = { kind: "thought", id: "t2", agent: "agent", content: "Checking", at: 0 };
+const laid = answerParts("All done.", [think, { ...write, at: 0 }, think2]);
+assert.deepEqual(laid.map((part) => part.kind), ["activity", "text", "artifact"]);
+assert.deepEqual(laid[0].items.map((item) => item.id), ["t1", "t2"]);
 
 // The same artifact changed twice in one answer: a card for each version, in order.
 const v3 = { ...write, id: "w3", at: 6, output: JSON.stringify({ ...saved, version: 3 }) };
