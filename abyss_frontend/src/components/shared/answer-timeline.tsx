@@ -56,7 +56,9 @@ export function AnswerTimeline({ content, trace, isStreaming, agentNames = {} }:
     // A thought that never got any text (the model went straight to acting) has nothing to show;
     // background steps are left out (lib/reasoning BACKGROUND_STEPS).
     const items = visibleSteps(trace.timeline).filter((item) => !(item.kind === "thought" && !item.content.trim() && !isStreaming));
-    const laidOut = answerParts(content, items);
+    // Its artifacts are the answer's result: shown once it has finished, after all its text
+    // (while it runs, the code being written shows below it in the draft panel).
+    const laidOut = answerParts(content, items).filter((part) => !(isStreaming && part.kind === "artifact"));
     // Only a background step running after the text so far: a live heading with no steps.
     if (busyWith && laidOut.at(-1)?.kind !== "activity") laidOut.push({ kind: "activity", items: [] });
     return laidOut;
@@ -66,7 +68,7 @@ export function AnswerTimeline({ content, trace, isStreaming, agentNames = {} }:
     <div className="flex min-w-0 flex-col">
       {parts.map((part, index) => {
         const isLast = index === parts.length - 1;
-        if (part.kind === "artifact") return <ArtifactPart key={part.item.id} item={part.item} live={isStreaming} />;
+        if (part.kind === "artifact") return <ArtifactPart key={part.item.id} item={part.item} />;
         return part.kind === "text" ? (
           <MarkdownContent key={`text-${index}`} content={part.text} isStreaming={isStreaming && isLast} />
         ) : (
@@ -89,16 +91,14 @@ export function AnswerTimeline({ content, trace, isStreaming, agentNames = {} }:
 }
 
 /**
- * An artifact the agent wrote or changed at this point: its card (lib/reasoning
- * artifactCard). Until the answer ends it stays "Writing…": the agent may still
- * add to it (a page built in parts) or fix it, and a half-written page would
- * open as a broken preview.
+ * An artifact the answer wrote or changed: its card (lib/reasoning
+ * artifactCard), after the answer's text once it has finished. A write that
+ * never finished (a stopped answer) stays "Writing…".
  */
-function ArtifactPart({ item, live }: { item: Extract<TimelineItem, { kind: "tool_call" }>; live: boolean }) {
+function ArtifactPart({ item }: { item: Extract<TimelineItem, { kind: "tool_call" }> }) {
   const card = artifactCard(item);
   if (!card) return null;
   if (card.status === "writing") return <ArtifactWritingCard title={card.title} chars={card.chars} />;
-  if (live) return <ArtifactWritingCard title={card.ref.title} chars={0} />;
   const { ref } = card;
   return (
     <ArtifactCard id={ref.artifact_id} title={ref.title} type={ref.type} version={ref.version} note={ref.note} layout="inline" />

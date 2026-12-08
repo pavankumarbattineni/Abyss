@@ -43,6 +43,7 @@ import {
   artifactEntryFile,
   artifactFile,
   artifactZip,
+  downloadWorkbook,
   artifactKeys,
   artifactLanguage,
   artifactPreviewKind,
@@ -54,8 +55,6 @@ import {
 import { formatCode } from "@/lib/format-code";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { parseServerDate } from "@/lib/server-date";
-import { fileBase } from "@/lib/visuals/spreadsheet";
-import { workbookXlsx } from "@/lib/visuals/workbook";
 import { cn } from "@/lib/utils";
 import { artifactService } from "@/services";
 import type { ArtifactDetail } from "@/types";
@@ -248,7 +247,7 @@ function ArtifactViewer({ id, version, besideThread, expand, onOpenChat }: Artif
     if (detail.type === "spreadsheet") {
       if (!workbook) return;
       try {
-        downloadBlob(await workbookXlsx(workbook), `${fileBase(workbook.filename ?? detail.title)}.xlsx`);
+        await downloadWorkbook(workbook, detail.title);
       } catch {
         toast.error("The Excel file couldn't be created. Try again.");
       }
