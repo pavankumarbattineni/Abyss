@@ -179,7 +179,9 @@ export function buildReasoningTrace(steps: ReasoningStep[]): ReasoningTrace {
  * saved before steps recorded it, or a specialist's step) stays with the one
  * before it -- so an old message shows its steps before its text, as it did.
  * Text that is only whitespace (the blank line joining two parts) doesn't
- * split a group.
+ * split a group. The artifacts it wrote come last, after all its text, as the
+ * answer's result: a card never sits between the thinking and the text, and
+ * the steps before and after one stay one group.
  */
 export function answerParts(content: string, timeline: TimelineItem[]): AnswerPart[] {
   const parts: AnswerPart[] = [];
@@ -193,10 +195,15 @@ export function answerParts(content: string, timeline: TimelineItem[]): AnswerPa
     const key = item.kind === "tool_call" ? versionKey(artifactCard(item)) : null;
     if (key) lastSave.set(key, item);
   }
+  const cards: AnswerPart[] = [];
   for (const item of timeline) {
     const card = item.kind === "tool_call" ? artifactCard(item) : null;
     const key = versionKey(card);
     if (key && lastSave.get(key) !== item) continue;
+    if (card && item.kind === "tool_call") {
+      cards.push({ kind: "artifact", item });
+      continue;
+    }
     const at = outsideCodeBlock(content, Math.min(Math.max(item.at ?? lastAt, lastAt), content.length));
     lastAt = at;
     if (at > cursor) {
@@ -205,13 +212,12 @@ export function answerParts(content: string, timeline: TimelineItem[]): AnswerPa
       if (text.trim()) parts.push({ kind: "text", text });
     }
     const last = parts.at(-1);
-    if (card && item.kind === "tool_call") parts.push({ kind: "artifact", item });
-    else if (last?.kind === "activity") last.items.push(item);
+    if (last?.kind === "activity") last.items.push(item);
     else parts.push({ kind: "activity", items: [item] });
   }
   const rest = content.slice(cursor);
   if (rest.trim()) parts.push({ kind: "text", text: rest });
-  return parts;
+  return [...parts, ...cards];
 }
 
 /** A split point never falls inside a ``` code block (a diagram, a visual, a
