@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -60,6 +61,12 @@ _CONTEXT_LINES = 2
 _HINT_CANDIDATES = 2
 _HINT_MAX_LINES = 8
 _EXCERPT_MAX_CHARS = 1500
+# A line longer than this (minified code) is never shown whole in an excerpt:
+# only the part around what it is shown for -- a match, a change -- or its
+# start, so one long line can't crowd out the lines that matter.
+_LONG_LINE = 400
+_AROUND_CHARS = 150
+_MAX_PARTS = 3
 
 
 def _normalized(text: str) -> tuple[str, list[int]]:
@@ -207,8 +214,32 @@ def _windows(ranges: list[tuple[int, int]], total: int, context: int = 0) -> lis
     return merged
 
 
-def _excerpt(lines: list[str], windows: list[tuple[int, int]], max_chars: int = _EXCERPT_MAX_CHARS) -> str:
-    """The windows' lines, numbered, "..." between them; cut at about `max_chars`."""
+# Columns (0-based) of lines worth showing in a long line, by line number.
+Focus = dict[int, list[int]]
+
+
+def line_rows(n: int, line: str, width: int, focus: list[int] | None = None) -> list[str]:
+    """Line `n` numbered as the agent reads it. A long line shows only the
+    parts around `focus` (else its start), each headed by the columns it
+    covers (1-based) -- the text after that header is exact, to copy from."""
+    if len(line) <= _LONG_LINE:
+        return [f"{n:>{width}}| {line}"]
+    parts: list[tuple[int, int]] = [] if focus else [(0, 2 * _AROUND_CHARS)]
+    for col in sorted(set(focus or ())):
+        start, end = max(0, col - _AROUND_CHARS), min(len(line), col + _AROUND_CHARS)
+        if parts and start <= parts[-1][1]:
+            parts[-1] = (parts[-1][0], max(parts[-1][1], end))
+        elif len(parts) < _MAX_PARTS:
+            parts.append((start, end))
+    return [f"{n:>{width}}| [columns {a + 1:,}-{b:,} of {len(line):,}] {line[a:b]}" for a, b in parts]
+
+
+def _excerpt(
+    lines: list[str], windows: list[tuple[int, int]], max_chars: int = _EXCERPT_MAX_CHARS,
+    focus: Focus | None = None, cut: Callable[[int], str] | None = None,
+) -> str:
+    """The windows' lines, numbered, "..." between them; cut at about
+    `max_chars` with `cut(line)` saying what's left out (by default where to read on)."""
     width = len(str(len(lines)))
     rows: list[str] = []
     used = 0
@@ -216,23 +247,35 @@ def _excerpt(lines: list[str], windows: list[tuple[int, int]], max_chars: int = 
         if i:
             rows.append("...")
         for n in range(a, b + 1):
-            row = f"{n:>{width}}| {lines[n - 1]}"
-            if rows and used + len(row) > max_chars:
-                rows.append(f"... (cut: read_artifact from line {n} for the rest)")
+            shown = line_rows(n, lines[n - 1], width, (focus or {}).get(n))
+            size = sum(len(row) + 1 for row in shown)
+            if rows and used + size > max_chars:
+                rows.append(cut(n) if cut else f"... (cut: read_artifact from line {n} for the rest)")
                 return "\n".join(rows)
-            rows.append(row)
-            used += len(row) + 1
+            rows += shown
+            used += size
     return "\n".join(rows)
 
 
 def changed_lines(content: str, spans: Spans) -> str:
     """The lines an edit changed, with a little context, numbered: what the
-    agent sees instead of reading the artifact again."""
+    agent sees instead of reading the artifact again (a long line: around
+    each change in it)."""
     if not spans:
         return ""
     lines = content.split("\n")
-    ranges = [(content.count("\n", 0, a) + 1, content.count("\n", 0, max(a, b - 1)) + 1) for a, b in spans]
-    return _excerpt(lines, _windows(ranges, len(lines), _CONTEXT_LINES))
+    starts = [0]
+    for line in lines[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+    focus: Focus = {}
+    ranges = []
+    for a, b in spans:
+        first, last = content.count("\n", 0, a) + 1, content.count("\n", 0, max(a, b - 1)) + 1
+        ranges.append((first, last))
+        focus.setdefault(first, []).append(a - starts[first - 1])
+        for n in range(first + 1, last + 1):
+            focus.setdefault(n, []).append(0)
+    return _excerpt(lines, _windows(ranges, len(lines), _CONTEXT_LINES), focus=focus)
 
 
 def numbered(content: str, start: int = 1, end: int | None = None) -> str:
@@ -244,16 +287,42 @@ def numbered(content: str, start: int = 1, end: int | None = None) -> str:
     return "\n".join(f"{n:>{width}}| {lines[n - 1]}" for n in range(max(start, 1), end + 1))
 
 
-def find_lines(content: str, text: str, context: int = 3, max_matches: int = 12) -> tuple[str, int]:
-    """The lines containing `text` (any case) with `context` lines around
-    them, numbered (the first `max_matches`) -- and how many lines contain it."""
+def find_lines(
+    content: str, text: str, start: int = 1, end: int | None = None, context: int = 3, max_matches: int = 12,
+) -> tuple[str, int]:
+    """The lines from `start` to `end` (all by default) containing `text`
+    (any case) with `context` lines around them, numbered (the first
+    `max_matches`; a long line around each match) -- and how many lines
+    contain it. Whatever is left out is named, with where to read it."""
     lines = content.split("\n")
+    end = len(lines) if end is None else min(end, len(lines))
     needle = text.strip().lower()
-    hits = [n for n, line in enumerate(lines, 1) if needle and needle in line.lower()]
+    focus: Focus = {}
+    for n in range(max(start, 1), end + 1):
+        line = lines[n - 1].lower()
+        at = line.find(needle) if needle else -1
+        while at != -1 and len(focus.get(n, ())) < _MAX_PARTS:
+            focus.setdefault(n, []).append(at)
+            at = line.find(needle, at + len(needle))
+    hits = list(focus)
     if not hits:
         return "", 0
-    shown = _windows([(n, n) for n in hits[:max_matches]], len(lines), context)
-    return _excerpt(lines, shown, max_chars=8000), len(hits)
+    shown = [(max(a, start), min(b, end)) for a, b in _windows([(n, n) for n in hits[:max_matches]], len(lines), context)]
+
+    def cut(n: int) -> str:
+        rest = [h for h in hits if h >= n]
+        return f"... (cut: line{'s' if len(rest) > 1 else ''} {_named(rest)} also contain it -- read with start_line and end_line)"
+
+    found = _excerpt(lines, shown, max_chars=8000, focus=focus, cut=cut)
+    if len(hits) > max_matches and "(cut:" not in found:
+        found += f"\n... ({len(hits) - max_matches} more: line{'s' if len(hits) - max_matches > 1 else ''} {_named(hits[max_matches:])})"
+    return found, len(hits)
+
+
+def _named(numbers: list[int], most: int = 10) -> str:
+    """'54, 60, 72' -- 'and N more' past `most`."""
+    shown = ", ".join(str(n) for n in numbers[:most])
+    return shown + (f" and {len(numbers) - most} more" if len(numbers) > most else "")
 
 
 # An outline's entries: the lines that name a part of the artifact.
@@ -471,6 +540,10 @@ class ArtifactService:
         if row is None:
             raise NotFoundError("Artifact version not found")
         return row.content, dict(row.files or {})
+
+    async def files(self, session: AsyncSession, artifact: Artifact) -> tuple[str, dict[str, str]]:
+        """The current version's entry file and its other files ({} for a single file)."""
+        return await self._content(session, artifact.id, artifact.current_version)
 
     async def _add_version(
         self, session: AsyncSession, artifact: Artifact, content: str, note: str | None, stream_id: str | None,
