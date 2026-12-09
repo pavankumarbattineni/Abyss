@@ -32,6 +32,7 @@ from services.artifact_service import (
     numbered,
     outline,
 )
+from services.code_check import code_problems
 from utils.errors import NotFoundError
 
 ArtifactType = Literal["html", "react", "markdown", "spreadsheet"]
@@ -39,6 +40,15 @@ ArtifactType = Literal["html", "react", "markdown", "spreadsheet"]
 ARTIFACT_WRITE_TOOLS = frozenset({"write_artifact", "edit_artifact"})
 _service = ArtifactService()
 _NUMBERS_NOTE = "Line numbers are for reference only, not part of the text:"
+_NOT_TEXT = "(the line numbers and [columns] headers aren't part of the text)"
+_PROBLEMS_NOTE = (
+    f"Saved, but this code doesn't parse, so the preview would fail: fix each problem now with edit_artifact {_NOT_TEXT}."
+)
+# A page or component built in parts doesn't parse until its last part is in.
+_APPEND_PROBLEMS_NOTE = (
+    "Saved. The code doesn't parse yet, which is expected while more parts are to come: carry on appending. After "
+    f"the last part, fix each problem still listed with edit_artifact {_NOT_TEXT}."
+)
 
 
 _PATH_DESCRIPTION = (
@@ -91,7 +101,9 @@ class ReadArtifactInput(BaseModel):
     start_line: Optional[int] = Field(None, ge=1, description="First line to read (from the outline); 1 if left out.")
     end_line: Optional[int] = Field(None, ge=1, description="Last line to read; the end if left out.")
     find: Optional[str] = Field(
-        None, description="Text to look for (any case): returns each line containing it, with the lines around it.",
+        None,
+        description="Text to look for (any case), within start_line-end_line when given: returns each line "
+        "containing it (a long line: the part around each match), with the lines around it.",
     )
 
 
@@ -101,9 +113,21 @@ def _run(config: RunnableConfig | None) -> tuple[str | None, str | None]:
     return (config.get("configurable") or {}).get("thread_id"), (config.get("metadata") or {}).get("stream_id")
 
 
-def _result(artifact: Artifact, note: str | None, changed: str = "", path: str | None = None) -> str:
+async def _problems(session: AsyncSession, artifact: Artifact) -> list[str]:
+    """What doesn't parse in a page or component as just saved (services/code_check.py)."""
+    if artifact.type not in ENTRY_FILES:
+        return []
+    return code_problems(artifact.type, *await _service.files(session, artifact))
+
+
+def _result(
+    artifact: Artifact, note: str | None, changed: str = "", path: str | None = None,
+    problems: list[str] | None = None, appended: bool = False,
+) -> str:
     """What the agent (and the chat's card) gets back from a write; an edit's
-    also has the lines it changed, numbered, so the next edit needs no read."""
+    also has the lines it changed, numbered, so the next edit needs no read;
+    and either, what doesn't parse in the code as saved -- to fix at once, or,
+    for a part appended, once the last part is in."""
     result = {
         "artifact_id": artifact.id, "title": artifact.title, "type": artifact.type,
         "version": artifact.current_version, "note": note or "",
@@ -112,6 +136,8 @@ def _result(artifact: Artifact, note: str | None, changed: str = "", path: str |
         result["path"] = path
     if changed:
         result["changed_lines"] = changed
+    if problems:
+        result["problems"] = [_APPEND_PROBLEMS_NOTE if appended else _PROBLEMS_NOTE, *problems]
     return json.dumps(result)
 
 
@@ -153,8 +179,11 @@ def build_artifact_tools(
                         session, user_id, artifact_id, content,
                         append=mode == "append", title=title, note=note, stream_id=stream_id, path=path,
                     )
+                problems = await _problems(session, artifact)
                 await session.commit()
-                return _result(artifact, note, path=file_path(artifact.type, path))
+                return _result(
+                    artifact, note, path=file_path(artifact.type, path), problems=problems, appended=mode == "append",
+                )
         except (ArtifactError, NotFoundError) as exc:
             return f"Error: {exc}"
 
@@ -168,8 +197,9 @@ def build_artifact_tools(
                     session, user_id, artifact_id, [Edit(e.old, e.new) for e in edits], note=note,
                     stream_id=stream_id, path=path,
                 )
+                problems = await _problems(session, artifact)
                 await session.commit()
-                return _result(artifact, note, changed, path=file_path(artifact.type, path))
+                return _result(artifact, note, changed, path=file_path(artifact.type, path), problems=problems)
         except (ArtifactError, NotFoundError) as exc:
             return f"Error: {exc}"
 
@@ -194,22 +224,26 @@ def build_artifact_tools(
         if files:
             about += f"files: {files_note(row.content, files, entry)}. Reading {target or entry}: "
         about += f"{len(content):,} characters, {total:,} lines."
-        if find and find.strip():
-            found, count = find_lines(content, find)
-            if not count:
-                return f"{about} No line contains {find.strip()!r}."
-            return f"{about} {count} line(s) contain {find.strip()!r}. {_NUMBERS_NOTE}\n{found}"
         start, end = start_line or 1, min(end_line or total, total)
         if start > end:
             return f"{about} No lines {start}-{end_line}: give a range within 1-{total}."
-        shown = "" if (start, end) == (1, total) else f" Lines {start}-{end}."
+        whole = (start, end) == (1, total)
+        if find and find.strip():
+            # Within the range given, if any.
+            where = "" if whole else f" in lines {start}-{end}"
+            found, count = find_lines(content, find, start, end)
+            if not count:
+                return f"{about} No line{where} contains {find.strip()!r}."
+            return f"{about} {count} line(s){where} contain {find.strip()!r}. {_NUMBERS_NOTE}\n{found}"
+        shown = "" if whole else f" Lines {start}-{end}."
         return f"{about}{shown} {_NUMBERS_NOTE}\n{numbered(content, start, end)}"
 
     tools = [
         StructuredTool.from_function(
             coroutine=write_artifact, name="write_artifact", args_schema=WriteArtifactInput,
             description="Create an artifact (a page, React component or document the user asked for), replace it "
-            "completely, or add to its end. Its content never goes in the answer.",
+            "completely, or add to its end. Its content never goes in the answer. If the result lists problems, the code "
+            "doesn't parse: fix them with edit_artifact (when appending, once the last part is in).",
         ),
         StructuredTool.from_function(
             coroutine=edit_artifact, name="edit_artifact", args_schema=EditArtifactInput,
@@ -217,7 +251,8 @@ def build_artifact_tools(
             "redesign, keeping its existing design. Put every change the request needs in one call. Copy each `old` "
             "from what read_artifact (or an earlier edit's changed_lines) showed, without the line numbers. The "
             "result's changed_lines show the new text with its line numbers -- use them for a further edit instead "
-            "of reading again. A rejected edit changes nothing and shows the closest text: retry from that.",
+            "of reading again. A rejected edit changes nothing and shows the closest text: retry from that. If the "
+            "result lists problems, the code doesn't parse: fix them next.",
         ),
         StructuredTool.from_function(
             coroutine=read_artifact, name="read_artifact", args_schema=ReadArtifactInput,

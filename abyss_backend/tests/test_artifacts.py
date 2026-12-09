@@ -162,11 +162,11 @@ def test_artifact_tools_are_marked_and_their_large_arguments_never_kept():
 class _Tools:
     """The artifact tools on a stand-in service, by name."""
 
-    def __init__(self, monkeypatch, content: str):
+    def __init__(self, monkeypatch, content: str, type: str = "markdown"):
         from abyss_agents import artifacts
 
-        self.content, self.edits = content, None
-        artifact = SimpleNamespace(id="a1", title="Doc", type="markdown", current_version=4)
+        self.content, self.edits, self.saved = content, None, content
+        artifact = SimpleNamespace(id="a1", title="Doc", type=type, current_version=4)
         tools = self
 
         class Service:
@@ -175,8 +175,15 @@ class _Tools:
 
             async def edit(self, session, user_id, artifact_id, edits, *, note=None, stream_id=None, path=None):
                 tools.edits = edits
-                edited, spans = apply_edits(tools.content, edits)
-                return artifact, changed_lines(edited, spans)
+                tools.saved, spans = apply_edits(tools.content, edits)
+                return artifact, changed_lines(tools.saved, spans)
+
+            async def write(self, session, user_id, artifact_id, content, *, append=False, **_):
+                tools.saved = (tools.saved if append else "") + content
+                return artifact
+
+            async def files(self, session, artifact):
+                return tools.saved, {}
 
         class Session:
             async def commit(self):
@@ -220,6 +227,95 @@ async def test_edit_artifact_returns_the_card_and_the_changed_lines(monkeypatch)
     }
     failed = await tools.call("edit_artifact", artifact_id="a1", edits=[{"old": "Old lines!", "new": "x"}], note="n")
     assert failed.startswith("Error: Edit 1: the text to replace wasn't found.") and "3| Old line" in failed
+
+
+async def test_find_looks_only_within_the_range_given(monkeypatch):
+    """A find with a range searches that range (a thread's agent asked for
+    line 54 with find seven times and got the whole page's matches)."""
+    tools = _Tools(monkeypatch, "\n".join(f"line {n}" for n in range(1, 101)))
+    found = await tools.call("read_artifact", artifact_id="a1", start_line=70, end_line=79, find="line 7")
+    assert "10 line(s) in lines 70-79 contain 'line 7'" in found
+    numbers = [int(row.split("|")[0]) for row in found.splitlines()[1:]]
+    assert numbers == list(range(70, 80))  # line 7 itself and the lines around the range: not shown
+    none = await tools.call("read_artifact", artifact_id="a1", start_line=1, end_line=5, find="line 50")
+    assert "No line in lines 1-5 contains 'line 50'" in none
+    assert "No lines 120-" in await tools.call("read_artifact", artifact_id="a1", start_line=120, find="line")
+
+
+def test_a_long_line_is_shown_around_the_match_never_crowded_out():
+    """Minified code: the matching line always shows, around the match, with
+    the columns shown; long lines around it show their start only."""
+    lines = ["x" * 9000 for _ in range(5)] + ["y" * 5000 + "case'save':go()" + "z" * 5000]
+    found, count = find_lines("\n".join(lines), "CASE'SAVE'")
+    assert count == 1 and len(found) < 2500
+    rows = found.splitlines()
+    # The match at column 5,001, with 150 characters either side.
+    assert rows[-1] == "6| [columns 4,851-5,150 of 10,015] " + "y" * 150 + "case'save':go()" + "z" * 135
+    assert all(row.startswith(f"{n}| [columns 1-300 of 9,000] xxx") for n, row in zip(range(3, 6), rows))
+    # The text after a [columns ...] header is exact: an edit can copy it.
+    assert rows[-1].split("] ", 1)[1] in lines[5]
+
+
+def test_a_cut_names_the_matching_lines_left_out():
+    # A match every 8th line among lines too long to fit 8,000 characters' worth.
+    lines = [f"{n} {'needle ' if n % 8 == 0 else ''}" + "w" * 380 for n in range(1, 201)]
+    found, count = find_lines("\n".join(lines), "needle")
+    assert count == 25 and "(cut: lines " in found and "also contain it -- read with start_line and end_line" in found
+    shown = [int(row.split("|")[0]) for row in found.splitlines() if row.split("|")[0].strip().isdigit()]
+    left = found.rsplit("(cut: lines ", 1)[1].split(" also")[0]
+    # From the first match not shown: every match after the last line shown.
+    first_left = next(n for n in range(shown[-1] + 1, 201) if n % 8 == 0)
+    assert left.startswith(f"{first_left}, {first_left + 8}, ") and left.endswith(" more")
+    # More matches than are shown, without a cut: the rest are named.
+    few, count = find_lines("\n".join(f"hit {n}" for n in range(1, 21)), "hit", context=0)
+    assert count == 20 and few.endswith("... (8 more: lines 13, 14, 15, 16, 17, 18, 19, 20)")
+
+
+def test_an_edit_in_a_long_line_shows_the_part_it_changed():
+    line = "a=1;" * 3000 + "b=2;" + "c=3;" * 3000
+    edited, spans = apply_edits(f"start\n{line}\nend", [Edit("b=2;", "b=9;")])
+    shown = changed_lines(edited, spans)
+    assert shown.splitlines() == [
+        "1| start",
+        # 150 characters either side of the change, at column 12,001.
+        "2| [columns 11,851-12,150 of 24,004] 1;" + "a=1;" * 37 + "b=9;" + "c=3;" * 36 + "c=",
+        "3| end",
+    ]
+
+
+async def test_the_tools_report_code_that_doesnt_parse_and_the_card_never_shows_it(monkeypatch):
+    page = "<script>\nfunction a(){return `<p>${1}</p>`}\n</script>"
+    tools = _Tools(monkeypatch, page, type="html")
+    broken = json.loads(await tools.call(
+        "edit_artifact", artifact_id="a1", edits=[{"old": "</p>`}", "new": "</p>}"}], note="Oops",
+    ))
+    assert broken["version"] == 4  # saved all the same: an edit can fix it next
+    note, problem = broken["problems"]
+    assert note.startswith("Saved, but this code doesn't parse") and problem.startswith("index.html line 2, column ")
+    # The chat's card: no changed lines, no problems.
+    card = json.loads(shown_output(json.dumps(broken), {ARTIFACT: True}))
+    assert "problems" not in card and "changed_lines" not in card
+    fixed = json.loads(await tools.call(
+        "edit_artifact", artifact_id="a1", edits=[{"old": "<p>${1}", "new": "<p>${2}"}], note="Two",
+    ))
+    assert "problems" not in fixed
+
+
+async def test_a_part_appended_is_not_told_to_fix_code_still_to_come(monkeypatch):
+    tools = _Tools(monkeypatch, "", type="react")
+
+    async def write(content, mode):
+        return json.loads(await tools.call("write_artifact", artifact_id="a1", mode=mode, content=content))
+
+    first = await write("export default function App() {\n  return (\n    <div>\n", "replace")
+    assert first["problems"][0].startswith("Saved, but this code doesn't parse")  # a whole write: fix now
+    part = await write("      <h1>Hi</h1>\n", "append")  # still more to come: carry on
+    assert part["problems"][0].startswith("Saved. The code doesn't parse yet") and "After the last part" in part["problems"][0]
+    assert part["problems"][1].startswith("App.jsx line ")
+    last = await write("    </div>\n  );\n}\n", "append")
+    assert "problems" not in last  # complete: nothing to fix
+    broken = await write("const x = ;\n", "append")  # a last part with a real mistake is still named
+    assert broken["problems"][1].startswith("App.jsx line 8, column 9")
 
 
 def test_the_chat_gets_a_card_and_never_the_page():

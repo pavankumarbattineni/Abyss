@@ -38,8 +38,9 @@ def background_status(metadata: dict | None) -> str | None:
 # carry only their size; and of its result, only what the card shows.
 ARTIFACT = "abyss_artifact"
 _LARGE_ARGS = ("content", "edits")
-# For the agent only: an edit's changed lines (abyss_agents/artifacts.py).
-_AGENT_ONLY_RESULT = ("changed_lines",)
+# For the agent only: an edit's changed lines, and what doesn't parse in the
+# code as saved (abyss_agents/artifacts.py).
+_AGENT_ONLY_RESULT = ("changed_lines", "problems")
 
 
 def artifact_step(tool: BaseTool) -> BaseTool:
