@@ -7,6 +7,7 @@ import { textWidth, wrapText } from "@/lib/visuals/geometry";
 import type { TreeData, TreeNode } from "@/lib/visuals/schemas";
 import { cn } from "@/lib/utils";
 import { SvgStage, useWidth } from "./stage";
+import { RichText } from "./rich-text";
 
 /** Narrower than this, the tree reads better as an indented outline. */
 const OUTLINE_BELOW = 560;
@@ -227,7 +228,7 @@ function Outline({
           <span className="block leading-snug">{node.label}</span>
           {node.detail && (
             <span className={cn("block text-xs font-normal", "text-muted-foreground")}>
-              {node.detail}
+              <RichText text={node.detail} plain />
             </span>
           )}
         </span>

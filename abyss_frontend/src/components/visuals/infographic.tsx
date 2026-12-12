@@ -1,8 +1,8 @@
 import { CircleCheck } from "lucide-react";
-import type { ReactNode } from "react";
 
 import type { InfographicData } from "@/lib/visuals/schemas";
 import { iconFor } from "./icons";
+import { RichText } from "./rich-text";
 
 /** Theme colours for chart series, in order. */
 const SERIES = ["var(--primary)", "var(--highlight)", "var(--sage-text)", "var(--warning)", "var(--success)", "var(--muted-foreground)"];
@@ -11,40 +11,6 @@ const SERIES = ["var(--primary)", "var(--highlight)", "var(--sage-text)", "var(-
 const STAT_COLUMNS: Record<number, string> = { 3: "@2xl:grid-cols-3", 4: "@2xl:grid-cols-4" };
 
 type Chart = NonNullable<InfographicData["sections"][number]["chart"]>;
-
-/** Markdown links `[label](https://…)` and bare http(s) URLs inside a line of text. */
-const LINK = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s)]+)/g;
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return url;
-  }
-}
-
-/**
- * The model writes sources as markdown links; shown as plain text they print the
- * whole URL and overflow the card, so render them as short links instead.
- */
-function RichText({ text }: { text: string }) {
-  const parts: ReactNode[] = [];
-  let last = 0;
-  for (const match of text.matchAll(LINK)) {
-    const start = match.index ?? 0;
-    if (start > last) parts.push(text.slice(last, start));
-    const href = match[2] ?? match[3];
-    const label = match[1] ?? hostOf(href);
-    parts.push(
-      <a key={start} href={href} target="_blank" rel="noopener noreferrer" className="text-highlight underline underline-offset-2 hover:opacity-80">
-        {label}
-      </a>,
-    );
-    last = start + match[0].length;
-  }
-  if (last < text.length) parts.push(text.slice(last));
-  return <span className="min-w-0 [overflow-wrap:anywhere]">{parts}</span>;
-}
 
 function Bars({ chart }: { chart: Chart }) {
   const max = Math.max(...chart.data.map((d) => d.value), 0) || 1;

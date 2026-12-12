@@ -1,5 +1,6 @@
 import type { TimelineData } from "@/lib/visuals/schemas";
 import { cn } from "@/lib/utils";
+import { RichText } from "./rich-text";
 
 /**
  * Events in order on a vertical rail -- the date beside each event on wide
@@ -61,7 +62,7 @@ export function TimelineVisual({ data }: { data: TimelineData }) {
                         )}
                       >
                         <p className="leading-snug font-semibold text-foreground">{event.title}</p>
-                        {event.detail && <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{event.detail}</p>}
+                        {event.detail && <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground"><RichText text={event.detail} /></p>}
                       </div>
                     </div>
                   </li>

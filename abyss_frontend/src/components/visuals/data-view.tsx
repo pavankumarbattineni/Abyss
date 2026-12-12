@@ -1,3 +1,5 @@
+import { RichText } from "./rich-text";
+
 /**
  * The last resort for a visual no format can draw: its content as a readable
  * page instead of an error. Lists of records become cards (the record's name
@@ -17,18 +19,18 @@ function Card({ item }: { item: Record_ }) {
   const nameKey = NAME_KEYS.find((k) => typeof item[k] === "string" || typeof item[k] === "number");
   const fields = Object.entries(item).filter(([k, v]) => k !== nameKey && !SKIP.has(k) && v !== "" && v != null);
   return (
-    <li className="rounded-lg border border-border-soft bg-card p-3">
+    <li className="min-w-0 rounded-lg border border-border-soft bg-card p-3">
       {nameKey && <p className="font-medium text-foreground">{String(item[nameKey])}</p>}
       {fields.map(([k, v]) =>
         Array.isArray(v) && v.every(isPlain) ? (
           <ul key={k} className="mt-1 list-disc pl-5 text-muted-foreground">
             {v.map((x, i) => (
-              <li key={i}>{String(x)}</li>
+              <li key={i}><RichText text={String(x)} /></li>
             ))}
           </ul>
         ) : isPlain(v) ? (
           <p key={k} className="mt-1 text-muted-foreground">
-            <span className="text-foreground/80">{humanize(k)}:</span> {String(v)}
+            <span className="text-foreground/80">{humanize(k)}:</span> <RichText text={String(v)} />
           </p>
         ) : null,
       )}
@@ -40,7 +42,7 @@ export function DataView({ value, text }: { value?: unknown; text?: string }) {
   if (text !== undefined || !isRecord(value)) {
     const shown = text ?? (Array.isArray(value) ? "" : String(value ?? ""));
     if (Array.isArray(value) && value.every(isRecord)) return <ul className="flex flex-col gap-2">{value.map((v, i) => <Card key={i} item={v} />)}</ul>;
-    return <p className="whitespace-pre-wrap">{shown}</p>;
+    return <p className="whitespace-pre-wrap"><RichText text={shown} /></p>;
   }
   const title = typeof value.title === "string" ? value.title : undefined;
   const subtitle = typeof value.subtitle === "string" ? value.subtitle : undefined;
@@ -66,12 +68,12 @@ export function DataView({ value, text }: { value?: unknown; text?: string }) {
         ) : Array.isArray(v) && v.every(isPlain) ? (
           <ul key={k} className="list-disc pl-5 text-muted-foreground">
             {v.map((x, i) => (
-              <li key={i}>{String(x)}</li>
+              <li key={i}><RichText text={String(x)} /></li>
             ))}
           </ul>
         ) : isPlain(v) ? (
           <p key={k} className="text-muted-foreground">
-            <span className="text-foreground/80">{humanize(k)}:</span> {String(v)}
+            <span className="text-foreground/80">{humanize(k)}:</span> <RichText text={String(v)} />
           </p>
         ) : null,
       )}

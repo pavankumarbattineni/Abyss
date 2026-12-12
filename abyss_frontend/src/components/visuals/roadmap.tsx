@@ -2,6 +2,7 @@ import { Flag, Hammer } from "lucide-react";
 
 import type { RoadmapData } from "@/lib/visuals/schemas";
 import { cn } from "@/lib/utils";
+import { RichText } from "./rich-text";
 
 /**
  * A learning or delivery path: stages side by side on wide screens (scrolling
@@ -31,7 +32,7 @@ export function RoadmapVisual({ data }: { data: RoadmapData }) {
                 <p className="font-semibold text-foreground">{stage.label}</p>
                 {stage.duration && <p className="text-xs text-muted-foreground">{stage.duration}</p>}
               </div>
-              {stage.summary && <p className="mt-0.5 text-[13px] text-muted-foreground">{stage.summary}</p>}
+              {stage.summary && <p className="mt-0.5 text-[13px] text-muted-foreground"><RichText text={stage.summary} /></p>}
               <ul className="mt-2.5 space-y-1.5">
                 {stage.items.map((item, i) => (
                   <li
@@ -50,7 +51,7 @@ export function RoadmapVisual({ data }: { data: RoadmapData }) {
                       {item.kind === "project" && <Hammer className="mt-0.5 size-3.5 shrink-0 text-sage-text" aria-label="Project" />}
                       <span>{item.title}</span>
                     </p>
-                    {item.detail && <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{item.detail}</p>}
+                    {item.detail && <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground"><RichText text={item.detail} /></p>}
                     {item.requires.some((r) => titles.has(r)) && (
                       <p className="mt-1 flex flex-wrap gap-1">
                         {item.requires

@@ -1,6 +1,7 @@
 import { ArrowDownUp } from "lucide-react";
 
 import type { LayersData } from "@/lib/visuals/schemas";
+import { RichText } from "./rich-text";
 
 /**
  * A stack: bands from the top layer down, each tinted a little deeper, with
@@ -38,7 +39,7 @@ export function LayersVisual({ data }: { data: LayersData }) {
                     </span>
                     {layer.label}
                   </p>
-                  {layer.role && <p className="mt-0.5 text-[13px] leading-snug text-muted-foreground">{layer.role}</p>}
+                  {layer.role && <p className="mt-0.5 text-[13px] leading-snug text-muted-foreground"><RichText text={layer.role} /></p>}
                 </div>
                 {(layer.items.length > 0 || layer.tech.length > 0) && (
                   <div className="mt-2 min-w-0 @lg:mt-0">

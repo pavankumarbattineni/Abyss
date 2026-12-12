@@ -2,6 +2,7 @@ import { Check, Minus, Trophy } from "lucide-react";
 
 import type { DecisionMatrixData } from "@/lib/visuals/schemas";
 import { cn } from "@/lib/utils";
+import { RichText } from "./rich-text";
 
 /**
  * Options scored on weighted criteria. Totals are computed here (weighted
@@ -81,7 +82,7 @@ export function DecisionMatrixVisual({ data }: { data: DecisionMatrixData }) {
       {data.recommendation && (
         <p className="flex gap-2 rounded-xl border border-highlight/30 bg-highlight-soft px-3.5 py-2.5 text-[13px] leading-relaxed">
           <Trophy className="mt-0.5 size-4 shrink-0 text-highlight" aria-hidden="true" />
-          <span>{data.recommendation}</span>
+          <RichText text={data.recommendation} />
         </p>
       )}
 
@@ -95,7 +96,7 @@ export function DecisionMatrixVisual({ data }: { data: DecisionMatrixData }) {
                   #{rank.get(option.name)} · {option.total}/100
                 </span>
               </p>
-              {option.summary && <p className="mt-1 text-[12.5px] text-muted-foreground">{option.summary}</p>}
+              {option.summary && <p className="mt-1 text-[12.5px] text-muted-foreground"><RichText text={option.summary} /></p>}
               <ul className="mt-2 space-y-1 text-[12.5px]">
                 {option.pros.map((p) => (
                   <li key={`p${p}`} className="flex gap-1.5">

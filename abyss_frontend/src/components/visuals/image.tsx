@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { galleryFrame } from "@/lib/visuals/gallery-frame";
 import { GALLERY_PREVIEW, imageLayout, largerImage } from "@/lib/visuals/image-layout";
 import { PROXIED_IMAGE, type ImageData, type WikimediaImage } from "@/lib/visuals/schemas";
+import { RichText } from "./rich-text";
 
 /** Where the browser loads an image: Wikimedia directly, a web image through our proxy. */
 function imageAddress(src: string): string {
@@ -312,7 +313,7 @@ function List({ images, title, open }: LayoutProps) {
             <Tile image={image} title={title} onOpen={() => open(i)} className="size-20 shrink-0 sm:size-24" />
             <div className="min-w-0 pt-0.5">
               {name && <p className="text-sm leading-snug font-semibold text-foreground">{name}</p>}
-              {text && <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">{text}</p>}
+              {text && <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground"><RichText text={text} /></p>}
             </div>
           </li>
         );
@@ -442,7 +443,7 @@ function Viewer({
               </DialogTitle>
               <DialogDescription asChild>
                 <div className="mt-0.5 text-white/70">
-                  {image.name && image.text && <p className="text-[13px]">{image.text}</p>}
+                  {image.name && image.text && <p className="text-[13px]"><RichText text={image.text} linkClassName="text-inherit" /></p>}
                   <Credit image={image} className="text-white/60 [&_a]:decoration-white/30 [&_a:hover]:text-white" />
                 </div>
               </DialogDescription>

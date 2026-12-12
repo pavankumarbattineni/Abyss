@@ -2,6 +2,7 @@ import type { HandwrittenData } from "@/lib/visuals/schemas";
 import { cn } from "@/lib/utils";
 import { handwriting } from "./fonts";
 import { RoughBox, RoughUnderline } from "./rough";
+import { RichText } from "./rich-text";
 
 /** One ruled line: text sits on the rules because every line is this tall. */
 const RULE = 30;
@@ -50,7 +51,7 @@ export function HandwrittenVisual({ data }: { data: HandwrittenData }) {
                     <span aria-hidden="true" className="text-[#e4808a]">
                       ~
                     </span>
-                    <span>{note}</span>
+                    <RichText text={note} linkClassName="text-inherit" />
                   </li>
                 ))}
               </ul>
