@@ -5,6 +5,7 @@ import { useId, useMemo } from "react";
 import { layoutGraph, smoothPath, textWidth, wrapText } from "@/lib/visuals/geometry";
 import type { BlueprintData } from "@/lib/visuals/schemas";
 import { SvgStage } from "./stage";
+import { RichText } from "./rich-text";
 
 /**
  * Blueprint palette: the same in light and dark mode, like drafting paper.
@@ -179,7 +180,7 @@ export function BlueprintVisual({ data }: { data: BlueprintData }) {
                 {data.legend.map((item) => (
                   <div key={item.label} className="flex gap-2">
                     <dt className="shrink-0 font-bold">{item.label}</dt>
-                    <dd style={{ color: INK_SOFT }}>{item.text}</dd>
+                    <dd style={{ color: INK_SOFT }}><RichText text={item.text} linkClassName="text-inherit" /></dd>
                   </div>
                 ))}
               </dl>
@@ -192,7 +193,7 @@ export function BlueprintVisual({ data }: { data: BlueprintData }) {
               </p>
               <ol className="list-decimal space-y-1 pl-4" style={{ color: INK_SOFT }}>
                 {data.notes.map((note) => (
-                  <li key={note}>{note}</li>
+                  <li key={note}><RichText text={note} linkClassName="text-inherit" /></li>
                 ))}
               </ol>
             </div>

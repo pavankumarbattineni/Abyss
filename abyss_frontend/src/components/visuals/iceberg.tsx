@@ -1,5 +1,6 @@
 import type { IcebergData } from "@/lib/visuals/schemas";
 import { cn } from "@/lib/utils";
+import { RichText } from "./rich-text";
 
 /**
  * Visible vs hidden: the first level sits above the waterline on the tip of
@@ -57,7 +58,7 @@ function Level({ level, depth }: { level: IcebergData["levels"][number]; depth: 
           >
             <span className="font-medium">{item.label}</span>
             {item.detail && (
-              <span className={cn("mt-0.5 block text-[11.5px]", above ? "text-slate-600" : "text-sky-100/80")}>{item.detail}</span>
+              <span className={cn("mt-0.5 block text-[11.5px]", above ? "text-slate-600" : "text-sky-100/80")}><RichText text={item.detail} linkClassName="text-inherit" /></span>
             )}
           </li>
         ))}

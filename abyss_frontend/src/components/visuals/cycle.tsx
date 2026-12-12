@@ -7,6 +7,7 @@ import type { CycleData } from "@/lib/visuals/schemas";
 import { cn } from "@/lib/utils";
 import { iconFor } from "./icons";
 import { ArrowMarker, SvgStage } from "./stage";
+import { RichText } from "./rich-text";
 
 const SIZE = 460;
 const C = SIZE / 2;
@@ -120,7 +121,7 @@ export function CycleVisual({ data }: { data: CycleData }) {
               </span>
               <span className="min-w-0">
                 <span className="block text-[13px] leading-snug font-semibold text-foreground">{stage.label}</span>
-                {stage.detail && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{stage.detail}</span>}
+                {stage.detail && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground"><RichText text={stage.detail} plain /></span>}
               </span>
             </button>
           </li>

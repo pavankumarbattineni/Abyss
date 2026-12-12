@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import { handwriting } from "./fonts";
 import { iconFor } from "./icons";
 import { RoughBox, RoughShape } from "./rough";
+import { RichText } from "./rich-text";
 
 /** Marker colours, one per cluster in turn. */
 const INKS = ["#2f7a5b", "#d1462f", "#2563a8", "#b7791f", "#7c4dbe", "#0f766e"];
@@ -48,7 +49,7 @@ export function SketchnotesVisual({ data }: { data: SketchnotesData }) {
                     <span aria-hidden="true" style={{ color: ink }}>
                       ➜
                     </span>
-                    <span>{point}</span>
+                    <RichText text={point} linkClassName="text-inherit" />
                   </li>
                 ))}
               </ul>
