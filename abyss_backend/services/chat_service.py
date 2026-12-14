@@ -776,7 +776,8 @@ async def _run_generation(
                 if current_title.scalar_one_or_none() is None:
                     opening = await session.execute(
                         select(Message.content)
-                        .where(Message.thread_id == thread_id, Message.role == "user")
+                        .where(Message.thread_id == thread_id, Message.role == "user",
+                               Message.is_active == True)  # noqa: E712 -- not one /clear removed
                         .order_by(Message.created_at.asc())
                         .limit(1)
                     )
@@ -1460,7 +1461,12 @@ class ChatService:
         if not thread_result.scalar_one_or_none():
             raise NotFoundError("Thread not found")
 
-        in_range = [Message.thread_id == thread_id, *older_than(Message.created_at, Message.id, before)]
+        # Inactive: cleared by /clear (thread_service.delete with clear).
+        in_range = [
+            Message.thread_id == thread_id,
+            Message.is_active == True,  # noqa: E712
+            *older_than(Message.created_at, Message.id, before),
+        ]
         # The page's questions, newest first, and one more to know if older ones remain.
         questions = (await session.execute(
             select(Message.created_at, Message.id)

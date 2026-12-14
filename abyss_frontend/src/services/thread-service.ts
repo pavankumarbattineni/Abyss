@@ -34,8 +34,9 @@ class ThreadService {
     return data;
   }
 
-  async deleteThread(id: string): Promise<void> {
-    await api.delete(`/threads/${id}`);
+  /** Deletes the thread; with `clear` (the chat's /clear) keeps it and clears only its conversation. */
+  async deleteThread(id: string, options?: { clear?: boolean }): Promise<void> {
+    await api.delete(`/threads/${id}`, { params: options?.clear ? { clear: true } : undefined });
   }
 
   async sendMessage(

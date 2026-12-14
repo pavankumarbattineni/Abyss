@@ -144,7 +144,8 @@ def _result(
 def build_artifact_tools(
     user_id: str, agent_id: str, session_factory: Callable[[], AsyncSession],
 ) -> list[BaseTool]:
-    """write_artifact, edit_artifact and read_artifact for one run of the main agent."""
+    """write_artifact, edit_artifact and read_artifact for one run of the main
+    agent: they reach only the artifacts this agent wrote (from any of its threads)."""
 
     async def write_artifact(
         content: str = "", mode: str = "create", title: str | None = None, type: str | None = None,
@@ -172,12 +173,13 @@ def build_artifact_tools(
                     if not path:
                         return "Error: give the path of the file to delete."
                     artifact = await _service.remove_file(
-                        session, user_id, artifact_id, path, note=note, stream_id=stream_id,
+                        session, user_id, artifact_id, path, note=note, stream_id=stream_id, agent_id=agent_id,
                     )
                 else:
                     artifact = await _service.write(
                         session, user_id, artifact_id, content,
                         append=mode == "append", title=title, note=note, stream_id=stream_id, path=path,
+                        agent_id=agent_id,
                     )
                 problems = await _problems(session, artifact)
                 await session.commit()
@@ -195,7 +197,7 @@ def build_artifact_tools(
             async with session_factory() as session:
                 artifact, changed = await _service.edit(
                     session, user_id, artifact_id, [Edit(e.old, e.new) for e in edits], note=note,
-                    stream_id=stream_id, path=path,
+                    stream_id=stream_id, path=path, agent_id=agent_id,
                 )
                 problems = await _problems(session, artifact)
                 await session.commit()
@@ -209,7 +211,7 @@ def build_artifact_tools(
     ) -> str:
         try:
             async with session_factory() as session:
-                artifact, row = await _service.version(session, user_id, artifact_id, version)
+                artifact, row = await _service.version(session, user_id, artifact_id, version, agent_id=agent_id)
             target = file_path(artifact.type, path)
         except (ArtifactError, NotFoundError) as exc:
             return f"Error: {exc}"

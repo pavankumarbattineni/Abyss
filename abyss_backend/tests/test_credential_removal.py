@@ -1,4 +1,4 @@
-"""Removing a provider key switches the user's selected model back to Default if it needs that key (no database)."""
+"""Removing a provider key deletes it for good, and switches the user's selected model back to Default if it needs that key (no database)."""
 
 from types import SimpleNamespace
 
@@ -25,7 +25,11 @@ class _Session:
         self.credential = credential
         self.users_reset = users_reset
         self.statements = []
+        self.deleted = []
         self.committed = False
+
+    async def delete(self, obj):
+        self.deleted.append(obj)
 
     async def execute(self, statement):
         self.statements.append(statement)
@@ -50,7 +54,7 @@ async def test_removing_a_key_resets_the_users_model_to_default():
     reset = await LlmCredentialService().delete_credential(session, "user-1", "prov-1")
 
     assert reset is True
-    assert credential.is_active is False and session.committed
+    assert session.deleted == [credential] and session.committed
     update = next(s for s in session.statements if isinstance(s, Update))
     sql = _sql(update)
     assert "UPDATE users SET llm_model_id=NULL" in sql

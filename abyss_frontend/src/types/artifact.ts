@@ -49,6 +49,8 @@ export interface ArtifactDetail {
   type: ArtifactType;
   agent_id: string;
   thread_id: string;
+  /** Its thread was deleted: "Open the chat" starts a new one (artifactService.openInChat). */
+  thread_deleted: boolean;
   current_version: number;
   created_at: string;
   updated_at: string;

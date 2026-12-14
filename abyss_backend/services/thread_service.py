@@ -1,10 +1,11 @@
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from utils.pagination import newest_first, older_than, split_page
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from constants import CLEAR_COMMAND, MESSAGE_ROLE_COMMAND
 from database.checkpointer import delete_thread_checkpoints
-from database.models import Agent, Thread
+from database.models import Agent, Message, StreamRecord, Thread
 from schemas.thread import ThreadCreate
 from utils.errors import NotFoundError
 
@@ -145,26 +146,45 @@ class ThreadService:
         await session.refresh(thread)
         return thread
 
-    async def delete(self, session: AsyncSession, thread_id: str, user_id: str) -> str:
-        """Soft-delete a thread and clean up its LangGraph checkpoint state.
+    async def delete(
+        self, session: AsyncSession, thread_id: str, user_id: str, clear: bool = False,
+    ) -> str:
+        """Soft-delete a thread, or with `clear` only its conversation, and
+        hard-delete its LangGraph checkpoint state either way.
 
-        Sets is_active=False on the thread record (consistent with the rest of the
-        soft-delete pattern) and removes associated checkpointer data so that
-        conversation memory for this thread is freed.
+        Delete sets is_active=False on the thread (consistent with the rest of
+        the soft-delete pattern). Clear (the chat's /clear command) keeps the
+        thread and its title, soft-deletes its messages and runs, and adds a
+        CLEAR_COMMAND marker message so the emptied thread shows it was
+        cleared. Artifacts written in the thread stay. Usage still counts the
+        cleared runs: it doesn't filter on is_active.
 
         Args:
             session: Active async database session.
             thread_id: The thread's string ID.
             user_id: The authenticated user's ID.
+            clear: Clear the conversation instead of deleting the thread.
+
+        Returns:
+            The thread's title.
 
         Raises:
-            ValueError: If the thread does not exist or does not belong to the user.
+            NotFoundError: If the thread does not exist or does not belong to the user.
         """
         thread = await self.get_by_id(session, thread_id, user_id)
 
         thread_name = thread.title
 
-        thread.is_active = False
+        if clear:
+            for model in (Message, StreamRecord):
+                await session.execute(
+                    update(model)
+                    .where(model.thread_id == thread_id, model.is_active == True)
+                    .values(is_active=False)
+                )
+            session.add(Message(thread_id=thread_id, role=MESSAGE_ROLE_COMMAND, content=CLEAR_COMMAND))
+        else:
+            thread.is_active = False
         await session.commit()
 
         await delete_thread_checkpoints(thread_id)

@@ -61,7 +61,7 @@ export function ThreadActions({ thread, agentId, isActive }: ThreadActionsProps)
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         title="Delete thread"
-        description={`Delete "${threadLabel(thread)}"? This cannot be undone.`}
+        description={`Delete "${threadLabel(thread)}"? This cannot be undone. Its artifacts stay on the Artifacts page.`}
         confirmLabel="Delete"
         variant="destructive"
         loading={isDeleting}

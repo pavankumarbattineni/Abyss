@@ -8,6 +8,7 @@ import { ChatPanel } from "@/components/shared/chat-panel";
 import { handOverDraft } from "@/lib/drafts";
 import {
   COMPACT_QUERY,
+  useChatCommands,
   useChatStream,
   useMediaQuery,
   useResizablePanel,
@@ -93,6 +94,11 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
     onThreadGone: () => router.replace(`/agents/${agentId}`),
   });
 
+  const { runCommand, commandDialog } = useChatCommands({
+    threadId,
+    isBusy: isSending || isStreaming || pendingApprovals.length > 0,
+  });
+
   const hasActiveConversation =
     !!threadId || pendingMessages.length > 0 || isSending || isStreaming;
   const displayMessages = useMemo(
@@ -166,6 +172,7 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
         onNewThread={() => router.push(`/agents/${agentId}`)}
         onOpenThreads={isMobile ? () => setMobileThreadsOpen(true) : undefined}
         onSendMessage={sendMessage}
+        onCommand={runCommand}
         onCancelStream={cancelStream}
         isSending={isSending}
         isStreaming={isStreaming}
@@ -176,6 +183,7 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
         onResolveApproval={resolveApprovals}
         draftKey={`${agentId}:${threadKey}`}
       />
+      {commandDialog}
     </div>
   );
 };

@@ -1,4 +1,4 @@
-"""Artifacts: list, view, rename, restore and delete what the agent wrote.
+"""Artifacts: list, view, rename, restore, delete and open in chat what the agent wrote.
 
 Artifacts are written by the agent (abyss_agents/artifacts.py); the user
 manages them here. Every route is scoped to the caller's own artifacts
@@ -17,6 +17,7 @@ from constants import ARTIFACT_DATA_MAX_BYTES, ARTIFACT_THUMBNAIL_MAX_BYTES
 from database.models import Artifact
 from database.session import get_async_session
 from schemas.artifact import (
+    ArtifactChat,
     ArtifactContent,
     ArtifactDetail,
     ArtifactListResponse,
@@ -57,8 +58,8 @@ async def _detail(session: AsyncSession, artifact: Artifact) -> ArtifactDetail:
     versions = await artifact_service.versions(session, artifact.id)
     return ArtifactDetail(
         id=artifact.id, title=artifact.title, type=artifact.type, agent_id=artifact.agent_id,
-        thread_id=artifact.thread_id, current_version=artifact.current_version,
-        created_at=artifact.created_at, updated_at=artifact.updated_at,
+        thread_id=artifact.thread_id, thread_deleted=await artifact_service.thread_deleted(session, artifact),
+        current_version=artifact.current_version, created_at=artifact.created_at, updated_at=artifact.updated_at,
         versions=[dict(v._mapping) for v in versions],
     )
 
@@ -221,6 +222,19 @@ async def delete_artifact(
     user_id: str = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
-    """Deletes the artifact and every version of it."""
+    """Deletes the artifact (a soft delete: it and its versions stay stored, hidden)."""
     await artifact_service.delete(session, user_id, artifact_id)
     await session.commit()
+
+
+@router.post("/{artifact_id}/chat", response_model=ArtifactChat)
+async def open_artifact_in_chat(
+    artifact_id: str,
+    user_id: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """The thread to open the artifact in: its own, or -- when that was
+    deleted -- a new thread of its agent, which it moves to."""
+    thread_id = await artifact_service.open_in_chat(session, user_id, artifact_id)
+    await session.commit()
+    return ArtifactChat(thread_id=thread_id)

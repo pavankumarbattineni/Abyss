@@ -15,6 +15,7 @@ from schemas.thread import ThreadCreate, ThreadCreateResponse, ThreadResponse, T
 from services.chat_service import ChatService
 from services.thread_service import ThreadService
 from utils.auth import get_current_user, get_current_user_flexible
+from utils.errors import ConflictError
 from utils.idempotency import idempotency_key, run_once
 from utils.rate_limit import CHAT, enforce, per_user
 
@@ -127,23 +128,32 @@ async def update_thread_title(
 @router.delete("/{thread_id}")
 async def delete_thread(
     thread_id: str,
+    clear: bool = Query(False, description="Clear the conversation (the chat's /clear) instead of deleting the thread."),
     user_id: str = Depends(get_current_user_flexible),
     session: AsyncSession = Depends(get_async_session),
 ):
-    """Soft-delete a thread and clean up checkpointer state.
+    """Soft-delete a thread and clean up checkpointer state; with ``clear``,
+    keep the thread and clear only its conversation (thread_service.delete).
 
     Args:
         thread_id: The thread's ID.
+        clear: Clear the conversation instead of deleting the thread.
         user_id: The authenticated user's ID.
         session: Async database session.
 
     Raises:
-        HTTPException: 422 if thread not found or not owned by user.
+        NotFoundError: 404 if thread not found or not owned by user.
+        ConflictError: 409 when clearing while an answer is still running.
     """
-    thread_name = await thread_service.delete(session, thread_id, user_id)
+    # Clearing under a running answer would leave its answer and checkpoints
+    # behind the /clear line; stop it first.
+    if clear and (await chat_service.get_active_stream(session, thread_id, user_id)).stream_id:
+        raise ConflictError("An answer is still running in this conversation. Stop it, then clear.")
+
+    thread_name = await thread_service.delete(session, thread_id, user_id, clear=clear)
 
     return {
-        "message": f"Conversation '{thread_name}' deleted successfully"
+        "message": f"Conversation '{thread_name}' {'cleared' if clear else 'deleted successfully'}"
     }
 
 
