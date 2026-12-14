@@ -10,7 +10,7 @@ import { z } from "zod";
 import { ChatPanel } from "@/components/shared/chat-panel";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { Button } from "@/components/ui";
-import { useChatStream, useThreadGone, useThreadMessages } from "@/hooks";
+import { useChatCommands, useChatStream, useThreadGone, useThreadMessages } from "@/hooks";
 import { mergeMessages } from "@/lib/chat-messages";
 import { getApiErrorMessage, nameConflictFrom, type NameConflict } from "@/lib/utils";
 import { agentService } from "@/services";
@@ -83,6 +83,10 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
   } = useThreadMessages(chatThreadId);
   // The test chat's thread deleted meanwhile: back to a new conversation.
   useThreadGone(agentId, chatThreadId, chatHistoryError, () => setChatThreadId(undefined));
+  const { runCommand: runChatCommand, commandDialog: chatCommandDialog } = useChatCommands({
+    threadId: chatThreadId,
+    isBusy: isChatSending || isChatStreaming || chatPendingApprovals.length > 0,
+  });
 
   const hasChatActive =
     !!chatThreadId || chatMessages.length > 0 || isChatSending || isChatStreaming;
@@ -391,6 +395,7 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
             isLoadingEarlier={isLoadingEarlierChat}
             onLoadEarlier={loadEarlierChat}
             onSendMessage={sendChatMessage}
+            onCommand={runChatCommand}
             onCancelStream={cancelChatStream}
             isSending={isChatSending}
             isStreaming={isChatStreaming}
@@ -405,6 +410,8 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
           />
         }
       />
+
+      {chatCommandDialog}
 
       <SubAgentDrawer
         open={subAgentDrawerOpen}

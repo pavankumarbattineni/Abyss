@@ -60,6 +60,10 @@ SKILLS_PAGE_SIZE = 10
 # A thread's messages are read a page at a time: this many questions, each
 # with what followed it (its answer, an error notice, a summary).
 MESSAGE_PAGE_QUESTIONS = 10
+# The chat's /clear command leaves one message of this role in the emptied
+# thread (messages.role is VARCHAR(10)), so it shows the thread was cleared.
+MESSAGE_ROLE_COMMAND = "command"
+CLEAR_COMMAND = "/clear"
 SKILLS_PAGE_MAX = 100
 # Skill ids in one request (assigning to an agent): a bound on the request's
 # size, not on how many skills a user or an agent can have.

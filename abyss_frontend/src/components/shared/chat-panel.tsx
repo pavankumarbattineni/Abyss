@@ -15,6 +15,7 @@ import {
   Pencil,
   RotateCcw,
   Square,
+  SquareSlash,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
@@ -28,6 +29,7 @@ import {
   visibleSteps,
 } from "@/lib/reasoning";
 import { cn } from "@/lib/utils";
+import { commandOf, type ChatCommandName } from "@/lib/chat-commands";
 import { MOBILE_QUERY, useMediaQuery } from "@/hooks";
 import type { Agent, Message, ReasoningTrace, StreamToolInterrupt, ToolApprovalPayload } from "@/types";
 import { contentForCopy } from "@/lib/interactive";
@@ -63,6 +65,8 @@ interface ChatPanelProps {
   /** Phones: opens the thread list (there's no side rail there). */
   onOpenThreads?: () => void;
   onSendMessage?: (message: string) => void;
+  /** Runs a slash command (lib/chat-commands); without it the `/` menu offers only visual formats. */
+  onCommand?: (name: ChatCommandName) => void;
   onCancelStream?: () => void;
   isSending?: boolean;
   isStreaming?: boolean;
@@ -103,6 +107,7 @@ export function ChatPanel({
   onNewThread,
   onOpenThreads,
   onSendMessage,
+  onCommand,
   onCancelStream,
   isSending = false,
   isStreaming = false,
@@ -229,12 +234,19 @@ export function ChatPanel({
 
   const handleSend = () => {
     const trimmed = draft.trim();
+    // A command never goes to the agent (also typed out with the menu closed).
+    const command = onCommand ? commandOf(trimmed) : null;
+    if (command) {
+      setDraft("");
+      onCommand?.(command);
+      return;
+    }
     if (!trimmed || isSending || isStreaming) return;
     onSendMessage?.(trimmed);
     setDraft("");
   };
 
-  const formatMenu = useFormatMenu(draft, setDraft);
+  const formatMenu = useFormatMenu(draft, setDraft, onCommand);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (formatMenu.onKeyDown(event)) return;
@@ -461,6 +473,8 @@ export function ChatPanel({
                 )}
                 {messages.map((message, index) => message.role === "summary" ? (
                   <ConversationSummary key={message.id} content={message.content} />
+                ) : message.role === "command" ? (
+                  <CommandLine key={message.id} content={message.content} />
                 ) : message.role === "error" ? (
                   <FailureNotice
                     key={message.id}
@@ -628,6 +642,23 @@ function FailureNotice({
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * A command run in this thread, e.g. /clear: everything before it was cleared,
+ * so it's the first line of the conversation that's left.
+ */
+function CommandLine({ content }: { content: string }) {
+  return (
+    <div className="flex items-center gap-3 text-xs text-muted-foreground" role="note">
+      <span className="h-px flex-1 bg-border-soft" aria-hidden="true" />
+      <span className="flex shrink-0 items-center gap-1.5 rounded-full border border-border-soft bg-surface-raised px-3 py-1 font-mono font-medium">
+        <SquareSlash className="size-3.5" aria-hidden="true" />
+        {content}
+      </span>
+      <span className="h-px flex-1 bg-border-soft" aria-hidden="true" />
     </div>
   );
 }

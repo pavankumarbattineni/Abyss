@@ -36,7 +36,8 @@ export interface ThreadUpdateRequest {
 
 // "summary": earlier conversation condensed for the agent (shown collapsible).
 // "error": a friendly notice saved when a run failed (e.g. the model provider was down).
-export type MessageRole = "user" | "assistant" | "summary" | "error";
+// "command": a slash command run in the thread, e.g. "/clear" (lib/chat-commands).
+export type MessageRole = "user" | "assistant" | "summary" | "error" | "command";
 
 export interface Message {
   id: string;

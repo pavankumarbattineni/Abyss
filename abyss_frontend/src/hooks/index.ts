@@ -1,4 +1,5 @@
 export * from "./use-chat-stream";
+export * from "./use-chat-commands";
 export * from "./use-cursor-pages";
 export * from "./use-debounce";
 export * from "./use-has-mounted";
