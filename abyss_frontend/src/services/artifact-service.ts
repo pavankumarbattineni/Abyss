@@ -65,6 +65,12 @@ class ArtifactService {
   async deleteArtifact(id: string): Promise<void> {
     await api.delete(`/artifacts/${id}`);
   }
+
+  /** The thread to open it in: its own, or a new one of its agent when that was deleted. */
+  async openInChat(id: string): Promise<string> {
+    const { data } = await api.post<{ thread_id: string }>(`/artifacts/${id}/chat`);
+    return data.thread_id;
+  }
 }
 
 export const artifactService = new ArtifactService();

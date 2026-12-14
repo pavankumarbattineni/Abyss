@@ -170,10 +170,10 @@ class _Tools:
         tools = self
 
         class Service:
-            async def version(self, session, user_id, artifact_id, version=None):
+            async def version(self, session, user_id, artifact_id, version=None, agent_id=None):
                 return artifact, SimpleNamespace(version=4, content=tools.content, files=None, size=len(tools.content))
 
-            async def edit(self, session, user_id, artifact_id, edits, *, note=None, stream_id=None, path=None):
+            async def edit(self, session, user_id, artifact_id, edits, *, note=None, stream_id=None, path=None, agent_id=None):
                 tools.edits = edits
                 tools.saved, spans = apply_edits(tools.content, edits)
                 return artifact, changed_lines(tools.saved, spans)
@@ -652,7 +652,7 @@ async def test_a_spreadsheet_is_checked_on_every_save_and_never_appended(monkeyp
             )
 
     sheet = Artifact(id="s1", type="spreadsheet", current_version=1)
-    async def locked(session, user_id, artifact_id):
+    async def locked(session, user_id, artifact_id, agent_id=None):
         return sheet
     monkeypatch.setattr(service, "_locked", locked)
 
@@ -731,7 +731,7 @@ class _Versions:
         return self.rows[self.artifact.current_version]
 
     def install(self, monkeypatch, service):
-        async def locked(session, user_id, artifact_id):
+        async def locked(session, user_id, artifact_id, agent_id=None):
             return self.artifact
 
         async def content(session, artifact_id, version):
@@ -816,7 +816,7 @@ async def test_the_tools_name_the_files_and_read_one(monkeypatch):
     )
 
     class Service:
-        async def version(self, session, user_id, artifact_id, version=None):
+        async def version(self, session, user_id, artifact_id, version=None, agent_id=None):
             return page, row
 
     @asynccontextmanager
@@ -839,3 +839,48 @@ async def test_the_tools_name_the_files_and_read_one(monkeypatch):
     assert created.startswith("Error: create the artifact with its entry (index.html")
     deleting = await tools["write_artifact"].ainvoke({"mode": "delete", "artifact_id": "a1"})
     assert deleting == "Error: give the path of the file to delete."
+
+
+async def test_the_tools_reach_only_the_running_agents_artifacts(monkeypatch):
+    """An artifact belongs to the agent that wrote it: every read, write, edit
+    and file delete the tools make is scoped to their own agent."""
+    from abyss_agents import artifacts
+
+    artifact = SimpleNamespace(id="a1", title="Page", type="markdown", current_version=1)
+    scoped = []
+
+    class Service:
+        async def version(self, session, user_id, artifact_id, version=None, agent_id=None):
+            scoped.append(("read", agent_id))
+            return artifact, SimpleNamespace(version=1, content="hello", files=None, size=5)
+
+        async def edit(self, session, user_id, artifact_id, edits, *, agent_id=None, **_):
+            scoped.append(("edit", agent_id))
+            return artifact, ""
+
+        async def write(self, session, user_id, artifact_id, content, *, agent_id=None, **_):
+            scoped.append(("write", agent_id))
+            return artifact
+
+        async def remove_file(self, session, user_id, artifact_id, path, *, agent_id=None, **_):
+            scoped.append(("delete", agent_id))
+            return artifact
+
+        async def files(self, session, artifact):
+            return "hello", {}
+
+    class Session:
+        async def commit(self):
+            pass
+
+    @asynccontextmanager
+    async def session_factory():
+        yield Session()
+
+    monkeypatch.setattr(artifacts, "_service", Service())
+    tools = {t.name: t for t in build_artifact_tools("u", "agent-7", session_factory)}
+    await tools["read_artifact"].ainvoke({"artifact_id": "a1"})
+    await tools["edit_artifact"].ainvoke({"artifact_id": "a1", "edits": [{"old": "hello", "new": "hi"}], "note": "n"})
+    await tools["write_artifact"].ainvoke({"artifact_id": "a1", "mode": "replace", "content": "x"})
+    await tools["write_artifact"].ainvoke({"artifact_id": "a1", "mode": "delete", "path": "notes.md"})
+    assert scoped == [("read", "agent-7"), ("edit", "agent-7"), ("write", "agent-7"), ("delete", "agent-7")]

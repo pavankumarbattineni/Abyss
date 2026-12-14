@@ -2,6 +2,7 @@
 
 import { type ReactElement, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
@@ -55,6 +56,7 @@ import {
 import { formatCode } from "@/lib/format-code";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { parseServerDate } from "@/lib/server-date";
+import { threadsKey } from "@/lib/threads";
 import { cn } from "@/lib/utils";
 import { artifactService } from "@/services";
 import type { ArtifactDetail } from "@/types";
@@ -182,6 +184,7 @@ interface ArtifactViewerProps {
 
 function ArtifactViewer({ id, version, besideThread, expand, onOpenChat }: ArtifactViewerProps) {
   const viewer = useArtifactViewer();
+  const router = useRouter();
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<"preview" | "code">("preview");
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -287,6 +290,21 @@ function ArtifactViewer({ id, version, besideThread, expand, onOpenChat }: Artif
       toast.success("Artifact deleted.");
     },
     onError: () => toast.error("The artifact couldn't be deleted."),
+  });
+  // Its chat, the artifact open beside it (the version shown kept).
+  const chatHref = (threadId: string) =>
+    `/agents/${detail?.agent_id}/threads/${threadId}?artifact=${id}${version ? `&v=${version}` : ""}`;
+  // Its thread was deleted: the backend moves it to a new thread of its agent, opened like any chat.
+  const openInNewChat = useMutation({
+    mutationFn: () => artifactService.openInChat(id),
+    onSuccess: (threadId) => {
+      void queryClient.invalidateQueries({ queryKey: artifactKeys.detail(id) });
+      void queryClient.invalidateQueries({ queryKey: ["artifacts", "list"] });
+      if (detail) void queryClient.invalidateQueries({ queryKey: threadsKey(detail.agent_id) });
+      onOpenChat();
+      router.push(chatHref(threadId));
+    },
+    onError: () => toast.error("The chat couldn't be opened."),
   });
 
   const startRename = () => detail && setRenaming(detail.title);
@@ -439,15 +457,25 @@ function ArtifactViewer({ id, version, besideThread, expand, onOpenChat }: Artif
         {/* Not when that chat is the one it's open on. The artifact stays open, the
             version shown included: beside the chat on a wide screen, over it otherwise. */}
         {detail && detail.thread_id !== besideThread && (
-          <Hint label="Open the chat">
-            <Button variant="ghost" size="icon-sm" aria-label="Open the chat" className="shrink-0" asChild>
-              <Link
-                href={`/agents/${detail.agent_id}/threads/${detail.thread_id}?artifact=${id}${version ? `&v=${version}` : ""}`}
-                onClick={onOpenChat}
+          <Hint label={detail.thread_deleted ? "Its chat was deleted: open it in a new chat" : "Open the chat"}>
+            {detail.thread_deleted ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Open in a new chat"
+                className="shrink-0"
+                loading={openInNewChat.isPending}
+                onClick={() => openInNewChat.mutate()}
               >
                 <MessagesSquare className="size-4" />
-              </Link>
-            </Button>
+              </Button>
+            ) : (
+              <Button variant="ghost" size="icon-sm" aria-label="Open the chat" className="shrink-0" asChild>
+                <Link href={chatHref(detail.thread_id)} onClick={onOpenChat}>
+                  <MessagesSquare className="size-4" />
+                </Link>
+              </Button>
+            )}
           </Hint>
         )}
       </header>

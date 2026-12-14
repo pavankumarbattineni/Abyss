@@ -45,10 +45,17 @@ class ArtifactDetail(BaseModel):
     type: ArtifactType
     agent_id: str
     thread_id: str
+    # Its thread was deleted: "Open in chat" starts a new one (POST /artifacts/{id}/chat).
+    thread_deleted: bool = False
     current_version: int
     created_at: datetime
     updated_at: datetime
     versions: list[ArtifactVersionInfo]
+
+
+class ArtifactChat(BaseModel):
+    """The thread "Open in chat" opens the artifact in."""
+    thread_id: str
 
 
 class ArtifactContent(BaseModel):

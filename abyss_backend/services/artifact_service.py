@@ -5,8 +5,12 @@ page built in parts) amend it, and once the answer ends the version never
 changes. The one place artifact data is read and written -- the agent's tools
 and the Artifacts API both go through it.
 
-An artifact belongs to the thread and agent it was written in: while either
-is deleted (is_active false) it isn't listed; deleting them for good deletes it.
+An artifact belongs to the agent that wrote it -- only that agent's tools
+reach it, from any of its threads -- and lives in the thread it was written
+in. Nothing is ever deleted for good: deleting it on the Artifacts screen, or
+deleting its agent, soft-deletes it (_visible); deleting or clearing its
+thread keeps it, and "Open in chat" then moves it to a new thread of its
+agent (open_in_chat).
 """
 from __future__ import annotations
 
@@ -506,8 +510,16 @@ def _files_named(files: dict[str, str]) -> str:
 
 
 def _visible() -> tuple:
-    """Artifacts whose thread and agent still exist."""
-    return (Thread.is_active == True, Agent.is_active == True)  # noqa: E712
+    """Artifacts not deleted, whose agent isn't either (the query joins Agent).
+    Their thread doesn't count: deleting or clearing it keeps them."""
+    return (Artifact.is_active == True, Agent.is_active == True)  # noqa: E712
+
+
+def _owned(user_id: str, agent_id: str | None) -> tuple:
+    """The caller's visible artifacts; with `agent_id` (the agent's tools),
+    only the ones that agent wrote."""
+    scope = (Artifact.agent_id == agent_id,) if agent_id else ()
+    return (Artifact.user_id == user_id, *_visible(), *scope)
 
 
 def data_size(data: dict[str, str]) -> int:
@@ -518,13 +530,16 @@ def data_size(data: dict[str, str]) -> int:
 class ArtifactService:
     # --- writing (the agent's tools) ---------------------------------------
 
-    async def _locked(self, session: AsyncSession, user_id: str, artifact_id: str) -> Artifact:
-        """The artifact, locked until the transaction ends: two writes in one
-        step can never take the same version number."""
+    async def _locked(
+        self, session: AsyncSession, user_id: str, artifact_id: str, agent_id: str | None = None,
+    ) -> Artifact:
+        """The artifact (_owned), locked until the transaction ends: two writes
+        in one step can never take the same version number."""
         artifact = (await session.execute(
             select(Artifact)
-            .where(Artifact.id == artifact_id, Artifact.user_id == user_id)
-            .with_for_update()
+            .join(Agent, Agent.id == Artifact.agent_id)
+            .where(Artifact.id == artifact_id, *_owned(user_id, agent_id))
+            .with_for_update(of=Artifact)
         )).scalar_one_or_none()
         if artifact is None:
             raise NotFoundError("Artifact not found")
@@ -622,12 +637,12 @@ class ArtifactService:
     async def write(
         self, session: AsyncSession, user_id: str, artifact_id: str, content: str,
         *, append: bool, title: str | None = None, note: str | None = None, stream_id: str | None = None,
-        path: str | None = None,
+        path: str | None = None, agent_id: str | None = None,
     ) -> Artifact:
         """`content` in place of the current version's entry file (optionally
         under a new title) or of its file at `path` (a new one is added), or
         added to that file's end."""
-        artifact = await self._locked(session, user_id, artifact_id)
+        artifact = await self._locked(session, user_id, artifact_id, agent_id)
         target = file_path(artifact.type, path)
         if title and title.strip() and not append:
             artifact.title = title.strip()[:ARTIFACT_TITLE_MAX_LENGTH]
@@ -645,10 +660,10 @@ class ArtifactService:
 
     async def remove_file(
         self, session: AsyncSession, user_id: str, artifact_id: str, path: str,
-        *, note: str | None = None, stream_id: str | None = None,
+        *, note: str | None = None, stream_id: str | None = None, agent_id: str | None = None,
     ) -> Artifact:
         """The version without its file at `path` (never the entry file)."""
-        artifact = await self._locked(session, user_id, artifact_id)
+        artifact = await self._locked(session, user_id, artifact_id, agent_id)
         target = file_path(artifact.type, path)
         if target is None:
             raise ArtifactError(f"{ENTRY_FILES.get(artifact.type, 'The artifact')} is its entry and can't be deleted.")
@@ -661,10 +676,11 @@ class ArtifactService:
     async def edit(
         self, session: AsyncSession, user_id: str, artifact_id: str, edits: list[Edit],
         *, note: str | None = None, stream_id: str | None = None, path: str | None = None,
+        agent_id: str | None = None,
     ) -> tuple[Artifact, str]:
         """The edits applied to the entry file, or the file at `path`, as the
         next version (apply_edits), and the lines they changed (changed_lines)."""
-        artifact = await self._locked(session, user_id, artifact_id)
+        artifact = await self._locked(session, user_id, artifact_id, agent_id)
         target = file_path(artifact.type, path)
         entry, files = await self._content(session, artifact.id, artifact.current_version)
         if target is not None and target not in files:
@@ -675,12 +691,14 @@ class ArtifactService:
 
     # --- reading -----------------------------------------------------------
 
-    async def get(self, session: AsyncSession, user_id: str, artifact_id: str) -> Artifact:
+    async def get(
+        self, session: AsyncSession, user_id: str, artifact_id: str, agent_id: str | None = None,
+    ) -> Artifact:
+        """The artifact (_owned), or NotFoundError."""
         artifact = (await session.execute(
             select(Artifact)
-            .join(Thread, Thread.id == Artifact.thread_id)
             .join(Agent, Agent.id == Artifact.agent_id)
-            .where(Artifact.id == artifact_id, Artifact.user_id == user_id, *_visible())
+            .where(Artifact.id == artifact_id, *_owned(user_id, agent_id))
         )).scalar_one_or_none()
         if artifact is None:
             raise NotFoundError("Artifact not found")
@@ -688,9 +706,10 @@ class ArtifactService:
 
     async def version(
         self, session: AsyncSession, user_id: str, artifact_id: str, version: int | None = None,
+        agent_id: str | None = None,
     ) -> tuple[Artifact, ArtifactVersion]:
         """The artifact and one of its versions (the current one by default)."""
-        artifact = await self.get(session, user_id, artifact_id)
+        artifact = await self.get(session, user_id, artifact_id, agent_id)
         row = (await session.execute(
             select(ArtifactVersion).where(
                 ArtifactVersion.artifact_id == artifact.id,
@@ -718,7 +737,7 @@ class ArtifactService:
             .join(ArtifactVersion, and_(
                 ArtifactVersion.artifact_id == Artifact.id, ArtifactVersion.version == Artifact.current_version,
             ))
-            .where(Artifact.thread_id == thread_id)
+            .where(Artifact.thread_id == thread_id, Artifact.is_active == True)  # noqa: E712
             .order_by(Artifact.created_at)
         )
         return [(artifact, content, files) for artifact, content, files in rows.all()]
@@ -738,10 +757,9 @@ class ArtifactService:
                 # Documents show their opening lines on the card; pages and components don't.
                 func.left(ArtifactVersion.content, EXCERPT_CHARS),
             )
-            .join(Thread, Thread.id == Artifact.thread_id)
             .join(Agent, Agent.id == Artifact.agent_id)
             .join(ArtifactVersion, current)
-            .where(Artifact.user_id == user_id, *_visible())
+            .where(*_owned(user_id, None))
         )
         if agent_id:
             stmt = stmt.where(Artifact.agent_id == agent_id)
@@ -831,7 +849,6 @@ class ArtifactService:
 
     async def restore(self, session: AsyncSession, user_id: str, artifact_id: str, version: int) -> Artifact:
         """An earlier version saved again as the newest (history is never rewritten)."""
-        await self.get(session, user_id, artifact_id)  # ownership and visibility
         artifact = await self._locked(session, user_id, artifact_id)
         if version == artifact.current_version:
             raise ValueError("That version is already the current one")
@@ -840,5 +857,27 @@ class ArtifactService:
         return artifact
 
     async def delete(self, session: AsyncSession, user_id: str, artifact_id: str) -> None:
+        """Soft-deletes it: hidden everywhere, its versions kept."""
         artifact = await self.get(session, user_id, artifact_id)
-        await session.delete(artifact)
+        artifact.is_active = False
+
+    async def thread_deleted(self, session: AsyncSession, artifact: Artifact) -> bool:
+        """Whether the thread it lives in was deleted (open_in_chat moves it)."""
+        active = (await session.execute(
+            select(Thread.is_active).where(Thread.id == artifact.thread_id)
+        )).scalar_one_or_none()
+        return not active
+
+    async def open_in_chat(self, session: AsyncSession, user_id: str, artifact_id: str) -> str:
+        """Its thread's id for "Open in chat": when that was deleted, a new
+        thread of its agent that it moves to -- so the agent finds it there
+        (for_thread) and the next "Open in chat" opens the same one. Locked: a
+        double click makes one thread."""
+        artifact = await self._locked(session, user_id, artifact_id)
+        if not await self.thread_deleted(session, artifact):
+            return artifact.thread_id
+        thread = Thread(user_id=user_id, agent_id=artifact.agent_id)
+        session.add(thread)
+        await session.flush()
+        await self._set_quietly(session, artifact.id, thread_id=thread.id)
+        return thread.id

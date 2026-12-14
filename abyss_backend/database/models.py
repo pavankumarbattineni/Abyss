@@ -435,8 +435,9 @@ class TraceSpan(Base):
 
 class Artifact(BasicModel):
     """A page, React component or document the agent wrote (abyss_agents/artifacts.py):
-    edited in place, each change an ArtifactVersion. It belongs to the thread
-    (and agent) it was written in; deleting either removes it."""
+    edited in place, each change an ArtifactVersion. It belongs to the agent that
+    wrote it and lives in a thread of that agent; only ever soft-deleted
+    (services/artifact_service.py)."""
 
     __tablename__ = "artifacts"
 
