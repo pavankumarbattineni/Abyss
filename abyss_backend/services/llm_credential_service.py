@@ -251,10 +251,11 @@ class LlmCredentialService:
         )
 
     async def delete_credential(self, session: AsyncSession, user_id: str, provider_id: str) -> bool:
-        """Remove the user's key for a provider. If their selected model is one
-        of that provider's models, it is reset to Default (NULL) in the same
-        transaction -- without the key every chat would fail. Returns whether
-        the model was reset.
+        """Remove the user's key for a provider -- deleted for good, unlike the
+        app's other deletes: a secret the user takes back isn't kept. If their
+        selected model is one of that provider's models, it is reset to Default
+        (NULL) in the same transaction -- without the key every chat would
+        fail. Returns whether the model was reset.
         """
         provider = await self._get_active_provider(session, provider_id)
 
@@ -269,7 +270,7 @@ class LlmCredentialService:
         if not credential:
             raise ValueError(f"No {provider.name} credential found")
 
-        credential.is_active = False
+        await session.delete(credential)
         provider_models = select(ProviderModel.id).where(ProviderModel.provider_id == provider_id)
         # The user's selected model needs this key: fall back to Default.
         reset = await session.execute(
