@@ -130,12 +130,9 @@ def test_prompts_stay_within_their_size_budget():
     repeated parallel-calls line dropped. +~690 (parent) for the Artifacts
     section (when to write one, edit instead of rewriting, long pages in parts).
     +~26 (parent) for Excel workbooks as spreadsheet artifacts (CSV and datasets
-    in answers stay spreadsheet blocks). +~35 (parent): artifacts only when
-    explicitly asked for, anything else a rich answer in the chat with an offer.
-    +~35 (parent): images searched per moment, only matching ones, beside the
-    part they illustrate."""
-    assert len(build_parent_prompt("", [])) < 7350
-    assert len(build_parent_prompt("", SUBS)) < 8700  # + delegation rules
+    in answers stay spreadsheet blocks)."""
+    assert len(build_parent_prompt("", [])) < 7100
+    assert len(build_parent_prompt("", SUBS)) < 8450  # + delegation rules
     assert len(build_sub_agent_prompt("")) < 2650
 
 

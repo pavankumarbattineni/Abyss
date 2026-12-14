@@ -36,6 +36,7 @@ interface UseChatStreamOptions {
 
 interface UseChatStreamResult {
   pendingMessages: Message[];
+  forgetPendingMessages: () => void;
   isSending: boolean;
   isStreaming: boolean;
   streamingContent: string;
@@ -524,6 +525,8 @@ export function useChatStream({
 
   return {
     pendingMessages,
+    /** The thread was cleared (/clear): what this page added is gone with the rest. */
+    forgetPendingMessages: () => setPendingMessages([]),
     isSending,
     isStreaming,
     streamingContent,

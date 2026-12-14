@@ -57,6 +57,7 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
 
   const {
     pendingMessages: chatMessages,
+    forgetPendingMessages: forgetChatMessages,
     isSending: isChatSending,
     isStreaming: isChatStreaming,
     streamingContent: chatStreamingContent,
@@ -86,6 +87,7 @@ export const AgentEditBuilderPage = ({ agentId }: AgentEditBuilderPageProps) => 
   const { runCommand: runChatCommand, commandDialog: chatCommandDialog } = useChatCommands({
     threadId: chatThreadId,
     isBusy: isChatSending || isChatStreaming || chatPendingApprovals.length > 0,
+    onCleared: forgetChatMessages,
   });
 
   const hasChatActive =
