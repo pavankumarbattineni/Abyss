@@ -71,6 +71,7 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
 
   const {
     pendingMessages,
+    forgetPendingMessages,
     isSending,
     isStreaming,
     streamingContent,
@@ -97,6 +98,7 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
   const { runCommand, commandDialog } = useChatCommands({
     threadId,
     isBusy: isSending || isStreaming || pendingApprovals.length > 0,
+    onCleared: forgetPendingMessages,
   });
 
   const hasActiveConversation =

@@ -17,6 +17,8 @@ interface UseChatCommandsOptions {
   threadId?: string;
   /** An answer is on its way: /clear waits for it (the backend refuses too). */
   isBusy: boolean;
+  /** The thread was cleared: drop what the page added this visit (useChatStream forgetPendingMessages). */
+  onCleared: () => void;
 }
 
 interface UseChatCommands {
@@ -31,7 +33,7 @@ interface UseChatCommands {
  * delete API with `clear`: the conversation is soft-deleted, the agent's
  * memory of it deleted for good, and the thread then shows just "/clear".
  */
-export function useChatCommands({ threadId, isBusy }: UseChatCommandsOptions): UseChatCommands {
+export function useChatCommands({ threadId, isBusy, onCleared }: UseChatCommandsOptions): UseChatCommands {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [clearOpen, setClearOpen] = useState<boolean>(false);
@@ -39,9 +41,12 @@ export function useChatCommands({ threadId, isBusy }: UseChatCommandsOptions): U
   const { mutate: clearThread, isPending: isClearing } = useMutation({
     mutationFn: (id: string) => threadService.deleteThread(id, { clear: true }),
     onSuccess: async (_, id) => {
+      // The saved list (now just "/clear") and the page's own messages change
+      // together: nothing cleared shows again, without a reload.
       await queryClient.invalidateQueries({ queryKey: messagesKey(id) });
+      onCleared();
       setClearOpen(false);
-      toast.success("Conversation cleared");
+      toast.success("Chat cleared");
     },
     onError: (error) => {
       toast.error(getApiErrorMessage(error, "Couldn't clear the conversation. Please try again."));
@@ -72,8 +77,8 @@ export function useChatCommands({ threadId, isBusy }: UseChatCommandsOptions): U
     <ConfirmDialog
       open={clearOpen}
       onOpenChange={setClearOpen}
-      title="Clear this conversation?"
-      description="Its messages are removed from this thread and the agent forgets them. The thread, its title and its artifacts stay: the agent can still open and edit them."
+      title="Clear this chat?"
+      description="All messages will be removed. Your artifacts are kept."
       confirmLabel="Clear"
       variant="destructive"
       loading={isClearing}
