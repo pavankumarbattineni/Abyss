@@ -181,7 +181,7 @@ export function ModelPicker() {
     >
       <SelectTrigger
         aria-label={effortChoosable ? `Model: ${selectedName}, effort ${effortLabel}` : "Model"}
-        className="h-8 w-auto max-w-44 gap-1.5 rounded-full border-border-soft bg-transparent px-3 text-xs text-muted-foreground hover:text-foreground sm:max-w-64 dark:bg-transparent"
+        className="h-8 w-auto max-w-44 min-w-0 gap-1.5 rounded-full border-border-soft bg-transparent px-3 text-xs text-muted-foreground hover:text-foreground sm:max-w-64 dark:bg-transparent"
       >
         {/* "Model · Medium" ("Model · Mid" on a phone); the model's name gives way
             first. A fixed effort isn't shown: there is nothing to choose. */}

@@ -2,7 +2,6 @@
 
 import { type ReactElement, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
@@ -50,13 +49,13 @@ import {
   artifactPreviewKind,
   fileLanguage,
   useArtifactBesideChat,
+  useArtifactToAttach,
   useArtifactViewer,
   useComputedWorkbook,
 } from "@/lib/artifacts";
 import { formatCode } from "@/lib/format-code";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { parseServerDate } from "@/lib/server-date";
-import { threadsKey } from "@/lib/threads";
 import { cn } from "@/lib/utils";
 import { artifactService } from "@/services";
 import type { ArtifactDetail } from "@/types";
@@ -184,7 +183,7 @@ interface ArtifactViewerProps {
 
 function ArtifactViewer({ id, version, besideThread, expand, onOpenChat }: ArtifactViewerProps) {
   const viewer = useArtifactViewer();
-  const router = useRouter();
+  const attachedId = useArtifactToAttach();
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<"preview" | "code">("preview");
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -291,21 +290,16 @@ function ArtifactViewer({ id, version, besideThread, expand, onOpenChat }: Artif
     },
     onError: () => toast.error("The artifact couldn't be deleted."),
   });
-  // Its chat, the artifact open beside it (the version shown kept).
-  const chatHref = (threadId: string) =>
-    `/agents/${detail?.agent_id}/threads/${threadId}?artifact=${id}${version ? `&v=${version}` : ""}`;
-  // Its thread was deleted: the backend moves it to a new thread of its agent, opened like any chat.
-  const openInNewChat = useMutation({
-    mutationFn: () => artifactService.openInChat(id),
-    onSuccess: (threadId) => {
-      void queryClient.invalidateQueries({ queryKey: artifactKeys.detail(id) });
-      void queryClient.invalidateQueries({ queryKey: ["artifacts", "list"] });
-      if (detail) void queryClient.invalidateQueries({ queryKey: threadsKey(detail.agent_id) });
-      onOpenChat();
-      router.push(chatHref(threadId));
-    },
-    onError: () => toast.error("The chat couldn't be opened."),
-  });
+  // Its chat, the artifact open beside it (the version shown kept). When its
+  // thread was deleted, a new chat like any other: nothing is created until the
+  // first message, which also moves the artifact there (useArtifactToAttach).
+  const shownHere = `artifact=${id}${version ? `&v=${version}` : ""}`;
+  const chatHref = detail?.thread_deleted
+    ? `/agents/${detail.agent_id}?${shownHere}&attach=${id}`
+    : `/agents/${detail?.agent_id}/threads/${detail?.thread_id}?${shownHere}`;
+  const chatLabel = detail?.thread_deleted ? "Open in a new chat" : "Open the chat";
+  // Already open on its chat: its thread, or the new chat it will move to.
+  const onItsChat = !!detail && (detail.thread_deleted ? attachedId === id : detail.thread_id === besideThread);
 
   const startRename = () => detail && setRenaming(detail.title);
   // Enter or leaving the field saves a changed name; Escape keeps the old one.
@@ -456,26 +450,13 @@ function ArtifactViewer({ id, version, besideThread, expand, onOpenChat }: Artif
         )}
         {/* Not when that chat is the one it's open on. The artifact stays open, the
             version shown included: beside the chat on a wide screen, over it otherwise. */}
-        {detail && detail.thread_id !== besideThread && (
-          <Hint label={detail.thread_deleted ? "Its chat was deleted: open it in a new chat" : "Open the chat"}>
-            {detail.thread_deleted ? (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Open in a new chat"
-                className="shrink-0"
-                loading={openInNewChat.isPending}
-                onClick={() => openInNewChat.mutate()}
-              >
+        {detail && !onItsChat && (
+          <Hint label={detail.thread_deleted ? "Its chat was deleted: open it in a new chat" : chatLabel}>
+            <Button variant="ghost" size="icon-sm" aria-label={chatLabel} className="shrink-0" asChild>
+              <Link href={chatHref} onClick={onOpenChat}>
                 <MessagesSquare className="size-4" />
-              </Button>
-            ) : (
-              <Button variant="ghost" size="icon-sm" aria-label="Open the chat" className="shrink-0" asChild>
-                <Link href={chatHref(detail.thread_id)} onClick={onOpenChat}>
-                  <MessagesSquare className="size-4" />
-                </Link>
-              </Button>
-            )}
+              </Link>
+            </Button>
           </Hint>
         )}
       </header>

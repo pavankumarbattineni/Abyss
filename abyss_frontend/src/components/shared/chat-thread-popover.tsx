@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactElement } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import { ChevronDown, MessageSquare, SquarePen } from "lucide-react";
 
 import { LoadMore } from "@/components/shared/load-more";
@@ -15,27 +15,42 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui";
-import { useThreadList } from "@/hooks";
+import { useStableOrder, useThreadList } from "@/hooks";
 import { threadLabel } from "@/lib/threads";
 import { cn } from "@/lib/utils";
+import type { Thread } from "@/types";
 
 interface ChatThreadPopoverProps {
   agentId: string;
   activeThreadId?: string;
   onSelectThread: (threadId: string) => void;
-  /** Starts a new conversation in the test chat. */
+  /** Starts a new conversation in this chat. */
   onNewThread: () => void;
+  /** A thread's own actions (rename, delete), at the end of its row. */
+  renderThreadActions?: (thread: Thread) => ReactNode;
+  /** After the thread controls, e.g. the agent's Edit button. */
+  actions?: ReactNode;
 }
 
 /**
- * The test chat's header: the open conversation, a New chat button, and the
- * agent's threads to switch to -- a scrolling list that loads older threads
- * as it reaches its end.
+ * The header of a chat beside something else (the builder's test chat, a chat
+ * with an artifact open): the open conversation, a New chat button, and the
+ * agent's threads to switch to in a dropdown, so they take no width of their
+ * own -- a scrolling list that loads older threads as it reaches its end.
  */
-export function ChatThreadPopover({ agentId, activeThreadId, onSelectThread, onNewThread }: ChatThreadPopoverProps) {
+export function ChatThreadPopover({
+  agentId,
+  activeThreadId,
+  onSelectThread,
+  onNewThread,
+  renderThreadActions,
+  actions,
+}: ChatThreadPopoverProps) {
   const { threads, isLoading, hasMore, isLoadingMore, loadMore } = useThreadList(agentId);
   const activeThread = threads.find((thread) => thread.id === activeThreadId);
-  const [open, setOpen] = useState(false);
+  // Recent-first, but never re-sorted under the pointer (see useStableOrder).
+  const { items: listedThreads, bind: holdThreadOrder } = useStableOrder(threads, (thread) => thread.id);
+  const [open, setOpen] = useState<boolean>(false);
 
   return (
     <div className="flex items-center justify-between gap-2 border-b border-border-soft px-3 py-2">
@@ -80,7 +95,7 @@ export function ChatThreadPopover({ agentId, activeThreadId, onSelectThread, onN
           </Hint>
           <PopoverContent
             align="end"
-            className="w-64 gap-0.5 p-1"
+            className="w-80 gap-0.5 p-1"
             // Keep focus on the trigger, so the first thread's tooltip doesn't pop up on open.
             onOpenAutoFocus={(event) => event.preventDefault()}
           >
@@ -89,25 +104,42 @@ export function ChatThreadPopover({ agentId, activeThreadId, onSelectThread, onN
                 <Skeleton className="h-4 w-full" />
                 <Skeleton className="h-4 w-3/4" />
               </div>
-            ) : threads.length > 0 ? (
-              <div className="flex max-h-80 flex-col gap-0.5 overflow-y-auto overscroll-contain" aria-label="Threads">
-                {threads.map((thread) => (
-                  <ThreadTooltip key={thread.id} thread={thread}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectThread(thread.id);
-                        setOpen(false);
-                      }}
-                      className={cn(
-                        "flex w-full shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted",
-                        thread.id === activeThreadId ? "bg-accent font-medium text-foreground" : "text-foreground",
-                      )}
-                    >
-                      <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
-                      <span className="truncate">{threadLabel(thread)}</span>
-                    </button>
-                  </ThreadTooltip>
+            ) : listedThreads.length > 0 ? (
+              <div
+                className="flex max-h-80 flex-col gap-0.5 overflow-y-auto overscroll-contain"
+                role="group"
+                aria-label="Threads"
+                {...holdThreadOrder}
+              >
+                {listedThreads.map((thread) => (
+                  <div
+                    key={thread.id}
+                    className={cn(
+                      "group flex shrink-0 items-center rounded-md text-sm text-foreground hover:bg-muted",
+                      thread.id === activeThreadId && "bg-accent font-medium",
+                    )}
+                  >
+                    <ThreadTooltip thread={thread}>
+                      <button
+                        type="button"
+                        aria-current={thread.id === activeThreadId || undefined}
+                        onClick={() => {
+                          if (thread.id !== activeThreadId) onSelectThread(thread.id);
+                          setOpen(false);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left"
+                      >
+                        <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="truncate">{threadLabel(thread)}</span>
+                      </button>
+                    </ThreadTooltip>
+                    {/* As in the thread sidebar: on hover, keyboard focus, while its menu is open, and on touch screens. */}
+                    {renderThreadActions && (
+                      <div className="shrink-0 pr-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100 [@media(hover:none)]:opacity-100">
+                        {renderThreadActions(thread)}
+                      </div>
+                    )}
+                  </div>
                 ))}
                 {hasMore && <LoadMore onLoad={loadMore} active={!isLoadingMore} />}
                 {isLoadingMore && <Skeleton className="mx-2 my-1 h-4 shrink-0" />}
@@ -117,6 +149,7 @@ export function ChatThreadPopover({ agentId, activeThreadId, onSelectThread, onN
             )}
           </PopoverContent>
         </Popover>
+        {actions}
       </div>
     </div>
   );

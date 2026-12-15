@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 
 import { ChatPanel } from "@/components/shared/chat-panel";
+import { ChatThreadPopover } from "@/components/shared/chat-thread-popover";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { Button } from "@/components/ui";
 import { useChatCommands, useChatStream, useThreadGone, useThreadMessages } from "@/hooks";
@@ -17,7 +18,6 @@ import { agentService } from "@/services";
 import type { Agent, AgentSkillRef, AgentToolRef, SubAgent, Tool } from "@/types";
 import { AGENT_TEXT_LIMITS } from "@/lib/agent-limits";
 import { BuilderWorkbench, type BuilderSkills } from "./builder-workbench";
-import { ChatThreadPopover } from "./chat-thread-popover";
 import { SubAgentDrawer, type SubAgentFormValues } from "./sub-agent-drawer";
 
 const editAgentSchema = z.object({

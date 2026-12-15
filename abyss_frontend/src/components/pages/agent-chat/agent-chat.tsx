@@ -1,10 +1,14 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
+import { Pencil } from "lucide-react";
 
 import { ChatPanel } from "@/components/shared/chat-panel";
+import { ChatThreadPopover } from "@/components/shared/chat-thread-popover";
+import { Button } from "@/components/ui";
 import { handOverDraft } from "@/lib/drafts";
 import {
   COMPACT_QUERY,
@@ -15,11 +19,12 @@ import {
   useThreadGone,
   useThreadMessages,
 } from "@/hooks";
-import { useArtifactBesideChat } from "@/lib/artifacts";
+import { useArtifactBesideChat, useArtifactToAttach } from "@/lib/artifacts";
 import { mergeMessages } from "@/lib/chat-messages";
 import { cn } from "@/lib/utils";
 import { agentService } from "@/services";
 import type { Agent } from "@/types";
+import { ThreadActions } from "./thread-actions";
 import { ThreadSidebar } from "./thread-sidebar";
 
 interface AgentChatPageProps {
@@ -29,6 +34,12 @@ interface AgentChatPageProps {
 
 export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
   const router = useRouter();
+  // With an artifact open beside the chat, the threads are a dropdown in the
+  // chat's header (as in the builder's test chat) instead of a panel: the chat
+  // and the artifact share the width. The artifact stays open between threads.
+  const { beside: artifactBeside, withArtifact } = useArtifactBesideChat();
+  const artifactToAttach = useArtifactToAttach();
+  const openNewChat = () => router.push(withArtifact(`/agents/${agentId}`));
   const { data: agent, isLoading } = useQuery<Agent>({
     queryKey: ["agent", agentId],
     queryFn: () => agentService.getAgent(agentId),
@@ -42,7 +53,7 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
     loadEarlier,
   } = useThreadMessages(threadId);
   // A deleted thread (another tab, a stale link): to a new chat instead of a dead page.
-  useThreadGone(agentId, threadId, messagesError, () => router.replace(`/agents/${agentId}`));
+  useThreadGone(agentId, threadId, messagesError, () => router.replace(withArtifact(`/agents/${agentId}`)));
   const [collapsed, setCollapsed] = useState<boolean>(false);
   // Phones and tablets: the thread list starts closed and opens over the
   // chat, so it never squeezes the chat next to the main sidebar.
@@ -54,15 +65,7 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
   const mobileThreadsOpen = threadsOpenOn === threadKey;
   const setMobileThreadsOpen = (open: boolean) =>
     setThreadsOpenOn(open ? threadKey : null);
-  // With an artifact open beside the chat, the thread list starts folded to
-  // its rail (room for both); opening it there doesn't change the usual state.
-  const { beside: artifactBeside } = useArtifactBesideChat();
-  const [threadsOpenBeside, setThreadsOpenBeside] = useState(false);
-  const threadsCollapsed = isMobile
-    ? !mobileThreadsOpen
-    : artifactBeside
-      ? !threadsOpenBeside
-      : collapsed;
+  const threadsCollapsed = isMobile ? !mobileThreadsOpen : collapsed;
   const { width, isDragging, handlePointerDown } = useResizablePanel({
     initialWidth: 380,
     minWidth: 220,
@@ -84,15 +87,16 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
   } = useChatStream({
     agentId,
     threadId,
+    artifactId: artifactToAttach,
     // The first message moves straight to the thread's URL, which resumes the stream there, so
     // refreshing mid-answer works from the first message on (see useChatStream).
     onThreadStarted: (newThreadId, streamId) => {
       // Whatever is typed in the box meanwhile goes along to the thread's page.
       handOverDraft(`${agentId}:new`, `${agentId}:${newThreadId}`);
-      router.replace(`/agents/${agentId}/threads/${newThreadId}?streamId=${encodeURIComponent(streamId)}`);
+      router.replace(withArtifact(`/agents/${agentId}/threads/${newThreadId}?streamId=${encodeURIComponent(streamId)}`));
     },
     // The open thread was deleted: the question waits in a new chat's input.
-    onThreadGone: () => router.replace(`/agents/${agentId}`),
+    onThreadGone: () => router.replace(withArtifact(`/agents/${agentId}`)),
   });
 
   const { runCommand, commandDialog } = useChatCommands({
@@ -124,7 +128,7 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
       )}
       {/* On phones the closed thread list takes no room: it opens from the
           chat header's Threads button instead of a side rail. */}
-      {!(isMobile && threadsCollapsed) && (
+      {!artifactBeside && !(isMobile && threadsCollapsed) && (
         <ThreadSidebar
           agent={agent}
           agentId={agentId}
@@ -134,9 +138,7 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
           onCollapsedChange={
             isMobile
               ? (value) => setMobileThreadsOpen(!value)
-              : artifactBeside
-                ? (value) => setThreadsOpenBeside(!value)
-                : setCollapsed
+              : setCollapsed
           }
           isResizing={isDragging}
           className={
@@ -147,7 +149,7 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
         />
       )}
 
-      {!threadsCollapsed && !isMobile && (
+      {!artifactBeside && !threadsCollapsed && !isMobile && (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -163,28 +165,50 @@ export const AgentChatPage = ({ agentId, threadId }: AgentChatPageProps) => {
         </div>
       )}
 
-      <ChatPanel
-        agent={agent}
-        isLoading={isLoading}
-        messages={displayMessages}
-        isMessagesLoading={isMessagesLoading}
-        hasEarlier={hasEarlier}
-        isLoadingEarlier={isLoadingEarlier}
-        onLoadEarlier={loadEarlier}
-        onNewThread={() => router.push(`/agents/${agentId}`)}
-        onOpenThreads={isMobile ? () => setMobileThreadsOpen(true) : undefined}
-        onSendMessage={sendMessage}
-        onCommand={runCommand}
-        onCancelStream={cancelStream}
-        isSending={isSending}
-        isStreaming={isStreaming}
-        streamingContent={streamingContent}
-        reasoningTrace={reasoningTrace}
-        pendingApprovals={pendingApprovals}
-        isResolvingApproval={isResolvingApproval}
-        onResolveApproval={resolveApprovals}
-        draftKey={`${agentId}:${threadKey}`}
-      />
+      <div className="flex min-w-0 flex-1 flex-col">
+        {artifactBeside && (
+          <ChatThreadPopover
+            agentId={agentId}
+            activeThreadId={threadId}
+            onSelectThread={(id) => router.push(withArtifact(`/agents/${agentId}/threads/${id}`))}
+            onNewThread={openNewChat}
+            renderThreadActions={(thread) => (
+              <ThreadActions thread={thread} agentId={agentId} isActive={thread.id === threadId} />
+            )}
+            actions={
+              <Button type="button" variant="outline" size="sm" className="ml-1.5" asChild>
+                <Link href={`/agents/${agentId}/builder`}>
+                  <Pencil className="size-3.5" />
+                  Edit
+                </Link>
+              </Button>
+            }
+          />
+        )}
+        <ChatPanel
+          agent={agent}
+          isLoading={isLoading}
+          showHeader={!artifactBeside}
+          messages={displayMessages}
+          isMessagesLoading={isMessagesLoading}
+          hasEarlier={hasEarlier}
+          isLoadingEarlier={isLoadingEarlier}
+          onLoadEarlier={loadEarlier}
+          onNewThread={openNewChat}
+          onOpenThreads={isMobile ? () => setMobileThreadsOpen(true) : undefined}
+          onSendMessage={sendMessage}
+          onCommand={runCommand}
+          onCancelStream={cancelStream}
+          isSending={isSending}
+          isStreaming={isStreaming}
+          streamingContent={streamingContent}
+          reasoningTrace={reasoningTrace}
+          pendingApprovals={pendingApprovals}
+          isResolvingApproval={isResolvingApproval}
+          onResolveApproval={resolveApprovals}
+          draftKey={`${agentId}:${threadKey}`}
+        />
+      </div>
       {commandDialog}
     </div>
   );
