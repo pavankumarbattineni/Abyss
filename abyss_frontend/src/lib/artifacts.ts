@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { usePathname } from "next/navigation";
-import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
+import { parseAsInteger, parseAsString, useQueryState, useQueryStates } from "nuqs";
 
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { fileBase } from "@/lib/visuals/spreadsheet";
@@ -131,6 +131,16 @@ export function useArtifactViewer() {
   return { artifactId: state.artifact, version: state.v, ...actions };
 }
 
+/**
+ * The artifact a new chat was opened for because its own thread was deleted
+ * (?attach=<id>, "Open in a new chat"): nothing is created until the chat's
+ * first message, whose new thread the artifact moves to. Apart from ?artifact=, so it
+ * still counts once the viewer is closed (on a phone it covers the chat).
+ */
+export function useArtifactToAttach(): string | null {
+  return useQueryState("attach", parseAsString)[0];
+}
+
 /** From this width a chat page has room for the open artifact beside it (Tailwind's `xl`). */
 export const ARTIFACT_BESIDE_QUERY = "(min-width: 1280px)";
 
@@ -141,11 +151,22 @@ const CHAT_PATH = /^\/agents\/(?!create$)[^/]+(?:\/threads\/([^/]+))?\/?$/;
  * Whether the open artifact sits beside the chat (a chat page on a wide
  * screen) rather than over the page, and the thread of that chat (null for a
  * new one). Shared by the viewer and the chat page, so they agree.
+ * `withArtifact` adds the artifact beside the chat to another chat's path, so
+ * moving between threads keeps it open; without one the path stays as it is.
  */
-export function useArtifactBesideChat(): { beside: boolean; threadId: string | null } {
-  const { artifactId } = useArtifactViewer();
+export function useArtifactBesideChat(): {
+  beside: boolean;
+  threadId: string | null;
+  withArtifact: (path: string) => string;
+} {
+  const { artifactId, version } = useArtifactViewer();
   const pathname = usePathname();
   const wide = useMediaQuery(ARTIFACT_BESIDE_QUERY);
   const chat = CHAT_PATH.exec(pathname ?? "");
-  return { beside: !!artifactId && !!chat && wide, threadId: chat?.[1] ?? null };
+  const beside = !!artifactId && !!chat && wide;
+  const withArtifact = (path: string) =>
+    beside
+      ? `${path}${path.includes("?") ? "&" : "?"}artifact=${encodeURIComponent(artifactId)}${version ? `&v=${version}` : ""}`
+      : path;
+  return { beside, threadId: chat?.[1] ?? null, withArtifact };
 }

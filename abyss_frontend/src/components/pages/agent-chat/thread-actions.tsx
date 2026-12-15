@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import { ActionMenu } from "@/components/shared/action-menu";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { useArtifactBesideChat } from "@/lib/artifacts";
 import { threadService } from "@/services";
 import type { Thread } from "@/types";
 import { RenameThreadDialog } from "./rename-thread-dialog";
@@ -24,6 +25,7 @@ export function ThreadActions({ thread, agentId, isActive }: ThreadActionsProps)
   const [deleteOpen, setDeleteOpen] = useState<boolean>(false);
   const queryClient = useQueryClient();
   const router = useRouter();
+  const { withArtifact } = useArtifactBesideChat();
 
   const { mutate: deleteThread, isPending: isDeleting } = useMutation({
     mutationFn: () => threadService.deleteThread(thread.id),
@@ -31,7 +33,7 @@ export function ThreadActions({ thread, agentId, isActive }: ThreadActionsProps)
       queryClient.invalidateQueries({ queryKey: ["threads", agentId] });
       toast.success("Thread deleted");
       setDeleteOpen(false);
-      if (isActive) router.push(`/agents/${agentId}`);
+      if (isActive) router.push(withArtifact(`/agents/${agentId}`));
     },
     onError: () => {
       toast.error("Failed to delete thread. Please try again.");

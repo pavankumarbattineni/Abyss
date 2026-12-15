@@ -72,7 +72,7 @@ export function ArtifactCard({ id, title, type, version, layout, updatedAt, deta
     <button
       type="button"
       onClick={open}
-      className="group/artifact flex w-full min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card text-left font-sans transition-colors hover:border-foreground/20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      className="group/artifact @container flex w-full min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card text-left font-sans transition-colors hover:border-foreground/20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
     >
       <ArtifactFrame
         type={type}
@@ -80,7 +80,8 @@ export function ArtifactCard({ id, title, type, version, layout, updatedAt, deta
       >
         <ArtifactThumbnail id={id} type={type} version={version} excerpt={excerpt} thumbnailVersion={thumbnailVersion} />
       </ArtifactFrame>
-      <span className="flex min-w-0 items-baseline justify-between gap-3 px-3.5 py-2.5">
+      {/* On a narrow card (a chat beside an artifact, the test chat) the time goes under the title. */}
+      <span className="flex min-w-0 flex-col px-2.5 py-2 @[12rem]:flex-row @[12rem]:items-baseline @[12rem]:justify-between @[12rem]:gap-3 @[12rem]:px-3.5 @[12rem]:py-2.5">
         <span className="min-w-0">
           <span className="block truncate text-sm font-medium text-foreground">{title}</span>
           {detail && <span className="block truncate text-xs text-muted-foreground">{detail}</span>}

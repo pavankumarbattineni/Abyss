@@ -161,7 +161,8 @@ export function BuilderWorkbench({
             )}
             <aside
               aria-label="Test chat"
-              style={isCompact ? undefined : { width }}
+              // However wide it was dragged, the agent's column keeps 320px.
+              style={isCompact ? undefined : { width, maxWidth: "calc(100% - 320px)" }}
               className={cn("flex h-full shrink-0 flex-col bg-background", isCompact && "absolute inset-0 z-20")}
             >
               {chatHeader}

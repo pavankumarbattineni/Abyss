@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 
@@ -9,7 +10,7 @@ import { artifactKeys } from "@/lib/artifacts";
 import { messagesKey, messagesOf, seedMessages, type MessagePages } from "@/lib/chat-messages";
 import { writeDraft } from "@/lib/drafts";
 import { forgetThread, isThreadGone, listNewThread, newThread, setThreadTitle } from "@/lib/threads";
-import { streamService, threadService } from "@/services";
+import { artifactService, streamService, threadService } from "@/services";
 import type {
   Message,
   ReasoningTrace,
@@ -22,6 +23,8 @@ import { useReasoningTrace } from "./use-reasoning-trace";
 interface UseChatStreamOptions {
   agentId: string;
   threadId?: string;
+  /** A new chat opened for an artifact whose thread was deleted: it moves to the thread the first message creates. */
+  artifactId?: string | null;
   onThreadCreated?: (threadId: string) => void;
   /**
    * Called as soon as a new thread's first message is accepted, instead of streaming it here.
@@ -50,9 +53,25 @@ interface UseChatStreamResult {
 
 const STREAM_ID_PARAM = "streamId";
 
+/**
+ * The new thread of an artifact whose own was deleted, created now that its
+ * first message is sent; the artifact moves to it, so the agent knows it there.
+ * A retried send gets the same thread. Null when the artifact was deleted
+ * meanwhile: the message then starts an ordinary new chat.
+ */
+async function threadForArtifact(artifactId: string): Promise<string | null> {
+  try {
+    return await artifactService.openInChat(artifactId);
+  } catch (error) {
+    if (isAxiosError(error) && error.response?.status === 404) return null;
+    throw error;
+  }
+}
+
 export function useChatStream({
   agentId,
   threadId,
+  artifactId,
   onThreadCreated,
   onThreadStarted,
   onThreadGone,
@@ -388,13 +407,24 @@ export function useChatStream({
       let resolvedThreadId = threadId;
       let started;
       if (!resolvedThreadId) {
-        // A new chat in one request: the thread, this message and its run are saved
-        // together, so a failed send never leaves an empty thread behind.
-        const created = await threadService.createThread({ agent_id: agentId, message: text, client_id: clientId });
-        resolvedThreadId = created.thread_id;
-        started = created.stream!;
+        const artifactThreadId = artifactId ? await threadForArtifact(artifactId) : null;
+        if (artifactThreadId) {
+          resolvedThreadId = artifactThreadId;
+          started = await threadService.sendMessage(artifactThreadId, { message: text, client_id: clientId });
+        } else {
+          // A new chat in one request: the thread, this message and its run are saved
+          // together, so a failed send never leaves an empty thread behind.
+          const created = await threadService.createThread({ agent_id: agentId, message: text, client_id: clientId });
+          resolvedThreadId = created.thread_id;
+          started = created.stream!;
+        }
         // Listed at once as a new thread; its title streams in (thread_title) a moment later.
         listNewThread(queryClient, newThread(resolvedThreadId, agentId));
+        if (artifactId) {
+          // It lives in the new thread now.
+          void queryClient.invalidateQueries({ queryKey: artifactKeys.detail(artifactId) });
+          void queryClient.invalidateQueries({ queryKey: ["artifacts", "list"] });
+        }
       } else {
         started = await threadService.sendMessage(resolvedThreadId, { message: text, client_id: clientId });
       }
