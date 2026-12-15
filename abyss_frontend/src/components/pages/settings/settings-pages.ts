@@ -1,4 +1,4 @@
-import { ChartColumnStacked, CodeXml, Gauge, KeyRound, Palette, UserRound, UserRoundPen, type LucideIcon } from "lucide-react";
+import { ChartColumnStacked, CodeXml, Gauge, KeyRound, Palette, Telescope, UserRound, UserRoundPen, type LucideIcon } from "lucide-react";
 
 /**
  * The account's pages, in one place: the Settings tabs (settings-nav) and the
@@ -11,6 +11,8 @@ export interface AccountPage {
   icon: LucideIcon;
   /** Not built yet: listed with a "Soon" mark. */
   soon?: boolean;
+  /** Another site: opens in a new tab. */
+  external?: boolean;
 }
 
 /** Pages inside Settings: what you set once and change rarely. */
@@ -27,3 +29,11 @@ export const USAGE_PAGE: AccountPage = { href: "/usage", label: "Usage", icon: G
 
 /** Every token used, by kind and by model: a report beside Usage. */
 export const TOKEN_USAGE_PAGE: AccountPage = { href: "/usage/tokens", label: "Token usage", icon: ChartColumnStacked };
+
+/** Explore AI: how AI works, its history, models and tools. Its own site, open to everyone. */
+export const EXPLORE_PAGE: AccountPage = {
+  href: "https://explore-ai-all-in-one.vercel.app/explore",
+  label: "Explore AI",
+  icon: Telescope,
+  external: true,
+};

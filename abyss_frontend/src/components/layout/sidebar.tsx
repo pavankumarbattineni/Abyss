@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import {
+  ArrowUpRight,
   ChevronDown,
   ChevronsLeft,
   ChevronsRight,
@@ -33,7 +34,7 @@ import { ActionMenu } from "@/components/shared/action-menu";
 import { DeleteAgentDialog } from "@/components/shared/delete-agent-dialog";
 import { MOBILE_QUERY, useMediaQuery } from "@/hooks";
 import { useStableOrder } from "@/hooks";
-import { SETTINGS_PAGES, TOKEN_USAGE_PAGE, USAGE_PAGE, type AccountPage } from "@/components/pages/settings/settings-pages";
+import { EXPLORE_PAGE, SETTINGS_PAGES, TOKEN_USAGE_PAGE, USAGE_PAGE, type AccountPage } from "@/components/pages/settings/settings-pages";
 import { useAuth } from "@/providers";
 import { agentService, authService } from "@/services";
 import { useSidebarStore } from "@/store";
@@ -115,6 +116,7 @@ function AccountMenuLink({ page, current }: { page: AccountPage; current: boolea
     <PopoverClose asChild>
       <Link
         href={page.href}
+        {...(page.external && { target: "_blank", rel: "noopener noreferrer" })}
         aria-current={current ? "page" : undefined}
         className={cn(
           "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-sm text-foreground hover:bg-muted",
@@ -124,6 +126,12 @@ function AccountMenuLink({ page, current }: { page: AccountPage; current: boolea
         <Icon className="size-4 shrink-0" aria-hidden="true" />
         {page.label}
         {page.soon && <span className="ml-auto text-[11px] text-muted-foreground">Soon</span>}
+        {page.external && (
+          <>
+            <ArrowUpRight className="ml-auto size-3.5 text-muted-foreground" aria-hidden="true" />
+            <span className="sr-only">(opens in a new tab)</span>
+          </>
+        )}
       </Link>
     </PopoverClose>
   );
@@ -444,6 +452,7 @@ export function Sidebar() {
               {/* Outside Settings */}
               <AccountMenuLink page={USAGE_PAGE} current={pathname === USAGE_PAGE.href} />
               <AccountMenuLink page={TOKEN_USAGE_PAGE} current={pathname === TOKEN_USAGE_PAGE.href} />
+              <AccountMenuLink page={EXPLORE_PAGE} current={false} />
               <div className="my-1 h-px bg-border-soft" role="separator" />
               <button
                 type="button"

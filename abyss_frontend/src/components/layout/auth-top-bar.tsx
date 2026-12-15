@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { EXPLORE_PAGE } from "@/components/pages/settings/settings-pages";
 import { Button } from "@/components/ui";
 import { useAuth } from "@/providers";
 import { AbyssLogo, AbyssWordmark } from "./abyss-logo";
@@ -25,19 +26,29 @@ export function AuthTopBar() {
         <AbyssWordmark className="text-xl" />
       </Link>
 
-      {!onAuthPage && isAuthenticated && (
-        <Button size="sm" asChild>
-          <Link href="/agents">Go to your agents</Link>
-        </Button>
-      )}
-      {!onAuthPage && !isAuthenticated && (
-        <nav className="flex items-center gap-2" aria-label="Account">
+      {!onAuthPage && (
+        <nav className="flex items-center gap-1 sm:gap-2" aria-label="Main">
           <Button variant="ghost" size="sm" asChild>
-            <Link href="/auth/login">Sign in</Link>
+            <a href={EXPLORE_PAGE.href} target="_blank" rel="noopener noreferrer">
+              {EXPLORE_PAGE.label}
+              <span className="sr-only">(opens in a new tab)</span>
+            </a>
           </Button>
-          <Button size="sm" asChild>
-            <Link href="/auth/signup">Get started</Link>
-          </Button>
+          {isAuthenticated ? (
+            <Button size="sm" asChild>
+              <Link href="/agents">Go to your agents</Link>
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" size="sm" asChild>
+                <Link href="/auth/login">Sign in</Link>
+              </Button>
+              {/* No room for it on a phone; the sign-in page leads to it too. */}
+              <Button size="sm" className="hidden sm:inline-flex" asChild>
+                <Link href="/auth/signup">Get started</Link>
+              </Button>
+            </>
+          )}
         </nav>
       )}
     </header>
