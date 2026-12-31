@@ -1,13 +1,14 @@
-from typing import Optional
+from typing import Annotated, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from constants import MAX_SKILL_IDS_PER_REQUEST, MAX_SUB_AGENTS_PER_AGENT
 
 
 class SubAgentCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    description: Optional[str] = Field(default=None, max_length=2000)
+    # Required: the parent agent decides when to call a sub-agent from its description.
+    description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
     system_prompt: str = Field(min_length=1, max_length=32_000)
     tools: list[str] = Field(default=[], max_length=50, description="MCPTool IDs to assign")
 

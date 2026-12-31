@@ -27,7 +27,11 @@ import { ToolboxToolsPopover } from "./toolbox-tools-popover";
 
 const subAgentSchema = z.object({
   name: z.string().trim().min(1, "Name is required").max(AGENT_TEXT_LIMITS.name, "Name is too long"),
-  description: z.string().trim().max(AGENT_TEXT_LIMITS.description, "Description is too long").optional(),
+  description: z
+    .string()
+    .trim()
+    .min(1, "Description is required")
+    .max(AGENT_TEXT_LIMITS.description, "Description is too long"),
   system_prompt: z
     .string()
     .trim()
@@ -156,7 +160,9 @@ export function SubAgentDrawer({
               <FormError message={nameError} />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="sub-agent-description">Description</Label>
+              <Label htmlFor="sub-agent-description">
+                Description <span className="text-destructive">*</span>
+              </Label>
               <Input
                 id="sub-agent-description"
                 placeholder="What does this sub-agent do?"
